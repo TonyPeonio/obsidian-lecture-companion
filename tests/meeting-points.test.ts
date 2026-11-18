@@ -459,13 +459,28 @@ describe("unloading the plugin while a stopped recording is still being transcri
 	// Long enough to be summarized: 300 different words in the first chunk.
 	const LONG = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
 
-	/** A plugin that summarizes at Stop, with a chat model that counts its requests. */
-	function summarizing(world: World): { plugin: LectureCompanionPlugin; chats: () => number } {
+	/**
+	 * A plugin that summarizes at Stop, with a chat model and a slide matcher that count what they
+	 * are asked. The slide matcher answers when `slides.wait` does (at once, unless a test holds it).
+	 */
+	function summarizing(world: World): { plugin: LectureCompanionPlugin; chats: () => number; matches: () => number; aligns: () => number; slides: { wait: Promise<void> } } {
 		let chats = 0;
+		let matches = 0;
+		let aligns = 0;
+		const slides = { wait: Promise.resolve() };
 		const plugin = world.plugin();
 		plugin.settings.summarizeOnStop = true;
+		plugin.settings.alignSlides = true;
 		plugin.settings.flashcards = false;
 		Object.assign(plugin, {
+			matchSlidesForSession: async () => {
+				matches++;
+				await slides.wait;
+			},
+			alignSlidesInNote: async () => {
+				aligns++;
+				return 0;
+			},
 			llm: () => ({
 				chat: async () => {
 					chats++;
@@ -476,12 +491,12 @@ describe("unloading the plugin while a stopped recording is still being transcri
 			noteKind: () => "lecture",
 			ensureCourseLink: async () => undefined,
 		});
-		return { plugin, chats: () => chats };
+		return { plugin, chats: () => chats, matches: () => matches, aligns: () => aligns, slides };
 	}
 
 	it("without an unload, Stop ends in one summary request (the fakes do reach the chat model)", async () => {
 		const world = new World();
-		const { plugin, chats } = summarizing(world);
+		const { plugin, chats, matches, aligns } = summarizing(world);
 		const recorder = new FakeRecorder();
 		const session = new LectureSession(plugin, recorder);
 		// The length of a transcript is counted from its last paragraph, so that one is long too.
@@ -490,13 +505,43 @@ describe("unloading the plugin while a stopped recording is still being transcri
 		recorder.hear(talk(30, [17.5]));
 		await until(() => !session.progress.busy && session.progress.queued === 0, "the pipeline to be idle");
 		await session.stop();
+		expect(matches()).toBe(1);
+		expect(aligns()).toBe(1);
 		expect(chats()).toBe(1);
 		expect(session.status).toBe("done");
 	});
 
+	it("unloaded while the slides are being matched, it starts no summary request and Stop still ends as done", async () => {
+		const world = new World();
+		const { plugin, chats, matches, aligns, slides } = summarizing(world);
+		let matched: () => void = () => undefined;
+		slides.wait = new Promise((resolve) => (matched = resolve));
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(plugin, recorder);
+		world.whisper = async (r) => says(r.n === 1 ? LONG : LONG.replace(/word/g, "more"), r.seconds);
+		await session.start("Phys", "2026-11-18");
+		recorder.hear(talk(30, [17.5]));
+		await until(() => !session.progress.busy && session.progress.queued === 0, "the pipeline to be idle");
+
+		const stopping = session.stop();
+		await until(() => session.status === "matching", "the slide matching to start");
+		expect(matches()).toBe(1);
+		// The plugin is unloaded while the slide matcher is at work; the matcher then comes back.
+		await session.dispose();
+		matched();
+		// Stop ends without an error (a summary refused after the unload would be one), and without a chat request.
+		await stopping;
+		expect(chats()).toBe(0);
+		// Nor is the transcript linked to the slides: that would write into the note after the unload.
+		expect(aligns()).toBe(0);
+		expect(session.status).toBe("done");
+		expect(session.error).toBeUndefined();
+		expect(world.transcript()).toContain(LONG);
+	});
+
 	it("starts no summary request after the unload: the transcript is written with its missing part, and that is all", async () => {
 		const world = new World();
-		const { plugin, chats } = summarizing(world);
+		const { plugin, chats, matches, aligns } = summarizing(world);
 		const recorder = new FakeRecorder();
 		const session = new LectureSession(plugin, recorder);
 		let serverStopped: (error: Error) => void = () => undefined;
@@ -516,6 +561,9 @@ describe("unloading the plugin while a stopped recording is still being transcri
 		await stopping;
 
 		expect(chats()).toBe(0);
+		// The slides are not matched either, nor linked: that too would be work started after the unload.
+		expect(matches()).toBe(0);
+		expect(aligns()).toBe(0);
 		expect(session.status).toBe("done");
 		const name = world.audioNames()[0] ?? "";
 		expect(world.transcript().split("\n\n")).toEqual([`![[${name}]]`, `**[0:00]** ${LONG}`, "**[0:17]** ⚠ Not transcribed (0:17–0:30)"]);

@@ -380,7 +380,9 @@ export class LectureSession {
 			} catch (err) {
 				new Notice(`Slide matching failed: ${(err as Error).message}`, 8000);
 			}
-			if (this.plugin.settings.alignSlides) {
+			// Unloaded while the slides were being matched: the transcript is not linked to them either,
+			// because that writes into the note again.
+			if (this.plugin.settings.alignSlides && !this.disposed) {
 				await this.plugin.alignSlidesInNote(this.target, false).catch((err: Error) => new Notice(`Linking transcript to slides failed: ${err.message}`, 8000));
 			}
 		}
