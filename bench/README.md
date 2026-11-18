@@ -178,7 +178,11 @@ segments with a space) and for chunk boundaries (the cut fell inside the word).
 **Live lag.** The run is offline, but the time whisper took for each chunk is known, so the lag
 a live recording would have had is computed: chunks become available when they are cut and are
 transcribed one at a time. Reported per recording (maximum) and for the long recording also
-mean and the wait after "stop".
+mean and the wait after "stop". The lag counts from the cut, not from the end of the chunk: a
+chunk that ended in a forced cut is cut when the maximum length is reached and ends at a gap up
+to `--seek-back` seconds earlier, so the text of its last words arrives up to that much later
+than the lag says, and the audio after the gap waits for the next chunk. No audio waits longer
+than the maximum chunk length plus the lag, as before.
 
 **Memory.** For the long recording: peak resident memory of the benchmark process and of
 whisper-server, and the most GPU memory in use on the whole card (other programs included).

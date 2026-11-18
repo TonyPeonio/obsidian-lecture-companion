@@ -286,8 +286,14 @@ export function findBrokenWords(
 }
 
 export interface LagInput {
-	/** When the chunk was cut, in seconds of recording time. */
+	/** Where the chunk ends, in seconds of recording time. */
 	endSec: number;
+	/**
+	 * When the chunker handed the chunk out, in seconds of recording time. A chunk that reached the
+	 * maximum length is cut back at a gap between words, so it ends up to `seekBackSec` before the
+	 * moment it was cut; it cannot be sent before that moment. Absent: at `endSec`.
+	 */
+	cutSec?: number;
 	/** Seconds whisper took for it (0 for a chunk that was skipped as silent). */
 	serviceSec: number;
 }
@@ -311,9 +317,12 @@ export function simulateLiveLag(chunks: readonly LagInput[]): LagReport {
 	let sum = 0;
 	let final = 0;
 	for (const c of chunks) {
-		const done = Math.max(free, c.endSec) + c.serviceSec;
+		// The lag counts from the cut: the seconds a chunk cut back from the maximum was held before
+		// that are the chunker's doing, not Whisper's, and no audio waits longer than the maximum for them.
+		const cut = Math.max(c.endSec, c.cutSec ?? c.endSec);
+		const done = Math.max(free, cut) + c.serviceSec;
 		free = done;
-		const lag = done - c.endSec;
+		const lag = done - cut;
 		if (lag > max) max = lag;
 		sum += lag;
 		final = lag;

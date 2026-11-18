@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Chunker } from "../src/core/audio/chunker";
 import { analyzeBoundaries, classifyCut, cutKindOf, type CutKind, findBrokenWords, quantile, simulateLiveLag, sumBoundaryReports } from "../src/core/bench/boundaries";
 import { alignWords } from "../src/core/bench/wer";
 
@@ -203,6 +204,31 @@ describe("live lag from measured chunk times", () => {
 		expect(r.maxLagSec).toBe(15);
 		expect(r.finalLagSec).toBe(6);
 		expect(r.meanLagSec).toBeCloseTo(23 / 3);
+	});
+
+	it("does not send a chunk cut back from the maximum length before the maximum is reached", () => {
+		// The first chunk ends at a gap at 15 s but exists only at 20 s, when the maximum is reached;
+		// whisper needs 6 s for it. The second is cut at a pause at 22 s.
+		const r = simulateLiveLag([{ endSec: 15, cutSec: 20, serviceSec: 6 }, { endSec: 22, serviceSec: 1 }]);
+		// done at 26 and 27 (not at 21 and 23): the second chunk waits for the first.
+		expect(r).toEqual({ maxLagSec: 6, meanLagSec: 5.5, finalLagSec: 5 });
+		// With whisper keeping up, the lag is the transcription time, counted from the cut.
+		expect(simulateLiveLag([{ endSec: 15.3, cutSec: 20, serviceSec: 0.5 }, { endSec: 33, cutSec: 35.3, serviceSec: 0.25 }])).toEqual({ maxLagSec: 0.5, meanLagSec: 0.375, finalLagSec: 0.25 });
+	});
+
+	it("takes the cut time from the chunker: a forced cut moved back ends before it is made", () => {
+		const rate = 16000;
+		const pcm = new Float32Array(30 * rate);
+		// Speech without a pause, with a gap of 0.3 s at 17 s.
+		for (let i = 0; i < pcm.length; i++) pcm[i] = i >= 17 * rate && i < 17.3 * rate ? 0 : 0.3 * Math.sin((2 * Math.PI * 220 * i) / rate);
+		const chunker = new Chunker({ maxChunkSec: 20 });
+		const cuts: { endSec: number; cutSec: number }[] = [];
+		for (let i = 0; i < pcm.length; i += 1600) for (const c of chunker.push(pcm.subarray(i, i + 1600))) cuts.push({ endSec: c.endSec, cutSec: chunker.recordedSec });
+		expect(cuts.length).toBe(1);
+		expect(cuts[0]?.endSec).toBeCloseTo(17.15, 2);
+		expect(cuts[0]?.cutSec).toBe(20);
+		// The 2.85 s after the gap wait for the next chunk, which is cut no later than 20 s after the gap.
+		expect(chunker.bufferedSec).toBeCloseTo(30 - 17.15, 2);
 	});
 
 	it("grows without bound when whisper is slower than real time", () => {

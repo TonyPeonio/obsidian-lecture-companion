@@ -384,9 +384,19 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 	});
 	const chunks: AudioChunk[] = [];
 	const frame = SAMPLE_RATE / 10;
-	for (let i = 0; i < rec.pcm.length; i += frame) chunks.push(...chunker.push(rec.pcm.subarray(i, Math.min(rec.pcm.length, i + frame))));
+	// When each chunk was handed out: later than its end when a forced cut was moved back to a gap.
+	const cutSec: number[] = [];
+	for (let i = 0; i < rec.pcm.length; i += frame) {
+		for (const c of chunker.push(rec.pcm.subarray(i, Math.min(rec.pcm.length, i + frame)))) {
+			chunks.push(c);
+			cutSec.push(chunker.recordedSec);
+		}
+	}
 	const last = chunker.flush();
-	if (last) chunks.push(last);
+	if (last) {
+		chunks.push(last);
+		cutSec.push(chunker.recordedSec);
+	}
 
 	const sent = chunks.map((c, index) => ({ c, index })).filter((x) => !x.c.silent);
 	const serviceSec = new Array<number>(chunks.length).fill(0);
@@ -470,7 +480,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 			maxSec: durations.reduce((a, b) => Math.max(a, b), 0),
 		},
 		requestMs: { p50: quantile(requestMs, 0.5), p95: quantile(requestMs, 0.95), max: quantile(requestMs, 1) },
-		lag: simulateLiveLag(chunks.map((c, i) => ({ endSec: c.endSec, serviceSec: serviceSec[i] ?? 0 }))),
+		lag: simulateLiveLag(chunks.map((c, i) => ({ endSec: c.endSec, cutSec: cutSec[i] ?? c.endSec, serviceSec: serviceSec[i] ?? 0 }))),
 		memory: { nodeRssPeakMb: sampler.nodeRssPeakMb, serverRssPeakMb: sampler.serverRssPeakMb, gpuUsedPeakMb: sampler.gpuUsedPeakMb },
 	};
 
