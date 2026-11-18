@@ -360,6 +360,69 @@ describe("fillGaps", () => {
 		expect(applyGapFills(edited, [{ line, text: "**[0:05]** Filled." }])).toBe("**[0:00]** Before, corrected by hand.\n\n**[0:05]** Filled.\n\nA new line.");
 		expect(applyGapFills("**[0:00]** The line was deleted meanwhile.", [{ line, text: "**[0:05]** Filled." }])).toBe("**[0:00]** The line was deleted meanwhile.");
 	});
+
+	/** A voice 30 dB down: a second of words, half a second of pause. Told from silence only against itself (see the chunker). */
+	function quietVoice(seconds: number): Float32Array {
+		const out = new Float32Array(Math.round(seconds * RATE));
+		for (let i = 0; i < out.length; i++) if ((i / RATE) % 1.5 < 1) out[i] = 0.004 * Math.sin((2 * Math.PI * 220 * i) / RATE);
+		return out;
+	}
+
+	it("judges a quiet stretch of two seconds against the 20 seconds before it, as while recording, and sends it", async () => {
+		const pcm = quietVoice(30);
+		const section = ["![[rec.webm]]", "", "**[0:00]** Before.", "", gapLine({ start: 20, end: 22 }), "", "**[0:22]** After."].join("\n");
+		const sent: number[] = [];
+		const result = await fillGaps(section, {
+			sampleRate: RATE,
+			loadAudio: async () => pcm,
+			transcribe: async (wav) => {
+				sent.push((wav.byteLength - 44) / 2 / RATE);
+				return answer("The quiet words.");
+			},
+		});
+		// On its own, two seconds are too short to tell a quiet voice from silence, and nothing was sent.
+		expect(sent).toEqual([2]);
+		expect(result).toMatchObject({ found: 1, filled: 1, failedAgain: 0, noAudio: 0, unsent: 0 });
+		expect(applyGapFills(section, result.fills).split("\n\n")).toEqual(["![[rec.webm]]", "**[0:00]** Before.", "**[0:20]** The quiet words.", "**[0:22]** After."]);
+	});
+
+	it("never removes a line because its audio was skipped unsent", async () => {
+		// The quiet voice at the very start of a recording, with nothing before it to judge it against, then digital silence.
+		const pcm = new Float32Array(30 * RATE);
+		pcm.set(quietVoice(2));
+		const section = ["![[rec.webm]]", "", gapLine({ start: 0, end: 2 }), "", "**[0:02]** Text.", "", gapLine({ start: 10, end: Infinity })].join("\n");
+		let calls = 0;
+		const result = await fillGaps(section, {
+			sampleRate: RATE,
+			loadAudio: async () => pcm,
+			transcribe: async () => {
+				calls++;
+				return answer("Never asked for.");
+			},
+		});
+		expect(calls).toBe(0);
+		expect(result).toMatchObject({ found: 2, filled: 0, failedAgain: 0, noAudio: 0, unsent: 2 });
+		expect(result.fills).toEqual([]);
+		// Both lines are still there: whether something was said in them is not known.
+		expect(applyGapFills(section, result.fills)).toBe(section);
+		expect(gapFillSummary(result)).toBe("Missing parts: 2 parts left as they are (the recording is too quiet there to tell speech from silence, so nothing was sent; delete the line if nothing was said).");
+	});
+
+	it("removes a line when its audio was sent and Whisper found nothing said in it", async () => {
+		const section = ["![[rec.webm]]", "", "**[0:00]** Before.", "", gapLine({ start: 5, end: 11 }), "", "**[0:11]** After."].join("\n");
+		let calls = 0;
+		const result = await fillGaps(section, {
+			sampleRate: RATE,
+			loadAudio: async () => tone(20),
+			transcribe: async () => {
+				calls++;
+				return { text: "[BLANK_AUDIO]", segments: [] };
+			},
+		});
+		expect(calls).toBe(1);
+		expect(result).toMatchObject({ found: 1, filled: 1, failedAgain: 0, noAudio: 0, unsent: 0 });
+		expect(applyGapFills(section, result.fills).split("\n\n")).toEqual(["![[rec.webm]]", "**[0:00]** Before.", "**[0:11]** After."]);
+	});
 });
 
 // ------------------------------------------------------- the session, with fakes

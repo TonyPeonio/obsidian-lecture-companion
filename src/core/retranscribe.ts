@@ -2,7 +2,7 @@
 // by the transcript of that stretch of the saved recording. Pure: decoding the audio file and the
 // request to Whisper are injected; the chunker and the pipeline are the ones a live recording uses.
 
-import { Chunker, type ChunkerOptions } from "./audio/chunker";
+import { Chunker, type AudioChunk, type ChunkerOptions } from "./audio/chunker";
 import { TranscriptionPipeline, type TranscribeFn, type TranscriptSegment } from "./audio/pipeline";
 import { findGaps, renderTranscript, type TranscriptGap } from "./transcript";
 
@@ -33,19 +33,25 @@ export interface GapFill {
 export interface GapFillResult {
 	/** "Not transcribed" lines in the section. */
 	found: number;
-	/** Lines replaced by their transcript (or removed: nothing was said there). */
+	/** Lines replaced by their transcript (or removed: the audio was sent and Whisper found nothing said there). */
 	filled: number;
 	/** Lines where a request failed again; what did work is written, the rest stays marked. */
 	failedAgain: number;
 	/** Lines left alone because their recording is missing, cannot be decoded, or ends before them. */
 	noAudio: number;
+	/**
+	 * Lines left alone because nothing of their audio was sent to Whisper: all of it is under the
+	 * level of speech, also judged against the 20 seconds before it. Whether something was said
+	 * there is not known, so the line is not removed.
+	 */
+	unsent: number;
 	fills: GapFill[];
 }
 
 /** Transcribes the stretches a Transcript section marks as not transcribed. Does not change the section: see `applyGapFills`. */
 export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapFillResult> {
 	const gaps = findGaps(section);
-	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, fills: [] };
+	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, unsent: 0, fills: [] };
 	const audio = new Map<string, Float32Array | null>();
 	const rate = deps.sampleRate;
 	for (const [index, gap] of gaps.entries()) {
@@ -72,32 +78,56 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 			}
 			continue;
 		}
-		const segments: TranscriptSegment[] = [];
-		const failed: TranscriptGap[] = [];
 		const offset = from / rate;
-		const pipeline = new TranscriptionPipeline(
-			deps.transcribe,
-			{
-				onSegments: (segs) => segments.push(...segs.map((s) => ({ ...s, start: s.start + offset, end: s.end + offset }))),
-				onGap: (g) => failed.push({ start: g.start + offset, end: g.end + offset }),
-			},
-			{ sampleRate: rate },
-		);
-		const chunker = new Chunker({ ...deps.chunker, sampleRate: rate });
-		// 100 ms frames, so chunks end at pauses exactly as they do for the microphone.
-		const frame = Math.max(1, Math.round(rate / 10));
-		for (let i = from; i < to; i += frame) {
-			for (const chunk of chunker.push(pcm.subarray(i, Math.min(to, i + frame)))) pipeline.enqueue(chunk);
+		/** Cuts the stretch and sends it; `sent` counts the chunks that went to Whisper (silence is skipped unsent). */
+		const transcribeStretch = async (withHistory: boolean): Promise<{ segments: TranscriptSegment[]; failed: TranscriptGap[]; sent: number }> => {
+			const segments: TranscriptSegment[] = [];
+			const failed: TranscriptGap[] = [];
+			let sent = 0;
+			const pipeline = new TranscriptionPipeline(
+				deps.transcribe,
+				{
+					onSegments: (segs) => segments.push(...segs.map((s) => ({ ...s, start: s.start + offset, end: s.end + offset }))),
+					onGap: (g) => failed.push({ start: g.start + offset, end: g.end + offset }),
+				},
+				{ sampleRate: rate },
+			);
+			const chunker = new Chunker({ ...deps.chunker, sampleRate: rate });
+			if (withHistory) chunker.prime(pcm.subarray(Math.max(0, from - HISTORY_SEC * rate), from));
+			const enqueue = (chunk: AudioChunk): void => {
+				if (!chunk.silent) sent++;
+				pipeline.enqueue(chunk);
+			};
+			// 100 ms frames, so chunks end at pauses exactly as they do for the microphone.
+			const frame = Math.max(1, Math.round(rate / 10));
+			for (let i = from; i < to; i += frame) {
+				for (const chunk of chunker.push(pcm.subarray(i, Math.min(to, i + frame)))) enqueue(chunk);
+			}
+			const last = chunker.flush();
+			if (last) enqueue(last);
+			await pipeline.drain();
+			return { segments, failed, sent };
+		};
+		let run = await transcribeStretch(false);
+		// Nothing was sent: every chunk was under the silence level. The live recording did send this
+		// stretch (or there would be no line), and it judged a quiet voice against the 20 seconds
+		// before it, which the stretch on its own does not have. So it is judged once more with them.
+		if (run.sent === 0 && from > 0) run = await transcribeStretch(true);
+		if (run.sent === 0) {
+			// Still nothing to send. A line is only ever removed for text written in its place or for
+			// audio that was sent and came back empty, never for audio that was not sent: it stays.
+			result.unsent++;
+			continue;
 		}
-		const last = chunker.flush();
-		if (last) pipeline.enqueue(last);
-		await pipeline.drain();
-		result.fills.push({ line: gap.text, audio: gap.audio, text: renderTranscript(segments, { gaps: failed, markQuestions: deps.markQuestions }) });
-		if (failed.length > 0) result.failedAgain++;
+		result.fills.push({ line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: run.failed, markQuestions: deps.markQuestions }) });
+		if (run.failed.length > 0) result.failedAgain++;
 		else result.filled++;
 	}
 	return result;
 }
+
+/** Seconds of the recording before a stretch that its level is judged against, as while recording (the chunker's own window). */
+const HISTORY_SEC = 20;
 
 /** One sentence for the notice after `fillGaps`. */
 export function gapFillSummary(r: GapFillResult): string {
@@ -107,6 +137,7 @@ export function gapFillSummary(r: GapFillResult): string {
 	if (r.filled > 0) parts.push(`${n(r.filled)} transcribed from the recording`);
 	if (r.failedAgain > 0) parts.push(`${n(r.failedAgain)} failed again and ${r.failedAgain === 1 ? "is" : "are"} still marked`);
 	if (r.noAudio > 0) parts.push(`${n(r.noAudio)} left as ${r.noAudio === 1 ? "it is" : "they are"} (the recording is missing, cannot be read, or ends before)`);
+	if (r.unsent > 0) parts.push(`${n(r.unsent)} left as ${r.unsent === 1 ? "it is" : "they are"} (the recording is too quiet there to tell speech from silence, so nothing was sent; delete the line if nothing was said)`);
 	return `Missing parts: ${parts.join("; ")}.`;
 }
 

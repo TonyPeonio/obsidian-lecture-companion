@@ -103,6 +103,22 @@ export class Chunker {
 		return this.buffered / this.opts.sampleRate;
 	}
 
+	/**
+	 * Lets the chunker hear what came before the audio it is about to cut, for the level only: none
+	 * of `before` ends up in a chunk or counts as recorded. A stretch taken out of the middle of a
+	 * recording (a "not transcribed" line that is transcribed again) is then judged against the same
+	 * 20 seconds the live recording judged it against, where on its own a quiet voice of under three
+	 * seconds would be taken for silence. Not used while recording.
+	 */
+	prime(before: Float32Array): void {
+		const bin = Math.max(1, Math.round(this.opts.sampleRate / 10));
+		for (let i = 0; i + bin <= before.length; i += bin) {
+			this.bins.push(rms(before.subarray(i, i + bin)));
+			if (this.bins.length > QUIET_WINDOW_SEC * 10) this.bins.shift();
+		}
+		this.silenceNow = this.judgeSilence();
+	}
+
 	push(frame: Float32Array): AudioChunk[] {
 		if (frame.length === 0) return [];
 		this.total += frame.length;
