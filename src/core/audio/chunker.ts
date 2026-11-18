@@ -73,6 +73,8 @@ export class Chunker {
 	private frames: Float32Array[] = [];
 	/** The level of each buffered frame. */
 	private levels: number[] = [];
+	/** The silence level in force when each buffered frame arrived: what was speech then is not silence later. */
+	private gates: number[] = [];
 	private buffered = 0;
 	private trailingSilence = 0;
 	private peak = 0;
@@ -121,11 +123,13 @@ export class Chunker {
 		// beginning of the next chunk.
 		let waiting: Float32Array[] = [frame];
 		let levels: number[] = [level];
+		let gates: number[] = [this.silenceNow];
 		for (let i = 0; i < waiting.length; i++) {
 			const next = waiting[i] ?? frame;
 			const nextLevel = levels[i] ?? 0;
 			this.frames.push(next);
 			this.levels.push(nextLevel);
+			this.gates.push(gates[i] ?? this.silenceNow);
 			this.buffered += next.length;
 			const silenceRms = this.silenceNow;
 			if (nextLevel < silenceRms) this.trailingSilence += next.length;
@@ -139,6 +143,7 @@ export class Chunker {
 				const rest = this.cutAtLimit(out);
 				waiting = rest.frames.concat(waiting.slice(i + 1));
 				levels = rest.levels.concat(levels.slice(i + 1));
+				gates = rest.gates.concat(gates.slice(i + 1));
 				i = -1;
 			} else if (hasSpeech && bufferedSec >= this.opts.minChunkSec && silenceMs >= this.opts.silenceCutMs) {
 				// Cut at a pause only when the buffer holds speech; pure silence waits for the max length.
@@ -163,7 +168,7 @@ export class Chunker {
 	 * handed back as the beginning of the next chunk: nothing is dropped and nothing is sent twice.
 	 * Without such a gap (a steady tone, or a buffer of silence) the cut is at the maximum itself.
 	 */
-	private cutAtLimit(out: AudioChunk[]): { frames: Float32Array[]; levels: number[] } {
+	private cutAtLimit(out: AudioChunk[]): { frames: Float32Array[]; levels: number[]; gates: number[] } {
 		const rate = this.opts.sampleRate;
 		const all = concatFloat32(this.frames);
 		const limit = Math.max(1, Math.min(all.length, Math.round(this.opts.maxChunkSec * rate)));
@@ -171,26 +176,39 @@ export class Chunker {
 		const at = this.peak >= this.silenceNow ? quietestGap(all, from, limit, rate) : limit;
 		const rest: Float32Array[] = [];
 		const restLevels: number[] = [];
+		const restGates: number[] = [];
 		let peak = 0;
+		// Whether anything before the cut was speech by the silence level of the moment it arrived. A
+		// quiet voice is judged against itself only until an ordinary one follows, and from then on
+		// the usual level counts again: cut apart from the ordinary voice here, the quiet one would be
+		// under that level on its own and be skipped, where a cut at the maximum sent the two together.
+		let heard = false;
 		let offset = 0;
 		this.frames.forEach((f, i) => {
 			const level = this.levels[i] ?? 0;
+			const gate = this.gates[i] ?? this.silenceNow;
 			const end = offset + f.length;
-			if (end <= at) peak = Math.max(peak, level);
-			else if (offset >= at) {
+			if (end <= at) {
+				peak = Math.max(peak, level);
+				if (level >= gate) heard = true;
+			} else if (offset >= at) {
 				rest.push(f);
 				restLevels.push(level);
+				restGates.push(gate);
 			} else {
 				// The cut falls inside this frame: its two parts are judged on their own.
 				const tail = f.subarray(at - offset);
-				peak = Math.max(peak, rms(f.subarray(0, at - offset)));
+				const head = rms(f.subarray(0, at - offset));
+				peak = Math.max(peak, head);
+				if (head >= gate) heard = true;
 				rest.push(tail);
 				restLevels.push(rms(tail));
+				restGates.push(gate);
 			}
 			offset = end;
 		});
-		out.push(this.emit(at === all.length ? all : all.slice(0, at), peak, "limit"));
-		return { frames: rest, levels: restLevels };
+		out.push(this.emit(at === all.length ? all : all.slice(0, at), peak, "limit", heard));
+		return { frames: rest, levels: restLevels, gates: restGates };
 	}
 
 	/**
@@ -213,9 +231,12 @@ export class Chunker {
 		return Math.max(loud / 4, low * 2);
 	}
 
-	/** Makes a chunk of `pcm`, the beginning of the buffer whose loudest frame is `peak`, and empties the buffer. */
-	private emit(pcm: Float32Array, peak: number, cut: "pause" | "limit" | "end"): AudioChunk {
-		const silent = peak < this.silenceNow;
+	/**
+	 * Makes a chunk of `pcm`, the beginning of the buffer whose loudest frame is `peak`, and empties
+	 * the buffer. `heard`: some of it was speech when it arrived, whatever the silence level is now.
+	 */
+	private emit(pcm: Float32Array, peak: number, cut: "pause" | "limit" | "end", heard = false): AudioChunk {
+		const silent = peak < this.silenceNow && !heard;
 		const chunk: AudioChunk = {
 			pcm,
 			startSec: this.chunkStart / this.opts.sampleRate,
@@ -227,6 +248,7 @@ export class Chunker {
 		this.chunkStart += pcm.length;
 		this.frames = [];
 		this.levels = [];
+		this.gates = [];
 		this.buffered = 0;
 		this.trailingSilence = 0;
 		this.peak = 0;

@@ -174,6 +174,34 @@ describe("Chunker", () => {
 		expect([tail?.silent, tail?.quiet, tail?.cut]).toEqual([false, true, "end"]);
 	});
 
+	it("keeps a quiet voice when the maximum length cuts between it and an ordinary voice that follows without a pause", () => {
+		const quiet = (seconds: number) => {
+			const out = tone(seconds, 0.0095);
+			for (let i = 0; i < out.length; i++) if ((i / RATE) % 0.4 >= 0.3) out[i] = 0;
+			return out;
+		};
+		// A question from the back of the room, sixteen seconds of it, and the lecturer answering at once.
+		const pcm = concatFloat32([quiet(16), tone(14)]);
+		// Cut at the maximum itself, question and answer are one chunk, and it is sent.
+		const atLimit = feed(new Chunker({ minChunkSec: 4, maxChunkSec: 20, silenceCutMs: 700, seekBackSec: 0 }), pcm);
+		expect(atLimit.map((c) => [c.startSec, c.endSec, c.silent])).toEqual([[0, 20, false]]);
+		// Cut at the gap between the two, the question is a chunk of its own. By the time of the cut the
+		// answer has made the usual silence level count again, and under it the question is silence:
+		// but it was speech when it came in, and must not be skipped now.
+		const chunker = new Chunker({ minChunkSec: 4, maxChunkSec: 20, silenceCutMs: 700 });
+		const chunks = feed(chunker, pcm);
+		expect(chunks.length).toBe(1);
+		expect(chunks[0]?.endSec).toBeGreaterThan(15.9);
+		expect(chunks[0]?.endSec).toBeLessThan(16);
+		expect([chunks[0]?.silent, chunks[0]?.quiet, chunks[0]?.cut]).toEqual([false, true, "limit"]);
+		const rest = chunker.flush();
+		expect([rest?.startSec, rest?.endSec, rest?.silent, rest?.quiet]).toEqual([chunks[0]?.endSec, 30, false, undefined]);
+
+		// A faint steady hiss before the voice was never speech, and is still skipped.
+		const hissy = feed(new Chunker({ minChunkSec: 4, maxChunkSec: 20, silenceCutMs: 700 }), concatFloat32([hiss(16, 0.004), silence(0.3), tone(14)]));
+		expect(hissy.map((c) => [c.silent, c.cut])).toEqual([[true, "limit"]]);
+	});
+
 	it("still skips a steady hum, digital silence, and the pause after speech at an ordinary level", () => {
 		const hum = new Chunker({ minChunkSec: 4, maxChunkSec: 10, silenceCutMs: 700 });
 		expect(feed(hum, hiss(30, 0.004)).map((c) => c.silent)).toEqual([true, true, true]);
