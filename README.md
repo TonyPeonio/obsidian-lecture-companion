@@ -464,10 +464,12 @@ a **remote whisper-server URL**, no process is started and that server is used i
   saved audio: with *Keep the audio* off the lines are still written, but there is nothing to
   transcribe from. A stretch is sent in whole seconds, widened outwards, so up to a second of
   audio on either side is sent again and a word at an edge can appear twice. A stretch that
-  fails again stays marked, and so does one that is too quiet to be sent: a line is removed
-  without text only when Whisper heard the audio and found nothing said in it. A second
-  recording in the same note made without *Keep the audio* has no audio to fill its lines from;
-  they are left as they are.
+  fails again stays marked, and so do one that is too quiet to be sent and one the audio file
+  does not reach (when the file ends inside a stretch, what it holds is written and the rest
+  keeps a line): a line is removed without text only when Whisper heard the audio and found
+  nothing said in it. A second recording in the same note made without *Keep the audio* has no
+  audio to fill its lines from; they are recognised by their times starting again and left as
+  they are (`release-notes/0.4.0.md` says under Limits when that cannot be seen).
 
 None of this has been tried in a real Obsidian yet; it is covered by unit tests against a fake
 recorder, file and vault. `release-notes/0.4.0.md` lists what to try by hand.

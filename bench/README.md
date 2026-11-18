@@ -436,9 +436,13 @@ does not show:
   and 30 of them) is one of the first five markers, 0:00, 0:48, 1:34, 2:21 and 3:10; the next
   time any run cites is 37:47, the first paragraph of part 2. The 56 paragraphs are nine more
   readings of the same cs lecture (they begin at 4:03, 6:44, 10:08, 14:11, 18:16, 22:56, 26:59,
-  29:40 and 33:04; a tenth begins at 37:07), so the model noted the repeated lecture once, where
-  it first heard it. What it does with 34 minutes of new material in one part cannot be read
-  from this transcript; no prompt was changed for it.
+  29:40 and 33:04; a tenth begins at 37:07, and each ends with the same homework announcement),
+  so every citation of part 1 points into the first reading. `part-2.md` of the same three runs
+  cites the bio lecture, which begins twelve minutes into that part, from 50:00 to 54:38 at the
+  latest, and nothing in the further readings of it up to the end of the part at 1:17:17. That
+  is what notes that cite a repeated lecture once, where it is first heard, look like. What the
+  model does with 34 minutes of new material in one part cannot be read from this transcript;
+  no prompt was changed for it.
 - Three runs are the sample. Citation counts between two rows differ by as much as between two
   runs of the same row.
 
