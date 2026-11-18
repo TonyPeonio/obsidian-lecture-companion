@@ -387,6 +387,65 @@ describe("the session, where the cut between words, the loop guard and the crash
 	});
 });
 
+describe("two recordings in one note, the second without a kept audio file", () => {
+	beforeEach(() => {
+		vi.stubGlobal("window", {
+			setInterval: () => 0,
+			clearInterval: () => undefined,
+			setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+		});
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("does not fill the second recording's missing part from the first recording's audio", async () => {
+		const pcm = talk(30, [17.5]);
+		const world = new World();
+		const plugin = world.plugin();
+		// In both recordings the first chunk is answered and the rest, sent at Stop, fails twice.
+		world.whisper = async (r) => (r.n === 1 ? says("First recording.", r.seconds) : r.n === 4 ? says("Second recording.", r.seconds) : down);
+		for (const keepAudio of [true, false]) {
+			plugin.settings.keepAudio = keepAudio;
+			const recorder = new FakeRecorder();
+			const session = new LectureSession(plugin, recorder);
+			await session.start("Phys", "2026-11-18");
+			recorder.hear(pcm);
+			await until(() => !session.progress.busy && session.progress.queued === 0, "the pipeline to be idle");
+			await session.stop();
+			expect(session.status).toBe("done");
+		}
+		const names = world.audioNames();
+		expect(names).toHaveLength(1);
+		const first = names[0] ?? "";
+		const line = gapLine({ start: 17, end: 30 });
+		// The second recording has no embed of its own: its lines follow the first one's.
+		expect(world.transcript().split("\n\n")).toEqual([`![[${first}]]`, "**[0:00]** First recording.", line, "**[0:00]** Second recording.", line]);
+		// Its times start again at 0:00, which is how it is told from the recording embedded above it.
+		expect(findGaps(world.transcript()).map((g) => g.audio)).toEqual([first, null]);
+
+		const result = await fillGaps(world.transcript(), {
+			sampleRate: RATE,
+			loadAudio: async () => pcm,
+			transcribe: async (wav) => {
+				const seconds = (wav.byteLength - 44) / 2 / RATE;
+				return { text: "The rest of the first recording.", segments: [{ start: 0.4, end: seconds - 0.4, text: "The rest of the first recording." }] };
+			},
+		});
+		expect(result).toMatchObject({ found: 2, filled: 1, failedAgain: 0, noAudio: 1 });
+		// The first recording's words are written once, under the first recording; the other line stays.
+		expect(applyGapFills(world.transcript(), result.fills).split("\n\n")).toEqual([`![[${first}]]`, "**[0:00]** First recording.", "**[0:17]** The rest of the first recording.", "**[0:00]** Second recording.", line]);
+	});
+
+	it("reads a mark set before the first words as part of the same recording", () => {
+		// A mark set at 0:01, before the first paragraph, is written after it: its time is earlier, the recording is the same.
+		const section = ["![[a.webm]]", "", "**[0:03]** First words.", "", "**[0:01]** ⭐ Important", "", gapLine({ start: 5, end: 9 }), "", "**[0:09]** More.", "", gapLine({ start: 9, end: 12 })].join("\n");
+		expect(findGaps(section).map((g) => g.audio)).toEqual(["a.webm", "a.webm"]);
+		// A second embed starts a new recording, whatever the times.
+		expect(findGaps(`${section}\n\n![[b.webm]]\n\n${gapLine({ start: 0, end: 4 })}`).map((g) => g.audio)).toEqual(["a.webm", "a.webm", "b.webm"]);
+	});
+
+	it.todo("known gap: a second recording without audio whose first line is later than the last line of the first recording cannot be told from it (the note holds nothing that separates them)");
+});
+
 describe("applyGapFills with two recordings whose lines read the same", () => {
 	const line = gapLine({ start: 5, end: 9 });
 	const section = ["![[a.webm]]", "", line, "", "![[b.webm]]", "", line].join("\n");

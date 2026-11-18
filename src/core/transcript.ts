@@ -125,16 +125,36 @@ export interface FoundGap extends TranscriptGap {
 	audio: string | null;
 }
 
-/** The "not transcribed" lines of a Transcript section, each with the recording embedded above it. */
+/**
+ * The "not transcribed" lines of a Transcript section, each with the recording embedded above it.
+ * A recording made with "Keep the audio" off has no embed, and written into a note that holds an
+ * earlier recording its lines follow that one's with nothing between them. They are told apart by
+ * the time: within one recording the paragraphs and the "not transcribed" lines only go forward,
+ * so a line whose time is earlier than the one before it starts another recording, one that has no
+ * audio (null). ⭐/❓ mark lines are not looked at: a mark set before the first words is written
+ * after them. What this cannot see: a second recording whose first line is later than the last
+ * line of the first.
+ */
 export function findGaps(section: string): FoundGap[] {
 	const out: FoundGap[] = [];
 	let audio: string | null = null;
+	/** Time of the last paragraph or "not transcribed" line under the current embed; -1 before the first. */
+	let last = -1;
 	section.split("\n").forEach((raw, line) => {
 		const embed = /^!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]$/.exec(raw.trim());
 		if (embed) {
 			const link = (embed[1] ?? "").trim();
-			if (AUDIO_EXT.test(link)) audio = link;
+			if (AUDIO_EXT.test(link)) {
+				audio = link;
+				last = -1;
+			}
 			return;
+		}
+		const marker = /^\*\*\[([\d:]+)\]\*\*/.exec(raw.trim());
+		const at = marker && markOfLine(raw) === null ? parseTimestamp(marker[1] ?? "") : null;
+		if (at !== null) {
+			if (at < last) audio = null;
+			last = at;
 		}
 		const gap = gapOfLine(raw);
 		if (gap) out.push({ ...gap, line, text: raw, audio });
