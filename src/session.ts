@@ -9,7 +9,7 @@ import { extractTodos, safeFileName, sectionBody, SECTION_MY_NOTES, SECTION_SLID
 import { buildCatchUpMessages } from "./core/catchup";
 import { recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptMark } from "./core/transcript";
 import { composeWhisperPrompt } from "./core/vocab";
-import { summarizeLecture, tooShortToSummarize } from "./core/summarize";
+import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { transcribeWav } from "./core/whisper/client";
 import type LectureCompanionPlugin from "./main";
 import { explainCaptureError, parseAudioSource } from "./core/audio/sources";
@@ -28,6 +28,8 @@ export class LectureSession {
 	level = 0;
 	error?: string;
 	summary = "";
+	/** While a long lecture is summarized in parts: "Reading part 2 of 3 (48:12 to 1:36:02)"; "" otherwise. */
+	summaryProgress = "";
 	audioPath?: string;
 	readonly segments: TranscriptSegment[] = [];
 	/** ⭐/❓ marks set during this recording (seconds on the recording timeline). */
@@ -425,7 +427,7 @@ export class LectureSession {
 			const series = meta?.course ?? (target === this.target && this.course ? this.course : await this.plugin.seriesOfNote(target.path));
 			const kind = this.plugin.noteKind(series);
 			const date = meta?.date ?? (target === this.target && this.date ? this.date : (/(\d{4}-\d{2}-\d{2})/.exec(target.parentHeading ?? target.path)?.[1] ?? toISODate()));
-			const text = await summarizeLecture(
+			const result = await summarizeLectureDetailed(
 				this.plugin.llm(),
 				{
 					model: this.plugin.chatModel(),
@@ -448,8 +450,16 @@ export class LectureSession {
 					for (const l of this.summaryListeners) l(delta);
 				},
 				this.summaryAbort.signal,
+				// A lecture too long for one call is read in parts; the panel says which one.
+				(progress) => {
+					this.summaryProgress = progressLabel(progress);
+					this.emit();
+				},
 			);
+			const text = result.text;
+			this.summaryProgress = "";
 			this.summary = text;
+			if (text && result.omissions.length > 0) new Notice("Part of the material did not fit the model's context window; the end of the summary says what was left out.", 10000);
 			await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text || "_The model returned an empty summary._", "replace");
 			// The course note lists each day with a one-sentence summary next to its link.
 			const noteDate = /(\d{4}-\d{2}-\d{2})\.md$/.exec(target.path)?.[1];
@@ -480,6 +490,7 @@ export class LectureSession {
 			throw err;
 		} finally {
 			this.summaryAbort = undefined;
+			this.summaryProgress = "";
 		}
 	}
 

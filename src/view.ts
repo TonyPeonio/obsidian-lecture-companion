@@ -473,7 +473,11 @@ export class LectureView extends ItemView {
 		const p = session.progress;
 		const recorded = Math.max(p.recordedSec, session.recordedSec);
 		this.progressBar.value = recorded > 0 ? Math.min(1, p.transcribedSec / recorded) : 0;
-		if (recorded > 0) {
+		if (session.status === "summarizing" && session.summaryProgress) {
+			// A long lecture is summarized in parts: say which part the model is reading.
+			this.progressText.setText(session.summaryProgress);
+			this.progressBar.toggleClass("lc-lagging", false);
+		} else if (recorded > 0) {
 			const lag = Math.max(0, recorded - p.transcribedSec);
 			const bits = [`transcribed ${formatTimestamp(p.transcribedSec)} of ${formatTimestamp(recorded)}`];
 			if (lag >= 1) bits.push(`${Math.round(lag)} s behind`);

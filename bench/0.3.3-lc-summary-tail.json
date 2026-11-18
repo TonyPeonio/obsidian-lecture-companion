@@ -1,0 +1,134 @@
+{
+	"version": "0.3.3",
+	"tag": "lc-summary-tail",
+	"model": "qwen3.5:9b",
+	"numCtx": 32768,
+	"url": "http://localhost:11434",
+	"runs": ".bench-cache/runs/0.3.3-after-join/large-v3-turbo_gpu_4-20s_pause700_no-glossary",
+	"transcript": {
+		"duration": "2:29:47",
+		"seconds": 8987,
+		"chars": 135567,
+		"recordings": 43,
+		"layout": [
+			"cs 0:00 to 1:00:00",
+			"bio 1:00:00 to 2:00:00",
+			"phys 2:00:00 to 2:30:00"
+		],
+		"budgetChars": 102357,
+		"singleCallReadsUntil": "1:54:38",
+		"singleCallCutChars": 33210
+	},
+	"parts": [
+		{
+			"from": "0:00",
+			"to": "1:15:18",
+			"chars": 68014
+		},
+		{
+			"from": "1:15:58",
+			"to": "2:29:27",
+			"chars": 67551
+		}
+	],
+	"sectioned": {
+		"calls": 3,
+		"parts": 2,
+		"seconds": 58.9,
+		"perCall": [
+			{
+				"seconds": 21,
+				"promptChars": 69814,
+				"replyChars": 6644
+			},
+			{
+				"seconds": 14.2,
+				"promptChars": 69354,
+				"replyChars": 3604
+			},
+			{
+				"seconds": 23.6,
+				"promptChars": 12401,
+				"replyChars": 9215
+			}
+		],
+		"omissions": [],
+		"citations": 54,
+		"supported": 54,
+		"supportedPct": 100,
+		"thirds": [
+			{
+				"citations": 27,
+				"supported": 27
+			},
+			{
+				"citations": 2,
+				"supported": 2
+			},
+			{
+				"citations": 25,
+				"supported": 25
+			}
+		],
+		"afterCut": {
+			"citations": 25,
+			"supported": 25
+		},
+		"lastCited": "2:03:33",
+		"unsupported": []
+	},
+	"partNotes": {
+		"citations": 64,
+		"supported": 64,
+		"supportedPct": 100,
+		"thirds": [
+			{
+				"citations": 29,
+				"supported": 29
+			},
+			{
+				"citations": 9,
+				"supported": 9
+			},
+			{
+				"citations": 26,
+				"supported": 26
+			}
+		],
+		"afterCut": {
+			"citations": 26,
+			"supported": 26
+		},
+		"lastCited": "2:03:33",
+		"unsupported": []
+	},
+	"single": {
+		"calls": 1,
+		"seconds": 20.1,
+		"citations": 34,
+		"supported": 34,
+		"supportedPct": 100,
+		"thirds": [
+			{
+				"citations": 23,
+				"supported": 23
+			},
+			{
+				"citations": 11,
+				"supported": 11
+			},
+			{
+				"citations": 0,
+				"supported": 0
+			}
+		],
+		"afterCut": {
+			"citations": 0,
+			"supported": 0
+		},
+		"lastCited": "1:04:38",
+		"unsupported": []
+	},
+	"summary": "### In one sentence\nThis lecture covered shortest path algorithms in graphs and then transitioned to quantum mechanics including the photoelectric effect and uncertainty principle.\n\n### Key points\n- Dijkstra's algorithm solves single-source shortest paths for directed graphs with non-negative weights by extracting the unvisited vertex with the smallest distance estimate from a priority queue [0:00]\n- Relaxing an edge checks if the current path through an extracted vertex offers a shorter route to a neighbor and updates the neighbor's estimate if so [0:48]\n- Using a binary heap for the priority queue results in a total running time of O(E log V) because both extract-min and decrease-key operations take logarithmic time [0:48]\n- A Fibonacci heap improves the bound to O(E + V log V) by allowing decrease-key to run in constant amortized time, though binary heaps are often faster in practice due to smaller constants and better cache behavior [0:48]\n- Dijkstra's algorithm fails with negative edge weights because it is greedy and never revisits vertices once they leave the priority queue, whereas Bellman-Ford handles negative weights by relaxing every edge V minus 1 times [1:34]\n- Bellman-Ford runs in O(V E) time and can detect negative cycles; if a distance estimate improves after V rounds, a negative cycle exists and shortest paths are undefined [1:34]\n- The Floyd-Warshall algorithm computes all-pairs shortest paths using dynamic programming with a V-squared table and V-cubed time complexity, which is feasible for around 500 vertices but impractical for larger graphs [2:21]\n- Implementation tips include storing the graph as an adjacency list rather than an adjacency matrix and using lazy deletion in heaps to handle cases where libraries do not support decrease-key operations [3:10]\n- The correctness invariant for Dijkstra's algorithm states that when a vertex is extracted from the priority queue, its distance estimate equals the true shortest distance, which relies on non-negative weights and is proven by contradiction [6:23]\n- The lecture transitions from molecular biology to quantum mechanics, beginning with the photoelectric effect where electron energy depends on light frequency rather than intensity [2:00:00]\n- Albert Einstein explained the photoelectric effect in 1905 by treating light as packets of energy called photons [2:00:39]\n- Louis de Broglie proposed in 1924 that particles behave like waves with a wavelength equal to the Planck constant divided by momentum [2:00:39]\n- The wave function, denoted by the Greek letter psi, describes a particle's state and evolves according to the Schrödinger equation [2:00:39]\n- According to the Born rule, the squared magnitude of the wave function gives the probability density of finding a particle at a specific position [2:00:39]\n- When the potential does not depend on time, solutions are eigenfunctions of the Hamiltonian with eigenvalues representing allowed energies [2:01:24]\n- The Heisenberg uncertainty principle states that the product of uncertainties in position and momentum cannot be smaller than h-bar over 2 [2:02:08]\n- Quantum tunneling allows particles to cross barriers they lack the energy to climb, explaining alpha decay and scanning tunneling microscopes [2:02:49]\n- Zero-point energy exists in the harmonic oscillator, where the lowest energy level is one-half of h-bar times omega [2:03:33]\n\n### Terms and definitions\n- **Dijkstra's algorithm** — a greedy algorithm for finding shortest paths in graphs with non-negative edge weights by iteratively selecting the closest unvisited vertex [0:00]\n- **Relaxation** — the process of checking if a shorter path to a vertex exists through a neighbor and updating the distance estimate accordingly [0:48]\n- **Decrease-key** — an operation in priority queues that updates the key (distance) of an existing element, crucial for Dijkstra's efficiency with Fibonacci heaps [0:48]\n- **Bellman-Ford algorithm** — a dynamic programming approach that relaxes all edges V minus 1 times to handle negative weights and detect negative cycles [1:34]\n- **Negative cycle** — a cycle in the graph where the sum of edge weights is negative, making shortest paths undefined because distances can decrease indefinitely [1:34]\n- **Floyd-Warshall algorithm** — an all-pairs shortest path algorithm that fills a V-squared table using dynamic programming with O(V³) time complexity [2:21]\n- **Lazy deletion** — a technique in priority queues where duplicate entries are inserted and ignored when extracted, used when decrease-key is not supported [3:10]\n- **Photon** — a packet of light energy carrying an amount equal to the Planck constant times the frequency [2:00:39]\n- **Wave function** — a mathematical description of a particle usually written with the Greek letter psi that evolves according to the Schrödinger equation [2:00:39]\n- **Hamiltonian operator** — the operator for total energy consisting of kinetic plus potential energy acting on the wave function [2:01:24]\n- **Eigenfunction** — a solution to the time-independent Schrödinger equation representing an allowed energy state [2:01:24]\n- **Eigenvalue** — the specific energy value associated with an eigenfunction of the Hamiltonian [2:01:24]\n- **Heisenberg uncertainty principle** — a mathematical limit stating the product of position and momentum uncertainties cannot be smaller than h-bar over 2 [2:02:08]\n- **Tunneling** — the phenomenon where a particle crosses a barrier it does not have enough energy to climb due to wave function decay [2:02:49]\n- **Zero-point energy** — the non-zero lowest energy level of a quantum system like the harmonic oscillator, equal to one-half of h-bar times omega [2:03:33]\n\n### Worked examples and formulas\n- The total running time of Dijkstra's algorithm with a binary heap is O(E log V) because each of the E decrease-key operations and V extract-min operations costs logarithmic time [0:48]\n- With a Fibonacci heap, the bound improves to O(E + V log V) since decrease-key takes constant amortized time while extract-min remains logarithmic [0:48]\n- Bellman-Ford runs in O(V E) time by relaxing every edge V minus 1 times, which is slower than Dijkstra but necessary for negative weights [1:34]\n- Floyd-Warshall requires O(V³) time and uses a table with V-squared entries to compute shortest paths between all pairs of vertices [2:21]\n- For a graph with 500 vertices, Floyd-Warshall performs approximately 125 million basic steps, which is computationally feasible [2:21]\n- The energy of a photon is calculated as $E = hf$, where $h$ is the Planck constant and $f$ is frequency [2:00:39]\n- The de Broglie wavelength is given by $\\lambda = h/p$, where $p$ is momentum, yielding about 0.12 nanometers for an electron accelerated through 100 volts [2:00:39]\n- The time-independent Schrödinger equation separates variables to find eigenfunctions and eigenvalues when potential does not depend on time [2:01:24]\n- The ground state energy of the hydrogen atom is -13.6 electron volts, with size set by the Bohr radius of about 0.053 nanometers [2:01:24]\n- The Heisenberg uncertainty principle is expressed as $\\Delta x \\Delta p \\geq \\hbar/2$ [2:02:08]\n- Zero-point energy for a harmonic oscillator is calculated as $E_0 = \\frac{1}{2}\\hbar\\omega$ [2:03:33]\n\n### Announcements and deadlines\n- The midterm exam is scheduled for Thursday, October 22, and will cover all material through Chapter 24 [3:10]\n- Homework 6 is due on Friday at midnight [3:10]\n- Students should read the section on A* heuristics and the section on topological sort for directed acyclic graphs before the next lecture [3:10]\n- For the lab session on Wednesday, students will run a polymerase chain reaction with 30 cycles at an annealing temperature of 58 degrees and verify results on an agarose gel [1:02:29]\n- Students are instructed to read Chapter 17 before attending the next class and to bring their lab notebook [1:02:29]\n- Problem set 4 is due on Tuesday [2:03:33]\n- The quiz covers sections 2.1 through 2.4 of Griffith's textbook [2:03:33]\n\n### Questions from class\n- Professor, what happens if some of the edge weights are negative? → Dijkstra's algorithm fails because it is greedy and never revisits vertices; instead, use Bellman-Ford which handles negative weights and detects negative cycles [1:34]\n- So is Bellman-Ford an example of dynamic programming? → Yes, exactly, as it solves sub-problems for shortest paths using at most k edges and extends k by one in each round [2:21]\n- Will the proof of correctness be on the midterm? → You should know the invariant that when a vertex is extracted its estimate equals the true shortest distance, not every line of the proof [6:23]\n\n### Questions to review\n- How does Dijkstra's algorithm determine which vertex to extract next from the priority queue?\n- Why does Dijkstra's algorithm fail when negative edge weights are present in the graph?\n- What is the time complexity difference between using a binary heap and a Fibonacci heap for Dijkstra's algorithm?\n- How does the Heisenberg uncertainty principle relate the uncertainties of position and momentum?\n- What is the formula for calculating the energy of a photon based on its frequency?",
+	"singleSummary": "### In one sentence\nThe lecture covers Dijkstra's algorithm, Bellman-Ford, Floyd-Warshall, and CRISPR genome editing techniques.\n\n### Key points\n- Dijkstra's algorithm finds shortest paths in weighted graphs with non-negative edge weights using a priority queue [0:00]\n- Using a binary heap results in O(E log V) time, while a Fibonacci heap improves this to O(E + V log V) [0:48]\n- Binary heaps are often faster in practice due to smaller constants and better cache performance despite theoretical differences [0:48]\n- Bellman-Ford handles negative edge weights by relaxing edges V-1 times in O(V E) time and detects negative cycles [1:34]\n- Floyd-Warshall computes all-pairs shortest paths in O(V^3) time using dynamic programming on subproblems with at most k edges [2:21]\n- Graphs should be stored as adjacency lists rather than matrices unless the graph is dense [2:21]\n- Lazy deletion is used to implement decrease-key operations when library support is unavailable by pushing duplicate entries into the heap [3:10]\n- The correctness invariant for Dijkstra's algorithm states that a vertex's estimate equals its true shortest distance upon extraction [3:10]\n- CRISPR uses Cas9 nuclease guided by RNA to cut DNA, repaired via non-homologous end-joining or homology-directed repair [1:02:05]\n- Synonymous mutations do not change the amino acid, while missense and nonsense mutations alter protein structure or function [1:04:38]\n\n### Terms and definitions\n- **relax** — checking if going through a vertex gives a shorter path to another vertex and lowering the distance estimate if so [0:48]\n- **decrease key** — updating the priority of an entry in a heap to reflect a smaller distance estimate [0:48]\n- **lazy deletion** — pushing duplicate entries into a priority queue and skipping stale ones when they are extracted [3:10]\n- **negative cycle** — a cycle in a graph where the sum of edge weights is negative, making shortest paths undefined [1:34]\n- **synonymous mutation** — a change in DNA that does not alter the amino acid sequence due to genetic code redundancy [1:04:38]\n- **missense mutation** — a change in DNA that results in a different amino acid being incorporated into the protein [1:04:38]\n- **nonsense mutation** — a change in DNA that creates a premature stop codon, usually destroying the protein [1:04:38]\n- **PAM** — a short motif sequence next to which Cas9 binds and cuts the DNA strand [1:02:05]\n- **non-homologous end-joining** — a fast but error-prone DNA repair mechanism that often knocks out genes [1:02:05]\n- **homology-directed repair** — a precise DNA repair method requiring a donor template but less efficient than non-homologous end-joining [1:02:05]\n\n### Worked examples and formulas\n- Dijkstra's algorithm runs in O(E log V) with a binary heap or O(E + V log V) with a Fibonacci heap [0:48]\n- Bellman-Ford algorithm runs in O(V E) time by relaxing every edge V minus 1 times [1:34]\n- Floyd-Warshall algorithm fills a table with V-squared entries and takes V-cubed time for all-pairs shortest paths [2:21]\n- For 500 vertices, Floyd-Warshall performs about 125 million basic steps, which is feasible [2:21]\n- For 50,000 vertices, running Dijkstra from every source is preferred over Floyd-Warshall due to complexity limits [2:21]\n\n### Announcements and deadlines\n- The midterm is on Thursday, October 22, covering everything through Chapter 24 [3:10]\n- Homework 6 is due Friday at midnight [3:10]\n- For next time, read the section on A* heuristic and topological sort for directed acyclic graphs [3:10]\n- For the lab on Wednesday, run a polymerase chain reaction with 30 cycles and an annealing temperature of 58 degrees [1:02:29]\n- Check the PCR product on an agarose gel and bring your lab notebook to class [1:02:29]\n- Read chapter 17 before coming to the next lab session [1:02:29]\n\n### Questions from class\n- Professor, what happens if some of the edge weights are negative? → Dijkstra's algorithm fails with negative edges; use Bellman-Ford instead [1:34]\n- So is Bellman-Ford an example of dynamic programming? → Yes, it solves subproblems for shortest paths using at most k edges [2:21]\n- Will the proof of correctness be on the midterm? → You should know the invariant that a vertex's estimate equals its true shortest distance when extracted [3:10]\n\n### Questions to review\n- What is the time complexity of Dijkstra's algorithm with a binary heap and why might it be faster in practice than a Fibonacci heap?\n- How does Bellman-Ford detect negative cycles and what does that imply about shortest paths?\n- Explain the difference between non-homologous end-joining and homology-directed repair in CRISPR editing.\n- Why is the genetic code considered redundant and how does this relate to synonymous mutations?\n- What are two implementation tips for efficiently running Dijkstra's algorithm when decrease-key is not supported by a library?"
+}

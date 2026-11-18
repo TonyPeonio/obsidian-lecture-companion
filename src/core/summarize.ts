@@ -1,5 +1,6 @@
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
+import { contextBudgetChars, leftOutNote, MIN_PART_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, trimNotesToBudget, withThousands, type TranscriptPart } from "./sectioned";
 import { hasMarks, hasQuestions } from "./transcript";
 
 /**
@@ -169,7 +170,17 @@ export function tooShortToSummarize(transcript: string): string | null {
 export function capSlideText(slideText: string, transcript: string, maxChars: number): string {
 	const text = slideText.trim();
 	if (text.length <= maxChars) return text;
-	const blocks = text.split(/\n(?=--- (?:Page|Slide) \d+ ---)/).flatMap((b) => (b.includes("--- ") ? [b] : b.split(/\n{2,}/))).map((b) => b.trim()).filter(Boolean);
+	const blocks = slideBlocks(text);
+	return renderSlides(blocks, pickSlides(blocks, transcript, maxChars));
+}
+
+/** Whole slides (`--- Page n ---` / `--- Slide n ---` blocks, else paragraphs) of a slide text. */
+function slideBlocks(text: string): string[] {
+	return text.split(/\n(?=--- (?:Page|Slide) \d+ ---)/).flatMap((b) => (b.includes("--- ") ? [b] : b.split(/\n{2,}/))).map((b) => b.trim()).filter(Boolean);
+}
+
+/** Indices of the slides that fit `maxChars`, taken in order of TF-IDF overlap with the transcript. */
+function pickSlides(blocks: string[], transcript: string, maxChars: number): Set<number> {
 	const scores = tfidfSimilarities(transcript, blocks);
 	const order = blocks.map((_, i) => i).sort((a, b) => (scores[b] ?? 0) - (scores[a] ?? 0) || a - b);
 	const keep = new Set<number>();
@@ -180,16 +191,22 @@ export function capSlideText(slideText: string, transcript: string, maxChars: nu
 		keep.add(i);
 		used += len;
 	}
+	return keep;
+}
+
+function renderSlides(blocks: string[], keep: Set<number>): string {
 	const kept = blocks.filter((_, i) => keep.has(i));
 	return `${kept.join("\n")}${kept.length < blocks.length ? `\n(… ${blocks.length - kept.length} slides without overlap with the transcript left out)` : ""}`;
 }
 
 /**
- * Rough budget so transcript + slides fit the context window (4 chars ≈ 1 token, with headroom).
+ * What a single call carries: the old one-call path, kept for input that fits (see
+ * `planSummary`, which decides between one call and a sectioned summary and reports what a cut
+ * here leaves out) and for flashcards. Budget: `contextBudgetChars`.
  * For a transcript (not notes) the slide text is first capped relative to the transcript (SLIDE_TEXT_RATIO).
  */
 export function fitToContext(input: SummaryInput, numCtx: number): { transcript: string; slideText: string; truncated: boolean } {
-	const budgetChars = Math.max(4000, Math.floor(numCtx * 3.2) - 2500);
+	const budgetChars = contextBudgetChars(numCtx);
 	let slideText = input.slideText?.trim() ?? "";
 	let transcript = input.transcript.trim();
 	let truncated = false;
@@ -198,7 +215,7 @@ export function fitToContext(input: SummaryInput, numCtx: number): { transcript:
 		if (capped !== slideText) truncated = true;
 		slideText = capped;
 	}
-	const slideBudget = Math.min(slideText.length, Math.floor(budgetChars * 0.3));
+	const slideBudget = Math.min(slideText.length, Math.floor(budgetChars * SLIDE_BUDGET_SHARE));
 	if (slideText.length > slideBudget) {
 		slideText = `${slideText.slice(0, slideBudget)}\n(… slide text truncated)`;
 		truncated = true;
@@ -227,24 +244,290 @@ export function buildSummaryMessages(input: SummaryInput, numCtx: number): ChatM
 	];
 }
 
+// ------------------------------------------------------------ sectioned summary
+
+/** One part of a transcript too long for one call, with the slide text that goes with it. */
+export interface PlannedPart extends TranscriptPart {
+	slideText: string;
+}
+
+export interface SummaryPlan {
+	/** "single": one call with the usual prompt. "sectioned": notes on each part, then one merging call. */
+	mode: "single" | "sectioned";
+	/** Characters of input one call may carry (`contextBudgetChars`). */
+	budgetChars: number;
+	/** The parts of a sectioned summary, in order; empty for a single call. */
+	parts: PlannedPart[];
+	/** What cannot be given to the model, one sentence each; written under the summary. */
+	omissions: string[];
+}
+
+/**
+ * Decides how a lecture is summarized. Input that fits the budget of one call gets that one
+ * call, exactly as before. A transcript that does not fit is split at paragraph boundaries into
+ * parts that each fit next to their slide text (the slides that overlap that part most, up to
+ * SLIDE_BUDGET_SHARE of the budget). Whatever still cannot be given to the model is listed in
+ * `omissions` with its size. The student's own notes carry no timestamps and stay on the single
+ * call; a cut there is reported instead.
+ */
+export function planSummary(input: SummaryInput, numCtx: number): SummaryPlan {
+	const budgetChars = contextBudgetChars(numCtx);
+	const transcript = input.transcript.trim();
+	const slides = input.slideText?.trim() ?? "";
+	const notes = input.source === "notes";
+	const slideBudget = Math.floor(budgetChars * SLIDE_BUDGET_SHARE);
+	const window = `the context window of ${numCtx} tokens`;
+	const fitted = fitToContext(input, numCtx);
+	const transcriptCut = fitted.transcript !== transcript;
+	if (notes || !transcriptCut) {
+		const omissions: string[] = [];
+		const relevant = !notes && slides ? capSlideText(slides, transcript, Math.max(SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO * transcript.length)) : slides;
+		if (relevant.length > slideBudget) {
+			omissions.push(`Slide text: the last ${withThousands(relevant.length - slideBudget)} of ${withThousands(relevant.length)} characters were not given to the model; slides may take ${Math.round(SLIDE_BUDGET_SHARE * 100)}% of ${window}.`);
+		}
+		if (transcriptCut) {
+			const kept = Math.max(0, budgetChars - fitted.slideText.length);
+			omissions.push(`Notes: the last ${withThousands(transcript.length - kept)} of ${withThousands(transcript.length)} characters were not read; they did not fit ${window}.`);
+		}
+		return { mode: "single", budgetChars, parts: [], omissions };
+	}
+	const extra = input.extraInstructions?.trim().length ?? 0;
+	const partBudget = Math.max(MIN_PART_CHARS, budgetChars - Math.min(slides.length, slideBudget) - extra);
+	const blocks = slides ? slideBlocks(slides) : [];
+	const used = new Set<number>();
+	const parts = splitTranscript(transcript, partBudget).map((part): PlannedPart => {
+		if (!slides) return { ...part, slideText: "" };
+		const cap = Math.min(slideBudget, Math.max(SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO * part.text.length));
+		const keep = slides.length <= cap ? new Set(blocks.map((_, i) => i)) : pickSlides(blocks, part.text, cap);
+		for (const i of keep) used.add(i);
+		return { ...part, slideText: slides.length <= cap ? slides : renderSlides(blocks, keep) };
+	});
+	const omissions: string[] = [];
+	const unused = blocks.filter((_, i) => !used.has(i));
+	if (unused.length > 0) {
+		const chars = unused.reduce((n, b) => n + b.length, 0);
+		omissions.push(`Slide text: ${unused.length} of ${blocks.length} slides (${withThousands(chars)} of ${withThousands(slides.length)} characters) were not given to the model with any part of the transcript; slides may take ${Math.round(SLIDE_BUDGET_SHARE * 100)}% of ${window}.`);
+	}
+	return { mode: "sectioned", budgetChars, parts, omissions };
+}
+
+const PART_TIMESTAMPS = "ends with the timestamp of the transcript paragraph it comes from, in the form [mm:ss] or [h:mm:ss], copied exactly from that paragraph's marker. Never invent, round or interpolate a timestamp";
+
+/** System prompt for the notes on one part of a long lecture or meeting. */
+function partPrompt(kind: "lecture" | "meeting", index: number, count: number): string {
+	if (kind === "meeting") {
+		return `You take notes on one part of a long meeting (work, clubs, project teams) for one attendee. The meeting is too long to read at once: this is part ${index + 1} of ${count}, and a later pass merges the notes on all parts into one summary.
+You are given this part of the transcript (speech recognition output, so names and terms may be misspelled, and speakers are not labelled; attribute something to a person only when the transcript makes it clear who).
+Write in markdown, in the language of the meeting, in sentence case (capitalize only the first word of a sentence or bullet, and proper nouns). Include nothing that is not in the transcript. Do not add a title, an introduction or a closing remark.
+Every bullet ${PART_TIMESTAMPS}.
+Output these sections, leaving out any that has nothing in this part:
+### Discussion
+4 to 10 bullets on the topics discussed in this part, in order, spread over the whole part.
+### Decisions
+Bullets for what was agreed or decided.
+### Action items
+One checkbox per task someone agreed to do, in the form "- [ ] **Owner** — task (due date if one was said)", followed by the timestamp. Leave out the owner when it is not clear who.
+### Open questions
+Things left unresolved or to follow up on.`;
+	}
+	return `You take notes on one part of a long university lecture for a student. The lecture is too long to read at once: this is part ${index + 1} of ${count}, and a later pass merges the notes on all parts into one summary.
+You are given this part of the transcript (speech recognition output, so names and terms may be misspelled; use the slide text to correct them) and, when available, the text of the slides.
+Write in markdown, in the language of the lecture, in sentence case (capitalize only the first word of a sentence, bullet or term, and proper nouns). Do not add a title, an introduction or a closing remark.
+The transcript is the only source of what was taught: include nothing that was not said in it. Use the slide text only to spell names and terms correctly and to state precisely what the lecturer was explaining; do not summarize slides the lecturer did not discuss.
+Every bullet ${PART_TIMESTAMPS}, and never cite slides.
+Output these sections, leaving out any that has nothing in this part:
+### Key points
+6 to 12 bullets covering what was taught in this part, in lecture order, spread over the whole part.
+### Terms and definitions
+Bullets of "**term** — definition" for concepts introduced or defined.
+### Worked examples and formulas
+Bullets for any examples, derivations or formulas (use LaTeX between $ signs for math).
+### Announcements and deadlines
+Anything about homework, exams, readings or logistics.
+### Questions from class
+Questions someone in the room asked and how the lecturer answered, one bullet each ("question → answer").`;
+}
+
+/** System prompt for the call that merges the notes on all parts into the usual summary sections. */
+function mergePrompt(kind: "lecture" | "meeting", count: number): string {
+	const given = (what: string): string =>
+		`This ${what} was too long to read at once, so instead of the transcript you are given notes on its ${count} consecutive parts. The notes were taken from the transcript, and every bullet in them ends with the timestamp, [mm:ss] or [h:mm:ss], of the transcript paragraph it comes from.`;
+	const rules = `The notes are the only source: include nothing that is not in them. Cover every part, the last as fully as the first; when several notes say the same thing, say it once.
+Every bullet you write ends with the timestamp of the note it comes from, copied exactly as it is written in the notes; a bullet that combines several notes carries each of their timestamps. Never invent, round or interpolate a timestamp.`;
+	if (kind === "meeting") {
+		return `You summarize meetings (work, clubs, project teams) for one attendee's own notes.
+${given("meeting")}
+Merge the notes into one summary of the whole meeting. Write in markdown, in the language of the notes, in sentence case (capitalize only the first word of a sentence or bullet, and proper nouns). Do not add a title or front matter.
+${rules}
+Output exactly these sections:
+### In one sentence
+One plain sentence (at most 25 words, no timestamp) saying what this meeting was about and its main outcome.
+### Overview
+2 to 4 sentences: what the meeting was for and where things stand now.
+### Discussion
+6 to 16 bullets on the topics discussed, in order, with at least two from every part. Choose the most important notes and join related ones; do not copy every note.
+### Decisions
+Bullets for what was agreed or decided. Omit the section if nothing was decided.
+### Action items
+One checkbox per task someone agreed to do, in the form "- [ ] **Owner** — task (due date if one was said)", followed by its timestamp. Leave out the owner when it is not clear who. Omit the section if there are none.
+### Open questions
+Things left unresolved or to follow up on. Omit the section if there are none.`;
+	}
+	return `You summarize university lectures for a student's own notes.
+${given("lecture")}
+Merge the notes into one summary of the whole lecture. Write in markdown, in the language of the notes, in sentence case (capitalize only the first word of a sentence, bullet or term, and proper nouns). Do not add a title or front matter.
+${rules}
+Output exactly these sections:
+### In one sentence
+One plain sentence (at most 25 words, no timestamp) saying what this lecture covered.
+### Key points
+8 to 20 bullets covering what was taught, in lecture order, with at least two from every part. Choose the most important notes and join related ones; do not copy every note.
+### Terms and definitions
+Bullets of "**term** — definition" for concepts introduced or defined, each term once. Omit the section if there are none.
+### Worked examples and formulas
+Bullets for any examples, derivations or formulas (use LaTeX between $ signs for math). Omit the section if there are none.
+### Announcements and deadlines
+Anything about homework, exams, readings or logistics. Omit the section if there are none.
+### Questions from class
+Questions someone in the room asked and how the lecturer answered, one bullet each ("question → answer"). Omit the section if there are none.
+### Questions to review
+2 to 5 questions a student should be able to answer after this lecture (no timestamp).`;
+}
+
+function partHeading(index: number, count: number, part: { fromSec: number | null; toSec: number | null }): string {
+	const range = rangeLabel(part);
+	return `part ${index + 1} of ${count}${range ? ` (${range})` : ""}`;
+}
+
+/** The messages that turn part `index` (0-based) of a sectioned summary into timestamped notes. */
+export function buildPartMessages(input: SummaryInput, part: PlannedPart, index: number, count: number): ChatMessage[] {
+	const meeting = input.kind === "meeting";
+	const user = [meeting ? `Meeting: ${input.course}` : `Course: ${input.course}`, `Date: ${input.date}`];
+	if (part.slideText) user.push("", "## Slide text", "", part.slideText);
+	user.push("", `## Transcript, ${partHeading(index, count, part)}`, "", part.text);
+	if (input.extraInstructions?.trim()) user.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
+	const system = [partPrompt(meeting ? "meeting" : "lecture", index, count), languageInstruction(input.language), transcriptHints(part.text)].filter(Boolean).join("\n");
+	return [
+		{ role: "system", content: system },
+		{ role: "user", content: user.join("\n") },
+	];
+}
+
+/** The messages that merge the notes on all parts (`notes[i]` belongs to `parts[i]`) into the usual summary sections. */
+export function buildMergeMessages(input: SummaryInput, parts: { fromSec: number | null; toSec: number | null }[], notes: string[]): ChatMessage[] {
+	const meeting = input.kind === "meeting";
+	const user = [meeting ? `Meeting: ${input.course}` : `Course: ${input.course}`, `Date: ${input.date}`];
+	notes.forEach((text, i) => {
+		const part = parts[i] ?? { fromSec: null, toSec: null };
+		user.push("", `## Notes on ${partHeading(i, notes.length, part)}`, "", text.trim() || "(no notes for this part)");
+	});
+	if (input.extraInstructions?.trim()) user.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
+	const system = [mergePrompt(meeting ? "meeting" : "lecture", notes.length), languageInstruction(input.language)].filter(Boolean).join("\n");
+	return [
+		{ role: "system", content: system },
+		{ role: "user", content: user.join("\n") },
+	];
+}
+
+/** Where a sectioned summary is: reading one part, or merging the notes. Not reported for a single call. */
+export interface SummaryProgress {
+	step: "part" | "merge";
+	/** The part being read, from 1 (for "merge": the number of parts). */
+	part: number;
+	parts: number;
+	/** The stretch of the lecture the part covers (first and last paragraph marker). */
+	fromSec: number | null;
+	toSec: number | null;
+}
+
+/** "Reading part 2 of 3 (48:12 to 1:36:02)" / "Merging the notes on 3 parts into one summary". */
+export function progressLabel(p: SummaryProgress): string {
+	if (p.step === "merge") return `Merging the notes on ${p.parts} parts into one summary`;
+	const range = rangeLabel(p);
+	return `Reading part ${p.part} of ${p.parts}${range ? ` (${range})` : ""}`;
+}
+
+export interface SummaryResult {
+	/** The summary, with a "Left out of this summary" block at the end when something was left out. */
+	text: string;
+	/** Chat calls made. */
+	calls: number;
+	/** Parts the transcript was read in (1 for a single call, 0 when there was nothing to summarize). */
+	parts: number;
+	/** What was not given to the model, as written under the summary. */
+	omissions: string[];
+	/** The notes on each part of a sectioned summary (empty for a single call). */
+	partNotes: string[];
+}
+
+/**
+ * Summarizes a lecture or meeting: one call when the input fits the context budget, else notes
+ * on each part of the transcript and one merging call (see `planSummary`). Only the call that
+ * writes the summary streams through `onDelta`; `onProgress` says which part is being read.
+ */
+export async function summarizeLectureDetailed(
+	client: ChatClient,
+	cfg: SummaryConfig,
+	input: SummaryInput,
+	onDelta?: (text: string) => void,
+	signal?: AbortSignal,
+	onProgress?: (progress: SummaryProgress) => void,
+): Promise<SummaryResult> {
+	if (!input.transcript.trim() && !input.slideText?.trim()) return { text: "", calls: 0, parts: 0, omissions: [], partNotes: [] };
+	let calls = 0;
+	const chat = async (messages: ChatMessage[], stream: boolean): Promise<string> => {
+		calls++;
+		const text = await client.chat({
+			model: cfg.model,
+			messages,
+			options: { num_ctx: cfg.numCtx, temperature: cfg.temperature },
+			keep_alive: "10m",
+			think: cfg.think,
+			signal,
+			onDelta: stream ? onDelta : undefined,
+		});
+		return stripThinkTags(text).trim();
+	};
+	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${text}\n\n${leftOutNote(omissions)}` : text);
+	const plan = planSummary(input, cfg.numCtx);
+	if (plan.mode === "single") {
+		const text = await chat(buildSummaryMessages(input, cfg.numCtx), true);
+		return { text: withNote(text, plan.omissions), calls, parts: 1, omissions: plan.omissions, partNotes: [] };
+	}
+	const count = plan.parts.length;
+	const omissions = [...plan.omissions];
+	const partNotes: string[] = [];
+	for (let i = 0; i < count; i++) {
+		const part = plan.parts[i];
+		if (!part) continue;
+		onProgress?.({ step: "part", part: i + 1, parts: count, fromSec: part.fromSec, toSec: part.toSec });
+		const notes = await chat(buildPartMessages(input, part, i, count), false);
+		if (!notes) omissions.push(`The model returned no notes for ${partHeading(i, count, part)}, so that stretch is missing from the summary.`);
+		partNotes.push(notes);
+	}
+	if (partNotes.every((n) => !n)) return { text: "", calls, parts: count, omissions, partNotes };
+	const extra = input.extraInstructions?.trim().length ?? 0;
+	const trimmed = trimNotesToBudget(partNotes, Math.max(MIN_PART_CHARS, plan.budgetChars - extra));
+	if (trimmed.droppedBullets > 0 || trimmed.droppedChars > 0) {
+		const chars = trimmed.droppedChars > 0 ? ` and ${withThousands(trimmed.droppedChars)} further characters` : "";
+		omissions.push(`Notes on the parts: ${trimmed.droppedBullets} of ${trimmed.totalBullets} bullets${chars} were left out of the merge; the notes on all ${count} parts did not fit the context window of ${cfg.numCtx} tokens.`);
+	}
+	const last = plan.parts[count - 1];
+	onProgress?.({ step: "merge", part: count, parts: count, fromSec: plan.parts[0]?.fromSec ?? null, toSec: last?.toSec ?? null });
+	const text = await chat(buildMergeMessages(input, plan.parts, trimmed.notes), true);
+	return { text: withNote(text, omissions), calls, parts: count, omissions, partNotes };
+}
+
+/** `summarizeLectureDetailed`, returning only the summary text. */
 export async function summarizeLecture(
 	client: ChatClient,
 	cfg: SummaryConfig,
 	input: SummaryInput,
 	onDelta?: (text: string) => void,
 	signal?: AbortSignal,
+	onProgress?: (progress: SummaryProgress) => void,
 ): Promise<string> {
-	if (!input.transcript.trim() && !input.slideText?.trim()) return "";
-	const text = await client.chat({
-		model: cfg.model,
-		messages: buildSummaryMessages(input, cfg.numCtx),
-		options: { num_ctx: cfg.numCtx, temperature: cfg.temperature },
-		keep_alive: "10m",
-		think: cfg.think,
-		signal,
-		onDelta,
-	});
-	return stripThinkTags(text).trim();
+	return (await summarizeLectureDetailed(client, cfg, input, onDelta, signal, onProgress)).text;
 }
 
 /** Some models leak <think>…</think> into content when thinking is not separated. */
