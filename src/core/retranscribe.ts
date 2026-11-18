@@ -1,0 +1,122 @@
+// "Transcribe the missing parts again": every "not transcribed" line of a transcript is replaced
+// by the transcript of that stretch of the saved recording. Pure: decoding the audio file and the
+// request to Whisper are injected; the chunker and the pipeline are the ones a live recording uses.
+
+import { Chunker, type ChunkerOptions } from "./audio/chunker";
+import { TranscriptionPipeline, type TranscribeFn, type TranscriptSegment } from "./audio/pipeline";
+import { findGaps, renderTranscript, type TranscriptGap } from "./transcript";
+
+export interface GapFillDeps {
+	/** The recording an embed names as mono PCM at `sampleRate`; null when it cannot be found or decoded. */
+	loadAudio(link: string): Promise<Float32Array | null>;
+	transcribe: TranscribeFn;
+	sampleRate: number;
+	chunker?: Partial<ChunkerOptions>;
+	markQuestions?: boolean;
+	/** Called before each gap: its index and how many there are. */
+	onProgress?(index: number, total: number): void;
+}
+
+export interface GapFill {
+	/** The "not transcribed" line as it stands in the section. */
+	line: string;
+	/** What replaces it: transcript paragraphs, "" when nothing was said there, or lines for what failed again. */
+	text: string;
+}
+
+export interface GapFillResult {
+	/** "Not transcribed" lines in the section. */
+	found: number;
+	/** Lines replaced by their transcript (or removed: nothing was said there). */
+	filled: number;
+	/** Lines where a request failed again; what did work is written, the rest stays marked. */
+	failedAgain: number;
+	/** Lines left alone because their recording is missing, cannot be decoded, or ends before them. */
+	noAudio: number;
+	fills: GapFill[];
+}
+
+/** Transcribes the stretches a Transcript section marks as not transcribed. Does not change the section: see `applyGapFills`. */
+export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapFillResult> {
+	const gaps = findGaps(section);
+	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, fills: [] };
+	const audio = new Map<string, Float32Array | null>();
+	const rate = deps.sampleRate;
+	for (const [index, gap] of gaps.entries()) {
+		deps.onProgress?.(index, gaps.length);
+		if (!gap.audio) {
+			result.noAudio++;
+			continue;
+		}
+		if (!audio.has(gap.audio)) audio.set(gap.audio, await deps.loadAudio(gap.audio).catch(() => null));
+		const pcm = audio.get(gap.audio);
+		if (!pcm) {
+			result.noAudio++;
+			continue;
+		}
+		const from = Math.floor(gap.start * rate);
+		const to = Number.isFinite(gap.end) ? Math.min(pcm.length, Math.ceil(gap.end * rate)) : pcm.length;
+		if (from >= to) {
+			// "From here to the end" with nothing after it: nothing is missing. A closed range the
+			// recording does not reach is another matter: that audio is not there.
+			if (Number.isFinite(gap.end)) result.noAudio++;
+			else {
+				result.fills.push({ line: gap.text, text: "" });
+				result.filled++;
+			}
+			continue;
+		}
+		const segments: TranscriptSegment[] = [];
+		const failed: TranscriptGap[] = [];
+		const offset = from / rate;
+		const pipeline = new TranscriptionPipeline(
+			deps.transcribe,
+			{
+				onSegments: (segs) => segments.push(...segs.map((s) => ({ ...s, start: s.start + offset, end: s.end + offset }))),
+				onGap: (g) => failed.push({ start: g.start + offset, end: g.end + offset }),
+			},
+			{ sampleRate: rate },
+		);
+		const chunker = new Chunker({ ...deps.chunker, sampleRate: rate });
+		// 100 ms frames, so chunks end at pauses exactly as they do for the microphone.
+		const frame = Math.max(1, Math.round(rate / 10));
+		for (let i = from; i < to; i += frame) {
+			for (const chunk of chunker.push(pcm.subarray(i, Math.min(to, i + frame)))) pipeline.enqueue(chunk);
+		}
+		const last = chunker.flush();
+		if (last) pipeline.enqueue(last);
+		await pipeline.drain();
+		result.fills.push({ line: gap.text, text: renderTranscript(segments, { gaps: failed, markQuestions: deps.markQuestions }) });
+		if (failed.length > 0) result.failedAgain++;
+		else result.filled++;
+	}
+	return result;
+}
+
+/** One sentence for the notice after `fillGaps`. */
+export function gapFillSummary(r: GapFillResult): string {
+	if (r.found === 0) return "This transcript has no parts marked as not transcribed.";
+	const parts: string[] = [];
+	const n = (count: number): string => `${count} part${count === 1 ? "" : "s"}`;
+	if (r.filled > 0) parts.push(`${n(r.filled)} transcribed from the recording`);
+	if (r.failedAgain > 0) parts.push(`${n(r.failedAgain)} failed again and ${r.failedAgain === 1 ? "is" : "are"} still marked`);
+	if (r.noAudio > 0) parts.push(`${n(r.noAudio)} left as ${r.noAudio === 1 ? "it is" : "they are"} (the recording is missing, cannot be read, or ends before)`);
+	return `Missing parts: ${parts.join("; ")}.`;
+}
+
+/**
+ * Puts the fills into a section (read again just before writing, so edits made in the meantime
+ * are kept): each "not transcribed" line that is still there as it was is replaced by its text.
+ */
+export function applyGapFills(section: string, fills: GapFill[]): string {
+	// Two recordings in one note can each have a line with the same range: fills are used in order.
+	const byLine = new Map<string, string[]>();
+	for (const f of fills) byLine.set(f.line.trim(), [...(byLine.get(f.line.trim()) ?? []), f.text]);
+	const out: string[] = [];
+	for (const raw of section.split("\n")) {
+		const text = byLine.get(raw.trim())?.shift();
+		if (text === undefined) out.push(raw);
+		else if (text) out.push(text);
+	}
+	return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}

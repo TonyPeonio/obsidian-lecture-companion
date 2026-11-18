@@ -201,7 +201,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 								});
 							}),
 					},
-					{ name: "Keep the audio", desc: "Save an Opus recording next to the note (about 20 MB per hour) and embed it in the transcript; click a timestamp to play from there.", render: this.toggle("keepAudio") },
+					{ name: "Keep the audio", desc: "Save an Opus recording next to the note (about 20 MB per hour) and embed it in the transcript; click a timestamp to play from there. It is written while you record, so it survives a crash, and parts that could not be transcribed can be transcribed again from it.", render: this.toggle("keepAudio") },
 					{
 						name: "Attachment folder",
 						desc: "Where recordings and downloaded slides are saved. {{notefolder}} is the lecture note's folder, so the default keeps each course's files in Courses/<course>/attachments. Leave empty to use Obsidian's own attachment setting.",

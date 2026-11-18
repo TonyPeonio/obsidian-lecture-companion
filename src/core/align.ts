@@ -116,7 +116,7 @@ export function alignTranscriptToSlides(transcriptSection: string, slidesSection
 	const minSim = opts.minSimilarity ?? DEFAULT_ALIGN.minSimilarity;
 	const lines = transcriptSection.split("\n").map((l) => l.replace(/\s+$/, "").replace(SLIDE_LINK_TAIL, ""));
 	const pages = parseSlidePages(slidesSection);
-	const paragraphs = parseTranscript(transcriptSection).filter((p) => !p.mark);
+	const paragraphs = parseTranscript(transcriptSection).filter((p) => !p.mark && !p.gap);
 	if (pages.length === 0 || paragraphs.length === 0) return { text: lines.join("\n"), links: 0 };
 	const { page, similarity } = alignParagraphs(paragraphs.map((p) => p.text), pages, opts);
 	let current = -1;

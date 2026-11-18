@@ -1,6 +1,7 @@
 // Audio capture in the renderer: the microphone, the computer's own output (a Zoom, Teams or
 // YouTube lecture) through Chromium's desktop capture, or both mixed. An AudioWorklet delivers
-// 16 kHz mono PCM frames for transcription while a MediaRecorder keeps a compact Opus copy.
+// 16 kHz mono PCM frames for transcription while a MediaRecorder keeps a compact Opus copy, handed
+// out in slices every few seconds so it can be written to disk while the lecture is still running.
 
 import { Platform } from "obsidian";
 import { resample, rms } from "./core/audio/wav";
@@ -20,6 +21,32 @@ export interface RecorderCallbacks {
 	onLevel(level: number): void;
 	/** A source went away (microphone unplugged, OS revoked access, screen capture ended). */
 	onLost?(reason: string): void;
+	/**
+	 * The next slice of the Opus copy (every `AUDIO_SLICE_MS`, and once more when capture stops).
+	 * The slices, appended in the order they arrive, are one playable file.
+	 */
+	onAudio?(slice: Blob): void;
+}
+
+/** How often the audio copy is handed out: what a crash can cost at most. */
+export const AUDIO_SLICE_MS = 5000;
+
+export interface AudioFormat {
+	/** Undefined: the browser's default container. */
+	mime?: string;
+	extension: string;
+}
+
+/** What a session needs from a recorder (the microphone in the plugin, a fake in the tests). */
+export interface LectureRecorder {
+	readonly active: boolean;
+	/** The format of the audio copy; null when no copy can be made. Known before `start`, so the file can be named. */
+	audioFormat(): AudioFormat | null;
+	start(options: RecorderOptions, cb: RecorderCallbacks): Promise<void>;
+	pause(): void;
+	resume(): void;
+	/** Stops capture; every slice of the audio copy has been handed to `onAudio` when it resolves. */
+	stop(): Promise<void>;
 }
 
 export interface RecorderOptions {
@@ -74,7 +101,7 @@ export function desktopCapturer(): DesktopCapturer | undefined {
 	}
 }
 
-export class MicRecorder {
+export class MicRecorder implements LectureRecorder {
 	private streams: MediaStream[] = [];
 	private ctx?: AudioContext;
 	private node?: AudioWorkletNode;
@@ -82,7 +109,6 @@ export class MicRecorder {
 	private mix?: GainNode;
 	private recordDest?: MediaStreamAudioDestinationNode;
 	private mediaRecorder?: MediaRecorder;
-	private blobs: Blob[] = [];
 	private workletUrl?: string;
 	paused = false;
 
@@ -95,6 +121,12 @@ export class MicRecorder {
 
 	get active(): boolean {
 		return this.streams.length > 0;
+	}
+
+	audioFormat(): AudioFormat | null {
+		if (typeof MediaRecorder === "undefined") return null;
+		const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find((m) => MediaRecorder.isTypeSupported(m));
+		return { mime, extension: mime?.includes("ogg") ? "ogg" : "webm" };
 	}
 
 	async start(options: RecorderOptions, cb: RecorderCallbacks): Promise<void> {
@@ -154,7 +186,8 @@ export class MicRecorder {
 		mix.connect(this.node);
 		if (ctx.state === "suspended") await ctx.resume();
 
-		if (options.keepAudio && typeof MediaRecorder !== "undefined") {
+		const format = options.keepAudio ? this.audioFormat() : null;
+		if (format) {
 			// One source: record its audio track as is. Two: record the mix.
 			let toRecord: MediaStream;
 			const only = this.streams[0];
@@ -164,13 +197,12 @@ export class MicRecorder {
 				mix.connect(this.recordDest);
 				toRecord = this.recordDest.stream;
 			}
-			const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find((m) => MediaRecorder.isTypeSupported(m));
-			this.mediaRecorder = new MediaRecorder(toRecord, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : undefined);
-			this.blobs = [];
+			this.mediaRecorder = new MediaRecorder(toRecord, format.mime ? { mimeType: format.mime, audioBitsPerSecond: 48000 } : undefined);
+			// Nothing is collected here: each slice goes straight to the caller, which appends it to the file.
 			this.mediaRecorder.ondataavailable = (e) => {
-				if (e.data.size > 0) this.blobs.push(e.data);
+				if (e.data.size > 0) cb.onAudio?.(e.data);
 			};
-			this.mediaRecorder.start(5000);
+			this.mediaRecorder.start(AUDIO_SLICE_MS);
 		}
 	}
 
@@ -186,22 +218,16 @@ export class MicRecorder {
 		if (this.mediaRecorder?.state === "paused") this.mediaRecorder.resume();
 	}
 
-	/** Stops capture; resolves with the Opus recording (null when not kept). */
-	async stop(): Promise<{ blob: Blob; extension: string } | null> {
+	/** Stops capture. The MediaRecorder hands out its last slice before it reports that it stopped. */
+	async stop(): Promise<void> {
 		const recorder = this.mediaRecorder;
-		let result: { blob: Blob; extension: string } | null = null;
 		if (recorder && recorder.state !== "inactive") {
 			await new Promise<void>((resolve) => {
 				recorder.onstop = () => resolve();
 				recorder.stop();
 			});
 		}
-		if (recorder && this.blobs.length > 0) {
-			const type = recorder.mimeType || "audio/webm";
-			result = { blob: new Blob(this.blobs, { type }), extension: type.includes("ogg") ? "ogg" : "webm" };
-		}
 		this.mediaRecorder = undefined;
-		this.blobs = [];
 		this.node?.port.close();
 		this.node?.disconnect();
 		for (const s of this.sources) s.disconnect();
@@ -221,7 +247,6 @@ export class MicRecorder {
 			this.workletUrl = undefined;
 		}
 		this.paused = false;
-		return result;
 	}
 
 	private releaseStreams(): void {

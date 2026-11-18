@@ -112,7 +112,7 @@ export function createApi(plugin: LectureCompanionPlugin, index: LectureIndex): 
 			if (!(file instanceof TFile)) throw new Error(`Note not found: ${path}`);
 			const md = await plugin.app.vault.cachedRead(file);
 			return parseTranscript(sectionBody(md, SECTION_TRANSCRIPT) ?? "")
-				.filter((p) => !p.mark && p.text.trim())
+				.filter((p) => !p.mark && !p.gap && p.text.trim())
 				.map((p) => ({ start: p.start, text: p.text }));
 		},
 		async transcribe(wav16kMono: ArrayBuffer) {

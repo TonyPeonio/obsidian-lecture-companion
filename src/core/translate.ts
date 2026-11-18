@@ -17,7 +17,7 @@ export function translationChunks(paragraphs: ParsedParagraph[], maxChars = 3000
 	let current: string[] = [];
 	let size = 0;
 	for (const p of paragraphs) {
-		if (p.mark) continue;
+		if (p.mark || p.gap) continue;
 		const line = `**[${formatTimestamp(p.start)}]** ${p.question ? "**Q:** " : ""}${p.text}`;
 		if (size + line.length > maxChars && current.length) {
 			chunks.push(current.join("\n\n"));

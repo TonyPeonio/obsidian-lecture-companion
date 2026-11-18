@@ -388,6 +388,7 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Repair links that still point at a course's old folder name | In notes inside course and meeting folders, points broken links to `<old folder>/<name>` at the note's own course folder when `<name>` exists there (backed up first). Runs once by itself after updating to 0.3.2 |
 | Mark this moment as important / as confusing | While recording: adds `**[m:ss]** ⭐ Important` or `❓ Confusing` to the transcript (give them hotkeys in Settings → Hotkeys) |
 | Catch me up | While recording: summarizes the last few minutes in the panel |
+| Transcribe the missing parts of this note's transcript again | Replaces each `⚠ Not transcribed (m:ss–m:ss)` line (a failed request, or a recording that was cut off) with the transcript of that stretch of the recording embedded above it. Needs the saved audio (*Keep the audio*) |
 | Link transcript paragraphs to slides in this note | Adds `[[deck.pdf#page=N\|slide N]]` links to the open note's transcript where the slide changes (replaces earlier links) |
 | Make a review note | Pick a course and a date range; writes `Review <from>–<to>.md` in the course folder |
 | Ask about this lecture (Local Vault Agent) | Opens Local Vault Agent's chat about the open lecture note (needs that plugin) |
@@ -413,7 +414,17 @@ prompt tokens and drops the start of a longer prompt, which is why the vocabular
 comes first. Segments come back with
 timestamps and are stitched onto the recording's timeline. Whisper's non-speech markers
 (`[BLANK_AUDIO]`, `(music)`) are dropped. The transcript is written to the note every minute
-while recording, so a crash loses at most a minute.
+while recording, so a crash loses at most a minute of text.
+
+The audio copy (*Keep the audio*) is written to its file every 5 seconds while the lecture runs,
+under its final name in the attachment folder, and is embedded in the note from the first second.
+If Obsidian quits or crashes in the middle of a lecture, the file is simply there. At the next
+start the plugin notices the recording was cut off, adds a line to the transcript that says from
+where on nothing was transcribed (`**[52:10]** ⚠ Not transcribed (52:10–end)`) and tells you in
+one notice. The same kind of line marks a chunk whose request to Whisper failed twice
+(`**[12:30]** ⚠ Not transcribed (12:30–12:50)`). The command **Transcribe the missing parts of
+this note's transcript again** replaces every such line with the transcript of that stretch of
+the saved recording. Disabling or updating the plugin during a recording stops and saves it.
 
 `whisper-server` is started as `whisper-server -m <model> -t <threads> --host 127.0.0.1
 --port <free port> -l <language>` and stopped after ten idle minutes (configurable). If you set

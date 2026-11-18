@@ -1,5 +1,9 @@
-import { type App, normalizePath, TFile, TFolder } from "obsidian";
+import { type App, FileSystemAdapter, normalizePath, TFile, TFolder } from "obsidian";
 import { courseNotePath, legacyCourseNotePath, nestedSectionBody, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
+import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
+import { appendToFile } from "./node/audio-file";
+
+const OPEN_RECORDING_KEY = "lecture-companion-open-recording";
 
 /** Where a lecture's sections live: a note, optionally nested under a date heading. */
 export interface NoteTarget {
@@ -75,6 +79,43 @@ export class VaultIO {
 			return existing;
 		}
 		return this.app.vault.createBinary(p, data);
+	}
+
+	/**
+	 * The audio file of a running recording as something that can only be appended to: the vault
+	 * adapter's own binary append where it exists (Obsidian 1.12.3 and later), Node's otherwise.
+	 */
+	audioSink(path: string): AudioSink {
+		const p = normalizePath(path);
+		const adapter = this.app.vault.adapter;
+		const append = (adapter as unknown as { appendBinary?: (path: string, data: ArrayBuffer) => Promise<void> }).appendBinary;
+		return {
+			append: async (bytes) => {
+				if (typeof append === "function") await append.call(adapter, p, bytes);
+				else if (adapter instanceof FileSystemAdapter) await appendToFile(adapter.getFullPath(p), bytes);
+				else throw new Error("This Obsidian version cannot append to a file.");
+			},
+			size: async () => (await adapter.stat(p))?.size ?? null,
+		};
+	}
+
+	/** Size of a file in bytes, read from disk; null when it does not exist. */
+	async fileSize(path: string): Promise<number | null> {
+		return (await this.app.vault.adapter.stat(normalizePath(path)))?.size ?? null;
+	}
+
+	/** Removes a file the way the user's "Deleted files" setting says. */
+	async removeFile(path: string): Promise<void> {
+		const f = this.file(path);
+		if (f) await this.app.fileManager.trashFile(f);
+	}
+
+	/** The one slot that says "a recording is open"; local to this device and vault, not synced. */
+	journal(): RecordingJournal {
+		return {
+			read: () => parseOpenRecording(this.app.loadLocalStorage(OPEN_RECORDING_KEY) as unknown),
+			write: (entry) => this.app.saveLocalStorage(OPEN_RECORDING_KEY, entry),
+		};
 	}
 
 	/**

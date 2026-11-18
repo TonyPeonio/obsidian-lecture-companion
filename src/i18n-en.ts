@@ -21,6 +21,7 @@ export const EN = {
 	"cmd.chooseSlides": "Choose slides for this lecture note",
 	"cmd.summarize": "Summarize this lecture note",
 	"cmd.translate": "Translate the transcript of this note",
+	"cmd.retranscribeMissing": "Transcribe the missing parts of this note's transcript again",
 	"cmd.startServer": "Start whisper-server",
 	"cmd.stopServer": "Stop whisper-server",
 	"cmd.agentConventions": "Add lecture conventions to AGENT.md",
@@ -140,6 +141,7 @@ export const EN = {
 	"notice.backup": "Backed up {count} note{s} to {folder} before the change.",
 	"notice.translated": "Translated transcript written to the {heading} section.",
 	"notice.noTranscript": "This note has no transcript to translate.",
+	"notice.noGaps": "This transcript has no parts marked as not transcribed.",
 
 	// ------------------------------------------------------------ settings
 	"h.whisper": "Whisper (transcription)",

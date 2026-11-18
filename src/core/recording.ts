@@ -1,0 +1,259 @@
+// Keeping a recording through a crash, a quit or a failed write. The audio copy is appended to its
+// file slice by slice while the lecture runs, a small journal entry says "this recording is open"
+// until it has been closed properly, and at start-up an entry that is still there is a recording
+// that was cut off. Pure: the file, the journal and the note are injected.
+
+import { SECTION_TRANSCRIPT } from "./notes";
+import { gapLine, gapOfLine, parseTranscript } from "./transcript";
+
+/** The audio file on disk: bytes can only be added at its end. */
+export interface AudioSink {
+	append(bytes: ArrayBuffer): Promise<void>;
+	/** Bytes in the file right now; null when that cannot be told (the file is missing, no stat). */
+	size(): Promise<number | null>;
+}
+
+export interface AudioCopyResult {
+	/** Bytes that reached the file. */
+	written: number;
+	/** Slices that never reached it, in order (empty when everything was written). */
+	unwritten: ArrayBuffer[];
+	/** The last write error, when there was one. */
+	error?: Error;
+}
+
+/**
+ * Appends the recorder's slices to the audio file in the order they were recorded. A slice arrives
+ * as a promise (a Blob is read asynchronously) and the next one may resolve first, so they are
+ * written from a queue, one at a time. A write that fails keeps its slice and every later one in
+ * memory and is tried again with the next slice and at `close()`: nothing is skipped, because a
+ * WebM file with a hole in it does not play past the hole. A write that stopped half-way is
+ * continued from the byte the file really ends at, not repeated from the start of the slice.
+ */
+export class AudioCopyWriter {
+	private queue: Promise<ArrayBuffer>[] = [];
+	/** The slice a failed write left behind (what of it is not in the file yet). */
+	private carry: ArrayBuffer | null = null;
+	private pumping: Promise<void> | null = null;
+	private bytes = 0;
+	private lastError: Error | undefined;
+	private closed = false;
+
+	constructor(
+		private sink: AudioSink,
+		private onError?: (error: Error) => void,
+	) {}
+
+	/** Bytes that reached the file so far. */
+	get written(): number {
+		return this.bytes;
+	}
+
+	/** True while a failed write is waiting for another try. */
+	get failing(): boolean {
+		return this.carry !== null;
+	}
+
+	push(slice: ArrayBuffer | Promise<ArrayBuffer>): void {
+		if (this.closed) return;
+		const p = Promise.resolve(slice);
+		// A slice that cannot be read is dropped at its turn; the rejection must not go unhandled before that.
+		p.catch(() => undefined);
+		this.queue.push(p);
+		void this.pump();
+	}
+
+	/** Writes whatever is still waiting (`attempts` tries for a failing file) and reports what happened. */
+	async close(attempts = 3): Promise<AudioCopyResult> {
+		this.closed = true;
+		for (let tries = 0; tries < attempts; ) {
+			await this.pump();
+			if (this.pumping) continue; // a slice that arrived as the last run ended is being written
+			if (this.carry === null && this.queue.length === 0) break;
+			tries++;
+		}
+		const unwritten: ArrayBuffer[] = [];
+		if (this.carry) unwritten.push(this.carry);
+		for (const p of this.queue) {
+			const data = await p.catch(() => null);
+			if (data && data.byteLength > 0) unwritten.push(data);
+		}
+		return { written: this.bytes, unwritten, ...(unwritten.length > 0 && this.lastError ? { error: this.lastError } : {}) };
+	}
+
+	private pump(): Promise<void> {
+		this.pumping ??= this.run().finally(() => {
+			this.pumping = null;
+			// A slice pushed just as the run ended would otherwise wait for the next one.
+			if (this.carry === null && this.queue.length > 0) void this.pump();
+		});
+		return this.pumping;
+	}
+
+	private async run(): Promise<void> {
+		for (;;) {
+			let data = this.carry;
+			if (data === null) {
+				const next = this.queue.shift();
+				if (next === undefined) return;
+				data = await next.catch(() => null);
+				if (data === null || data.byteLength === 0) continue;
+			}
+			try {
+				await this.sink.append(data);
+				this.bytes += data.byteLength;
+				this.carry = null;
+			} catch (err) {
+				const error = err instanceof Error ? err : new Error(String(err));
+				// How much of the slice is in the file after all? The file's real length says.
+				const size = await this.sink.size().catch(() => null);
+				const landed = size === null ? 0 : Math.min(data.byteLength, Math.max(0, size - this.bytes));
+				this.bytes += landed;
+				if (landed >= data.byteLength) {
+					this.carry = null;
+					continue;
+				}
+				this.carry = landed > 0 ? data.slice(landed) : data;
+				if (!this.lastError) this.onError?.(error);
+				this.lastError = error;
+				return;
+			}
+		}
+	}
+}
+
+// --------------------------------------------------------------------- journal
+
+/** A recording that has been started and not yet closed properly. */
+export interface OpenRecording {
+	/** Vault path of the audio file; "" when no audio copy is kept. */
+	audioPath: string;
+	notePath: string;
+	parentHeading?: string;
+	course: string;
+	date: string;
+	/** Seconds of the recording whose transcript is in the note (as of the last write). */
+	transcribedSec: number;
+	/** Set (to the clock) when the plugin began to stop and save the recording on unload. */
+	closingAt?: number;
+}
+
+/**
+ * How long a recording that is being saved on unload is left alone. Updating the plugin unloads
+ * and loads it within a second, and the old instance is still writing when the new one looks.
+ */
+export const CLOSING_GRACE_MS = 30_000;
+
+/** One slot that survives a crash (the vault's local storage in the plugin). */
+export interface RecordingJournal {
+	read(): OpenRecording | null;
+	write(entry: OpenRecording | null): void;
+}
+
+/** A journal entry read back from storage, or null when it is not one. */
+export function parseOpenRecording(raw: unknown): OpenRecording | null {
+	if (typeof raw !== "object" || raw === null) return null;
+	const r = raw as Record<string, unknown>;
+	if (typeof r.notePath !== "string" || !r.notePath || typeof r.audioPath !== "string") return null;
+	return {
+		audioPath: r.audioPath,
+		notePath: r.notePath,
+		...(typeof r.parentHeading === "string" && r.parentHeading ? { parentHeading: r.parentHeading } : {}),
+		course: typeof r.course === "string" ? r.course : "",
+		date: typeof r.date === "string" ? r.date : "",
+		transcribedSec: typeof r.transcribedSec === "number" && Number.isFinite(r.transcribedSec) && r.transcribedSec > 0 ? r.transcribedSec : 0,
+		...(typeof r.closingAt === "number" && Number.isFinite(r.closingAt) ? { closingAt: r.closingAt } : {}),
+	};
+}
+
+// -------------------------------------------------------------------- recovery
+
+export interface RecoveryIO {
+	/** Size of a vault file in bytes; null when it does not exist. */
+	fileSize(path: string): Promise<number | null>;
+	/** The note's section body; null when the note (or the section) is missing. */
+	readSection(target: { path: string; parentHeading?: string }, heading: string): Promise<string | null>;
+	writeSection(target: { path: string; parentHeading?: string }, heading: string, body: string): Promise<void>;
+	/** Removes an audio file that holds nothing. */
+	removeFile(path: string): Promise<void>;
+}
+
+export interface RecoveryResult {
+	entry: OpenRecording;
+	/** The audio file is there and holds something. */
+	audioKept: boolean;
+	audioBytes: number;
+	/** The note was found. */
+	noteFound: boolean;
+	/** The note had transcript paragraphs of this or an earlier recording. */
+	hasTranscript: boolean;
+	/** The embed of the audio file was missing from the transcript and has been added. */
+	embedAdded: boolean;
+	/** A "not transcribed from here" line was added for the audio after the last written transcript. */
+	gapAdded: boolean;
+}
+
+const RECORDING_PLACEHOLDER = /^_Recording[^_]*_$/;
+
+/**
+ * Finishes a recording that was cut off (Obsidian quit or crashed, the power went): the audio file
+ * was written as it was recorded, so it is simply there; the note gets its embed if it does not
+ * have it, and a line that says from where on nothing was transcribed. Returns null when no
+ * recording was open, and "closing" when one is being saved by an unload right now (look again
+ * after `CLOSING_GRACE_MS`). Otherwise the journal entry is cleared in every case, so this runs once.
+ */
+export async function recoverInterrupted(journal: RecordingJournal, io: RecoveryIO, now = Date.now()): Promise<RecoveryResult | "closing" | null> {
+	const entry = journal.read();
+	if (!entry) return null;
+	if (entry.closingAt !== undefined && now >= entry.closingAt && now - entry.closingAt < CLOSING_GRACE_MS) return "closing";
+	const target = { path: entry.notePath, ...(entry.parentHeading ? { parentHeading: entry.parentHeading } : {}) };
+	const result: RecoveryResult = { entry, audioKept: false, audioBytes: 0, noteFound: false, hasTranscript: false, embedAdded: false, gapAdded: false };
+	try {
+		const size = entry.audioPath ? await io.fileSize(entry.audioPath) : null;
+		result.audioKept = size !== null && size > 0;
+		result.audioBytes = size ?? 0;
+		if (entry.audioPath && size === 0) await io.removeFile(entry.audioPath).catch(() => undefined);
+
+		const section = await io.readSection(target, SECTION_TRANSCRIPT);
+		if (section === null) return result;
+		result.noteFound = true;
+		const name = entry.audioPath.split("/").pop() ?? entry.audioPath;
+		const embed = `![[${name}]]`;
+		let lines = section.split("\n").filter((l) => !RECORDING_PLACEHOLDER.test(l.trim()));
+		result.hasTranscript = parseTranscript(lines.join("\n")).some((p) => !p.gap);
+		const embedAt = name ? lines.findIndex((l) => l.trim() === embed) : -1;
+		if (result.audioKept) {
+			if (embedAt < 0) {
+				lines.push("", embed);
+				result.embedAdded = true;
+			}
+			// Everything after the last written transcript is on the recording but not in the note.
+			const at = embedAt < 0 ? lines.length : embedAt;
+			const tail = lines.slice(at);
+			const openGap = tail.some((l) => gapOfLine(l)?.end === Infinity);
+			if (!openGap) {
+				lines.push("", gapLine({ start: entry.transcribedSec, end: Infinity }));
+				result.gapAdded = true;
+			}
+		} else if (embedAt >= 0) {
+			// The embed of a file that holds nothing (or is gone) would only show a broken player.
+			lines = lines.filter((_, i) => i !== embedAt);
+		}
+		const body = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+		if (body !== section.trim()) await io.writeSection(target, SECTION_TRANSCRIPT, body || "_Nothing was transcribed._");
+		return result;
+	} finally {
+		journal.write(null);
+	}
+}
+
+/** The one notice shown after `recoverInterrupted`; "" when there is nothing worth saying. */
+export function recoveryNotice(r: RecoveryResult, retryCommand: string): string {
+	const what = r.entry.course ? `The recording of ${r.entry.course}${r.entry.date ? ` (${r.entry.date})` : ""}` : "A recording";
+	if (r.audioKept && r.noteFound) {
+		return `${what} was cut off before it was stopped. Its audio was saved as it was recorded and is in the note${r.hasTranscript ? " with the transcript written so far" : ""}. To transcribe the rest, open the note and run “${retryCommand}”.`;
+	}
+	if (r.audioKept) return `${what} was cut off before it was stopped. Its audio is in ${r.entry.audioPath}; the note ${r.entry.notePath} was not found.`;
+	if (r.noteFound && r.hasTranscript) return `${what} was cut off before it was stopped. The transcript written so far is in the note; no audio was saved.`;
+	return "";
+}
