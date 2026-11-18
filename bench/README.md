@@ -44,6 +44,7 @@ machine is free.
 | `--prompt-chars=<n>` | `200` | Characters of the previous transcript sent as prompt. |
 | `--threads=<n>` | as the plugin | CPU threads. |
 | `--language=<code>` | `en` | |
+| `--repeat=<n>` | `1` | Run every configuration n times and add a table of how much the results differ between identical runs. |
 | `--items=<pattern>,…` | all | Only recordings whose id or kind matches one of the patterns (regular expressions; separate them with commas, `npm run` on Windows mangles the vertical bar). Totals of a partial run are not comparable with a full one; the result file says so. |
 | `--recordings=<folder>`, `--no-recordings` | the test vault | Your own recordings, see below. |
 | `--write-wavs` | off | Also write the assembled recordings to `.bench-cache/items/` to listen to them. |

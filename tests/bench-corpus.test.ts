@@ -3,7 +3,7 @@ import { encodeWav, rms } from "../src/core/audio/wav";
 import { addNoise, applyGainDb, hashString, joinWithGaps, parseWav, roomNoise, seededRandom, speechLevel, squeezePauses, trimSilence } from "../src/core/bench/audio";
 import { buildItem, CORPUS, type CorpusItem, SAMPLE_RATE, type SynthJob, synthJobs } from "../src/core/bench/corpus";
 import { normalizeForWer } from "../src/core/bench/normalize";
-import { type BenchFile, type ItemResult, markdownTable, renderMarkdown, summarize, sumItems } from "../src/core/bench/report";
+import { type BenchFile, type ItemResult, markdownTable, renderMarkdown, runGroups, summarize, sumItems } from "../src/core/bench/report";
 import { LECTURE_SCRIPTS, scriptReference, spokenForm, writtenForm } from "../src/core/bench/scripts";
 import { alignWords, termRecall } from "../src/core/bench/wer";
 
@@ -287,6 +287,21 @@ describe("benchmark report", () => {
 		expect(sumItems([]).wer).toBeNull();
 	});
 
+	it("gives a second error rate without the words in missing and added stretches", () => {
+		const boundaries = {
+			window: 4,
+			forced: { boundaries: 2, refWords: 16, lost: 1, inserted: 0, duplicated: 0, substituted: 1, errorRate: 0.125 },
+			pause: { boundaries: 3, refWords: 24, lost: 0, inserted: 0, duplicated: 0, substituted: 0, errorRate: 0 },
+			stretches: { droppedRuns: 1, droppedWords: 20, addedRuns: 1, addedWords: 30 },
+			interior: { refWords: 140, errors: 4, errorRate: 4 / 140 },
+			examples: [],
+		};
+		const t = sumItems([result("a", "no-pause", { boundaries, wer: { refWords: 200, hypWords: 210, substitutions: 3, deletions: 22, insertions: 31, wer: 0.28 } })]);
+		expect(t.wer).toBeCloseTo(56 / 200);
+		expect(t.werOutsideStretches).toBeCloseTo(6 / 200);
+		expect(sumItems([]).werOutsideStretches).toBeNull();
+	});
+
 	it("keeps recordings without a reference out of the accuracy totals but in their own category", () => {
 		const timingOnly = result("own-recording-01", "own recordings", { wer: undefined, terms: undefined, brokenWords: undefined, audioSec: 30, wallSec: 1 });
 		const s = summarize([result("a", "natural"), result("b", "quiet"), timingOnly]);
@@ -319,10 +334,28 @@ describe("benchmark report", () => {
 			notes: ["A note."],
 		};
 		const md = renderMarkdown(file);
+		expect(md).not.toContain("Run-to-run variation");
+		// The same settings run twice: grouped, with the spread shown.
+		const first = file.configs[0];
+		if (!first) throw new Error("no config");
+		const worse = [result("cs-natural", "natural", { wer: { refWords: 200, hypWords: 230, substitutions: 4, deletions: 3, insertions: 31, wer: 0.19 } })];
+		const twice: BenchFile = {
+			...file,
+			configs: [
+				{ ...first, config: { ...first.config, id: `${first.config.id} #1`, run: 1 } },
+				{ ...first, config: { ...first.config, id: `${first.config.id} #2`, run: 2 }, items: worse, ...summarize(worse) },
+			],
+		};
+		expect(runGroups(twice.configs).map((g) => [g.id, g.runs.length])).toEqual([[first.config.id, 2]]);
+		const md2 = renderMarkdown(twice);
+		expect(md2).toContain("## Run-to-run variation");
+		expect(md2).toContain("| large-v3-turbo gpu 4-20s pause700 glossary | 2 | 4.00%, 19.00% | 15.00 points |");
 		expect(md).toContain("# Transcription benchmark: 0.3.3 baseline");
 		expect(md).toContain("optimistic");
 		expect(md).toContain("- A note.");
-		expect(md).toContain("| large-v3-turbo gpu 4-20s pause700 glossary | 4.00% | 8 / 6 / 2 | 90.0% (36/40) |");
+		expect(md).toContain("| large-v3-turbo gpu 4-20s pause700 glossary | 4.00% | 4.00% | 8 / 6 / 2 | 90.0% (36/40) |");
+		expect(md).not.toContain("busy with another program");
+		expect(renderMarkdown({ ...file, configs: file.configs.map((c) => ({ ...c, gpuBusyBeforePct: 97 })) })).toContain("already 97% busy with another program");
 		expect(md).toContain("## Word error rate by kind of recording");
 		expect(md).toContain("| own-recording-01 | 100 | – | – | – |");
 		expect(md).toContain("long-lecture: 36.5 minutes of audio in 80.0 s");

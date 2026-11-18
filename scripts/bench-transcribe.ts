@@ -6,6 +6,7 @@
 //
 //   npm run bench:transcribe -- --tag=baseline
 //   npm run bench:transcribe -- --tag=try --device=gpu,cpu --glossary=on,off --max-chunk=20,30 --pause=700 --items=natural
+//   npm run bench:transcribe -- --tag=baseline --repeat=3      (how much do identical runs differ?)
 //   npm run bench:transcribe -- --print bench/0.3.3-baseline-gpu.json
 //   npm run bench:transcribe -- --list
 //
@@ -54,6 +55,8 @@ interface Options {
 	pause: number[];
 	minChunk: number;
 	promptChars: number;
+	/** Run every configuration this many times, to see how much results vary between identical runs. */
+	repeat: number;
 	threads: number;
 	extraArgs: string[];
 	language: string;
@@ -83,7 +86,7 @@ function onOff(v: string): boolean {
 
 function parseArgs(argv: string[]): Options {
 	const o: Options = {
-		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], minChunk: 4, promptChars: 200,
+		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], minChunk: 4, promptChars: 200, repeat: 1,
 		threads: defaultThreads(), extraArgs: [], language: "en", server: process.env.WHISPER_SERVER ?? "", models: process.env.WHISPER_MODEL ? [process.env.WHISPER_MODEL] : [],
 		modelsDirs: [path.join(DEFAULT_VAULT, ".obsidian", "plugins", "lecture-companion", "models"), path.join(ROOT, "models")],
 		items: [], recordings: DEFAULT_VAULT, cache: path.join(ROOT, ".bench-cache"), out: path.join(ROOT, "bench"), overwrite: false, writeWavs: false, list: false, print: [],
@@ -114,6 +117,7 @@ function parseArgs(argv: string[]): Options {
 		else if (key === "pause") o.pause = parseList(value, Number);
 		else if (key === "min-chunk") o.minChunk = number();
 		else if (key === "prompt-chars") o.promptChars = number();
+		else if (key === "repeat") o.repeat = Math.max(1, Math.floor(number()));
 		else if (key === "threads") o.threads = number();
 		else if (key === "extra-args") o.extraArgs = parseExtraArgs(value);
 		else if (key === "language") o.language = value;
@@ -327,6 +331,18 @@ class MemorySampler {
 	}
 }
 
+/** Mean GPU utilisation in percent over about two seconds (NVIDIA only; null when nvidia-smi is missing). */
+async function gpuUtilisation(): Promise<number | null> {
+	const samples: number[] = [];
+	for (let i = 0; i < 3; i++) {
+		const text = (await run("nvidia-smi", ["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"])).split(/\r?\n/)[0]?.trim();
+		if (!text || !Number.isFinite(Number(text))) return null;
+		samples.push(Number(text));
+		await new Promise((r) => setTimeout(r, 1000));
+	}
+	return samples.reduce((a, b) => a + b, 0) / samples.length;
+}
+
 // ---------------------------------------------------------------- one recording through the real path
 
 /** A chunk's segments as one paragraph of note text, joined exactly as the transcript in the note is. */
@@ -494,7 +510,7 @@ function findVadModel(o: Options, models: string[]): string | undefined {
 }
 
 function buildConfigs(o: Options, models: string[]): { config: BenchConfig; modelPath: string }[] {
-	const out: { config: BenchConfig; modelPath: string }[] = [];
+	const once: { config: BenchConfig; modelPath: string }[] = [];
 	for (const modelPath of models) {
 		const model = path.basename(modelPath);
 		const short = model.replace(/^ggml-/i, "").replace(/\.bin$/i, "");
@@ -505,12 +521,18 @@ function buildConfigs(o: Options, models: string[]): { config: BenchConfig; mode
 						for (const glossary of o.glossary) {
 							const extraArgs = [...o.extraArgs, ...(device === "cpu" ? ["-ng"] : [])];
 							const id = [short, device, `${o.minChunk}-${maxChunkSec}s`, `pause${silenceCutMs}`, glossary ? "glossary" : "no-glossary", ...(vad ? ["vad"] : []), ...o.extraArgs].join(" ");
-							out.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, glossary, promptChars: o.promptChars, vad, extraArgs } });
+							once.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, glossary, promptChars: o.promptChars, vad, extraArgs } });
 						}
 					}
 				}
 			}
 		}
+	}
+	if (o.repeat <= 1) return once;
+	// Repeats are interleaved (all settings once, then all again) so slow drift does not favour one of them.
+	const out: { config: BenchConfig; modelPath: string }[] = [];
+	for (let run = 1; run <= o.repeat; run++) {
+		for (const e of once) out.push({ modelPath: e.modelPath, config: { ...e.config, id: `${e.config.id} #${run}`, run } });
 	}
 	return out;
 }
@@ -544,6 +566,8 @@ async function runConfig(
 	const stop = (): void => manager.stop();
 	process.once("exit", stop);
 	try {
+		const gpuBusyBeforePct = cfg.device === "gpu" ? await gpuUtilisation() : null;
+		if ((gpuBusyBeforePct ?? 0) >= 20) console.log(`WARNING: the GPU is already ${gpuBusyBeforePct?.toFixed(0)}% busy with another program; speed numbers of this configuration will be too low`);
 		const t0 = performance.now();
 		const baseUrl = await manager.ensureRunning();
 		const serverStartSec = (performance.now() - t0) / 1000;
@@ -575,7 +599,10 @@ async function runConfig(
 			.map((l) => tidyPath(l.trim()).replace(/\s+/g, " ").slice(0, 200))
 			.filter((l, i, all) => all.indexOf(l) === i)
 			.slice(0, 8);
-		return { config: cfg, serverStartSec, warmupSec, serverLog, items, ...summarize(items) };
+		return { config: cfg, serverStartSec, warmupSec, serverLog, gpuBusyBeforePct, items, ...summarize(items) };
+	} catch (err) {
+		const lines = serverOut.join("").split(/\r?\n/).filter((l) => l.trim()).slice(-12).map((l) => `    ${tidyPath(l)}`);
+		throw new Error(`${(err as Error).message}\n  whisper-server's last lines:\n${lines.join("\n")}`);
 	} finally {
 		manager.stop();
 		process.removeListener("exit", stop);
@@ -638,15 +665,12 @@ async function main(): Promise<void> {
 	const startedAt = new Date().toISOString();
 	const gpu = await detectGpu();
 	const runDir = path.join(o.cache, "runs", `${manifest.version}-${o.tag}`);
-	const results: ConfigResult[] = [];
-	for (const entry of configs) results.push(await runConfig(entry, binary, vadModel, recordings, runDir));
-
 	const file: BenchFile = {
 		schema: BENCH_SCHEMA,
 		plugin: { id: manifest.id, version: manifest.version },
 		tag: o.tag,
 		startedAt,
-		finishedAt: new Date().toISOString(),
+		finishedAt: startedAt,
 		machine: {
 			os: `${os.type()} ${os.release()} ${os.arch()}`,
 			cpu: os.cpus()[0]?.model.trim() ?? "unknown",
@@ -661,17 +685,36 @@ async function main(): Promise<void> {
 			models: models.map((m) => ({ file: path.basename(m), bytes: statSync(m).size })),
 		},
 		corpus: { version: CORPUS_VERSION, normalization: NORMALIZATION_VERSION, voices: [...new Set(Object.values(voices))], items: corpus },
-		configs: results,
+		configs: [],
 		notes,
 	};
 	mkdirSync(o.out, { recursive: true });
-	const markdown = renderMarkdown(file);
+	// Written after every configuration, so a run that is interrupted keeps what it has measured.
 	// Whole-or-nothing: write next to the target, then rename over it.
-	for (const [target, text] of [[jsonPath, JSON.stringify(file, null, "\t") + "\n"], [jsonPath.replace(/\.json$/, ".md"), markdown]] as const) {
-		writeFileSync(`${target}.part`, text, "utf8");
-		renameSync(`${target}.part`, target);
+	const save = (): string => {
+		file.finishedAt = new Date().toISOString();
+		const markdown = renderMarkdown(file);
+		for (const [target, text] of [[jsonPath, JSON.stringify(file, null, "\t") + "\n"], [jsonPath.replace(/\.json$/, ".md"), markdown]] as const) {
+			writeFileSync(`${target}.part`, text, "utf8");
+			renameSync(`${target}.part`, target);
+		}
+		return markdown;
+	};
+	let failures = 0;
+	for (const entry of configs) {
+		try {
+			file.configs.push(await runConfig(entry, binary, vadModel, recordings, runDir));
+		} catch (err) {
+			failures++;
+			const message = (err as Error).message;
+			console.error(`FAILED: ${entry.config.id}: ${message}`);
+			notes.push(`Configuration "${entry.config.id}" could not be run: ${tidyPath(message.split("\n")[0] ?? message)}`);
+		}
+		save();
 	}
+	const markdown = save();
 	console.log(`\n${markdown}\nwrote ${jsonPath}\ntranscripts: ${runDir}`);
+	if (failures > 0) fail(`${failures} of ${configs.length} configurations could not be run`);
 }
 
 main().then(

@@ -25,6 +25,8 @@ export interface BenchConfig {
 	vad: boolean;
 	/** Extra whisper-server arguments (the "Extra arguments" setting, plus `-ng` for cpu). */
 	extraArgs: string[];
+	/** With --repeat: which run of the same settings this is (1-based). The id then ends in ` #<run>`. */
+	run?: number;
 }
 
 export interface WerCounts {
@@ -99,6 +101,11 @@ export interface Totals {
 	insertions: number;
 	/** Pooled: all errors / all reference words. Null when no item has a reference. */
 	wer: number | null;
+	/**
+	 * The same without the words in missing and added stretches. One repetition loop or one
+	 * skipped chunk is a single event worth dozens of words; this is the rate of ordinary errors.
+	 */
+	werOutsideStretches: number | null;
 	termsTotal: number;
 	termsHit: number;
 	termRecall: number | null;
@@ -125,6 +132,8 @@ export interface ConfigResult {
 	warmupSec: number;
 	/** Lines of the server's start-up log that say which backend it runs on. */
 	serverLog: string[];
+	/** GPU utilisation in percent just before the server was started (NVIDIA only). High means another program was using the GPU. */
+	gpuBusyBeforePct?: number | null;
 	items: ItemResult[];
 	/** Items with a reference transcript. */
 	totals: Totals;
@@ -156,7 +165,7 @@ export interface BenchFile {
 /** Sums item results. Accuracy fields only count items that have a reference. */
 export function sumItems(items: readonly ItemResult[]): Totals {
 	const t: Totals = {
-		items: items.length, audioSec: 0, wallSec: 0, rtf: 0, refWords: 0, substitutions: 0, deletions: 0, insertions: 0, wer: null,
+		items: items.length, audioSec: 0, wallSec: 0, rtf: 0, refWords: 0, substitutions: 0, deletions: 0, insertions: 0, wer: null, werOutsideStretches: null,
 		termsTotal: 0, termsHit: 0, termRecall: null, requests: 0, retries: 0, chunks: 0, pauseCuts: 0, forcedCuts: 0,
 		silentSkipped: 0, empty: 0, failed: 0, boundaries: null, brokenAtSegment: 0, brokenAtChunk: 0, brokenExamples: [],
 	};
@@ -193,6 +202,8 @@ export function sumItems(items: readonly ItemResult[]): Totals {
 	t.wer = t.refWords > 0 ? (t.substitutions + t.deletions + t.insertions) / t.refWords : null;
 	t.termRecall = t.termsTotal > 0 ? t.termsHit / t.termsTotal : null;
 	t.boundaries = reports.length ? sumBoundaryReports(reports) : null;
+	const inStretches = t.boundaries ? t.boundaries.stretches.droppedWords + t.boundaries.stretches.addedWords : 0;
+	t.werOutsideStretches = t.refWords > 0 ? (t.substitutions + t.deletions + t.insertions - inStretches) / t.refWords : null;
 	return t;
 }
 
@@ -208,6 +219,18 @@ export function summarize(items: readonly ItemResult[]): { totals: Totals; byCat
 	}
 	for (const [category, list] of groups) byCategory[category] = sumItems(list);
 	return { totals: sumItems(scored), byCategory };
+}
+
+/** Runs of the same settings (ids that differ only in the ` #<run>` suffix), in first-seen order. */
+export function runGroups(configs: readonly ConfigResult[]): { id: string; runs: ConfigResult[] }[] {
+	const groups = new Map<string, ConfigResult[]>();
+	for (const c of configs) {
+		const id = c.config.id.replace(/ #\d+$/, "");
+		const list = groups.get(id) ?? [];
+		list.push(c);
+		groups.set(id, list);
+	}
+	return [...groups.entries()].map(([id, runs]) => ({ id, runs }));
 }
 
 const pct = (v: number | null | undefined, digits = 1): string => (v === null || v === undefined ? "–" : `${(v * 100).toFixed(digits)}%`);
@@ -251,11 +274,14 @@ export function renderMarkdown(file: BenchFile): string {
 
 	out.push("## Summary (recordings with a reference transcript)");
 	out.push("");
+	out.push('"WER outside stretches" leaves out runs of 8 or more words in a row that are missing (a chunk skipped or dropped) or added (Whisper repeating itself); see the chunk boundaries table for those.');
+	out.push("");
 	out.push(markdownTable(
-		["Configuration", "WER", "sub / del / ins", "Term recall", "Speed (x real time)", "Requests", "Retries", "Chunks (pause / forced)", "Skipped as silent", "Empty", "Failed"],
+		["Configuration", "WER", "WER outside stretches", "sub / del / ins", "Term recall", "Speed (x real time)", "Requests", "Retries", "Chunks (pause / forced)", "Skipped as silent", "Empty", "Failed"],
 		file.configs.map((c) => [
 			c.config.id,
 			pct(c.totals.wer, 2),
+			pct(c.totals.werOutsideStretches, 2),
 			`${c.totals.substitutions} / ${c.totals.deletions} / ${c.totals.insertions}`,
 			`${pct(c.totals.termRecall)} (${c.totals.termsHit}/${c.totals.termsTotal})`,
 			num(c.totals.rtf),
@@ -287,6 +313,31 @@ export function renderMarkdown(file: BenchFile): string {
 		out.push("");
 	}
 
+	const repeated = runGroups(file.configs).filter((g) => g.runs.length > 1);
+	if (repeated.length) {
+		out.push("## Run-to-run variation");
+		out.push("");
+		out.push("The same settings on the same audio, run again. Whisper on a GPU is not exactly repeatable, and one repetition loop or one lost chunk moves the error rate by whole points: a difference between two configurations means something only when it is larger than the spread here.");
+		out.push("");
+		out.push(markdownTable(
+			["Settings", "Runs", "WER per run", "WER range", "Term recall per run", "Words added in stretches per run", "Words missing in stretches per run", "Speed per run (x real time)"],
+			repeated.map((g) => {
+				const wers = g.runs.map((r) => r.totals.wer ?? 0);
+				return [
+					g.id,
+					String(g.runs.length),
+					g.runs.map((r) => pct(r.totals.wer, 2)).join(", "),
+					`${((Math.max(...wers) - Math.min(...wers)) * 100).toFixed(2)} points`,
+					g.runs.map((r) => pct(r.totals.termRecall)).join(", "),
+					g.runs.map((r) => String(r.totals.boundaries?.stretches.addedWords ?? 0)).join(", "),
+					g.runs.map((r) => String(r.totals.boundaries?.stretches.droppedWords ?? 0)).join(", "),
+					g.runs.map((r) => num(r.totals.rtf)).join(", "),
+				];
+			}),
+		));
+		out.push("");
+	}
+
 	out.push("## Chunk boundaries");
 	out.push("");
 	out.push(`Errors within ${file.configs[0]?.totals.boundaries?.window ?? 4} words of a chunk boundary, against the error rate everywhere else. "lost / changed / added (repeated)" counts reference words missing, replaced, and transcript words added at forced cuts; "repeated" are added words that repeat a word across the cut.`);
@@ -314,6 +365,7 @@ export function renderMarkdown(file: BenchFile): string {
 		out.push(`## ${c.config.id}`);
 		out.push("");
 		out.push(`Model ${c.config.model}, ${c.config.device}, ${c.config.threads} threads, chunks ${c.config.minChunkSec}-${c.config.maxChunkSec} s, pause ${c.config.silenceCutMs} ms, glossary ${c.config.glossary ? "on" : "off"}, VAD ${c.config.vad ? "on" : "off"}, extra arguments: ${c.config.extraArgs.join(" ") || "none"}. Server ready in ${num(c.serverStartSec)} s, first request ${num(c.warmupSec)} s.`);
+		if ((c.gpuBusyBeforePct ?? 0) >= 20) out.push(`**The GPU was already ${num(c.gpuBusyBeforePct, 0)}% busy with another program when this configuration started: its speed numbers are too low.**`);
 		if (c.serverLog.length) out.push(`Server log: ${c.serverLog.map((l) => `\`${l}\``).join("; ")}`);
 		out.push("");
 		out.push(markdownTable(
