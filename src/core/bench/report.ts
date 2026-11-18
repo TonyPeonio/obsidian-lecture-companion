@@ -19,6 +19,8 @@ export interface BenchConfig {
 	silenceCutMs: number;
 	/** Send the course glossary in Whisper's prompt (the "Course vocabulary" setting). */
 	glossary: boolean;
+	/** With --glossary-words: only the first terms of the glossary, up to this many words. Absent: all of it. */
+	glossaryWords?: number;
 	/** Characters of the previous transcript sent as prompt. */
 	promptChars: number;
 	/** Start whisper-server with the Silero voice-activity model. */
@@ -371,7 +373,7 @@ export function renderMarkdown(file: BenchFile): string {
 	for (const c of file.configs) {
 		out.push(`## ${c.config.id}`);
 		out.push("");
-		out.push(`Model ${c.config.model}, ${c.config.device}, ${c.config.threads} threads, chunks ${c.config.minChunkSec}-${c.config.maxChunkSec} s, pause ${c.config.silenceCutMs} ms, glossary ${c.config.glossary ? "on" : "off"}, VAD ${c.config.vad ? "on" : "off"}, extra arguments: ${c.config.extraArgs.join(" ") || "none"}. Server ready in ${num(c.serverStartSec)} s, first request ${num(c.warmupSec)} s.`);
+		out.push(`Model ${c.config.model}, ${c.config.device}, ${c.config.threads} threads, chunks ${c.config.minChunkSec}-${c.config.maxChunkSec} s, pause ${c.config.silenceCutMs} ms, glossary ${c.config.glossary ? (c.config.glossaryWords ? `on (first ${c.config.glossaryWords} words)` : "on") : "off"}, VAD ${c.config.vad ? "on" : "off"}, extra arguments: ${c.config.extraArgs.join(" ") || "none"}. Server ready in ${num(c.serverStartSec)} s, first request ${num(c.warmupSec)} s.`);
 		if (c.warmupError) out.push(`**The first request (two seconds of a tone, no speech) failed: ${c.warmupError}**`);
 		if ((c.serverRestarts ?? 0) > 0) out.push(`**whisper-server exited and had to be started again ${String(c.serverRestarts)} times during this configuration.**`);
 		if (c.cpuBusyBeforePct !== undefined) out.push(`Just before the start the CPU was ${num(c.cpuBusyBeforePct, 0)}% busy${c.gpuBusyBeforePct === null || c.gpuBusyBeforePct === undefined ? "" : ` and the GPU ${num(c.gpuBusyBeforePct, 0)}% busy`} with other programs.`);

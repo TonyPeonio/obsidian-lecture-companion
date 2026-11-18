@@ -42,7 +42,8 @@ machine is free.
 | `--min-chunk=<s>` | `4` | Never cut before this (not a setting in the plugin). |
 | `--vad=on,off` | `off` | Start the server with the Silero voice-activity model (the *Voice activity detection* setting). |
 | `--extra-args="…"` | none | *Extra whisper-server arguments*, for example `"-bs 5"`. |
-| `--prompt-chars=<n>` | `200` | Characters of the previous transcript sent as prompt. |
+| `--prompt-chars=<n>` | `200` | Characters of the previous transcript sent as prompt (from the first whole word); `0` sends none. |
+| `--glossary-words=<n>` | all (up to 80) | Send only the first terms of each glossary, up to n words, to see what a shorter glossary costs or gains. |
 | `--threads=<n>` | as the plugin | CPU threads. |
 | `--language=<code>` | `en` | |
 | `--repeat=<n>` | `1` | Run every configuration n times and add a table of how much the results differ between identical runs. |
@@ -148,7 +149,9 @@ plain WER of two configurations can differ by a point for no systematic reason. 
 configurations on both numbers: the plain WER is what the reader of the note gets, the one
 outside stretches says whether ordinary recognition got better or worse.
 
-**Requests, chunks.** Requests sent (retries included); chunks cut at a pause and by force;
+**Requests, chunks.** Requests sent (retries included; *Retries* also counts the second request
+the pipeline sends, without a prompt, for a chunk whose first answer looped or started by
+repeating the prompt, see `src/core/audio/loops.ts`); chunks cut at a pause and by force;
 chunks *skipped as silent* by the chunker (never sent: the words in them are lost and show up as
 missing words in the WER); *empty* chunks (sent, answered, no text); *failed* chunks (an error
 twice, dropped by the pipeline).
@@ -184,7 +187,10 @@ whisper-server, and the most GPU memory in use on the whole card (other programs
 `bench/<version>-<tag>.json` holds everything above per configuration and per recording, the
 machine, the whisper-server binary's hash, the model files, and the corpus hashes;
 `bench/<version>-<tag>.md` is the same as tables. Chunk-by-chunk transcripts of a run are kept
-outside git in `.bench-cache/runs/<version>-<tag>/` for looking at individual errors.
+outside git in `.bench-cache/runs/<version>-<tag>/` for looking at individual errors: per chunk
+the text that went into the note, Whisper's segments as the server sent them, and, when the chunk
+was asked for a second time, the first answer (`asked again after:`; `segments:` is then the
+second answer, and the text shows which of the two was used).
 
 Only compare results with the same corpus version and normalisation version (both are in the
 file and in the first lines of the tables).

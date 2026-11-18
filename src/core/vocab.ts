@@ -3,6 +3,12 @@
 // "Dijkstra", the professor's name). whisper.cpp keeps at most n_text_ctx/2 = 224 prompt tokens
 // and drops the *start* when it is longer, so the vocabulary goes first, stays small (≤ 80 words),
 // and the transcript tail (which keeps sentences coherent across chunks) goes last.
+//
+// The price of a prompt this long: now and then Whisper answers with the end of the prompt instead
+// of the audio, in a loop, and the loop then feeds itself through the tail (in the benchmark the
+// long lecture went from 1.4% to 7.9% word errors with the glossary on). The pipeline recognises
+// such an answer and asks again without any prompt (src/core/audio/loops.ts), which is why the
+// request function is told `plain` and then leaves the vocabulary out as well.
 
 import { sectionBody } from "./notes";
 

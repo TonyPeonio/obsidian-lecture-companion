@@ -56,6 +56,8 @@ interface Options {
 	pause: number[];
 	minChunk: number;
 	promptChars: number;
+	/** Only the first terms of each glossary, up to this many words (0: the whole glossary). */
+	glossaryWords: number;
 	/** Run every configuration this many times, to see how much results vary between identical runs. */
 	repeat: number;
 	threads: number;
@@ -89,7 +91,7 @@ function onOff(v: string): boolean {
 
 function parseArgs(argv: string[]): Options {
 	const o: Options = {
-		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], minChunk: 4, promptChars: 200, repeat: 1,
+		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], minChunk: 4, promptChars: 200, glossaryWords: 0, repeat: 1,
 		threads: defaultThreads(), extraArgs: [], language: "en", server: process.env.WHISPER_SERVER ?? "", models: process.env.WHISPER_MODEL ? [process.env.WHISPER_MODEL] : [],
 		modelsDirs: [path.join(DEFAULT_VAULT, ".obsidian", "plugins", "lecture-companion", "models"), path.join(ROOT, "models")],
 		items: [], recordings: DEFAULT_VAULT, cache: path.join(ROOT, ".bench-cache"), out: path.join(ROOT, "bench"), overwrite: false, writeWavs: false, list: false, print: [], render: false,
@@ -121,6 +123,7 @@ function parseArgs(argv: string[]): Options {
 		else if (key === "pause") o.pause = parseList(value, Number);
 		else if (key === "min-chunk") o.minChunk = number();
 		else if (key === "prompt-chars") o.promptChars = number();
+		else if (key === "glossary-words") o.glossaryWords = Math.max(0, Math.floor(number()));
 		else if (key === "repeat") o.repeat = Math.max(1, Math.floor(number()));
 		else if (key === "threads") o.threads = number();
 		else if (key === "extra-args") o.extraArgs = parseExtraArgs(value);
@@ -366,6 +369,19 @@ function noteText(segs: TranscriptSegment[]): string {
 	return transcriptToMarkdown(segs, Infinity, Infinity).replace(/^\*\*\[[^\]]*\]\*\* /, "");
 }
 
+/** The first terms of a glossary that together have at most `maxWords` words; all of it without a limit. */
+function firstWords(terms: string[], maxWords: number | undefined): string[] {
+	if (!maxWords) return terms;
+	const out: string[] = [];
+	let words = 0;
+	for (const term of terms) {
+		words += term.split(" ").length;
+		if (words > maxWords) break;
+		out.push(term);
+	}
+	return out;
+}
+
 interface ItemRun {
 	result: ItemResult;
 	/** The transcript chunk by chunk, for the diagnostics folder. */
@@ -386,6 +402,8 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 	// Per chunk: the segments the pipeline accepted, and the segment texts exactly as whisper-server sent them.
 	const accepted: TranscriptSegment[][] = chunks.map(() => []);
 	const raw: string[][] = chunks.map(() => []);
+	// Answers that were not used because the chunk was asked for again.
+	const earlier: (string[][] | undefined)[] = chunks.map(() => undefined);
 	const failedChunks = new Set<AudioChunk>();
 	const requestMs: number[] = [];
 	let current = -1;
@@ -394,11 +412,16 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 	let retries = 0;
 
 	const pipeline = new TranscriptionPipeline(
-		async (wav, { prompt }) => {
+		async (wav, { prompt, plain }) => {
 			if (wav !== lastWav) {
 				current++;
 				lastWav = wav;
-			} else retries++;
+			} else {
+				retries++;
+				// Asked again (the first answer looped or repeated the prompt): the first answer is kept for the log.
+				const at = sent[current]?.index ?? 0;
+				(earlier[at] ??= []).push(raw[at] ?? []);
+			}
 			requests++;
 			const index = sent[current]?.index ?? 0;
 			const t = performance.now();
@@ -406,7 +429,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 				// As in src/session.ts: the manager hands out the server, starting it again if it has exited.
 				const baseUrl = await server.ensureRunning();
 				const answer = await transcribeWav(nodeHttp, baseUrl, wav, {
-					prompt: composeWhisperPrompt(cfg.glossary ? rec.vocabulary : [], prompt),
+					prompt: composeWhisperPrompt(cfg.glossary && !plain ? firstWords(rec.vocabulary, cfg.glossaryWords) : [], prompt),
 					language: cfg.language === "auto" ? undefined : cfg.language,
 				});
 				raw[index] = answer.segments.map((seg) => seg.text);
@@ -491,7 +514,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 		result.brokenWords = findBrokenWords(ref, hyp, steps, pieceStart, hypChunk);
 	}
 	const log = chunks
-		.map((c, i) => `[${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)} ${cuts[i] ?? ""}${c.silent ? " silent" : ""}${failedChunks.has(c) ? " FAILED" : ""} ${(serviceSec[i] ?? 0).toFixed(2)}s] ${pieces[i] ?? ""}\n    segments: ${JSON.stringify(raw[i] ?? [])}`)
+		.map((c, i) => `[${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)} ${cuts[i] ?? ""}${c.silent ? " silent" : ""}${failedChunks.has(c) ? " FAILED" : ""} ${(serviceSec[i] ?? 0).toFixed(2)}s] ${pieces[i] ?? ""}\n    segments: ${JSON.stringify(raw[i] ?? [])}${(earlier[i] ?? []).map((e) => `\n    asked again after: ${JSON.stringify(e)}`).join("")}`)
 		.join("\n");
 	return { result, log };
 }
@@ -538,8 +561,8 @@ function buildConfigs(o: Options, models: string[]): { config: BenchConfig; mode
 					for (const silenceCutMs of o.pause) {
 						for (const glossary of o.glossary) {
 							const extraArgs = [...o.extraArgs, ...(device === "cpu" ? ["-ng"] : [])];
-							const id = [short, device, `${o.minChunk}-${maxChunkSec}s`, `pause${silenceCutMs}`, glossary ? "glossary" : "no-glossary", ...(vad ? ["vad"] : []), ...o.extraArgs].join(" ");
-							once.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, glossary, promptChars: o.promptChars, vad, extraArgs } });
+							const id = [short, device, `${o.minChunk}-${maxChunkSec}s`, `pause${silenceCutMs}`, glossary ? `glossary${o.glossaryWords || ""}` : "no-glossary", ...(vad ? ["vad"] : []), ...o.extraArgs].join(" ");
+							once.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, glossary, ...(glossary && o.glossaryWords ? { glossaryWords: o.glossaryWords } : {}), promptChars: o.promptChars, vad, extraArgs } });
 						}
 					}
 				}

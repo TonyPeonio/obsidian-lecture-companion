@@ -1,4 +1,5 @@
 import type { AudioChunk } from "./chunker";
+import { collapseLoops, ECHO_MIN_WORDS, echoedWords, loopedWords, promptTail, sameStart, splitWords } from "./loops";
 import { encodeWav } from "./wav";
 
 /**
@@ -34,7 +35,17 @@ export interface TranscribeResult {
 	segments: TranscriptSegment[];
 }
 
-export type TranscribeFn = (wav: ArrayBuffer, opts: { prompt?: string }) => Promise<TranscribeResult>;
+export interface TranscribeOptions {
+	/** The end of the transcript so far, for Whisper to continue from. */
+	prompt?: string;
+	/**
+	 * Set on the second request for a chunk whose first answer looped or repeated the prompt: send
+	 * this one with nothing in front of the audio, no course glossary either.
+	 */
+	plain?: boolean;
+}
+
+export type TranscribeFn = (wav: ArrayBuffer, opts: TranscribeOptions) => Promise<TranscribeResult>;
 
 export interface PipelineProgress {
 	recordedSec: number;
@@ -56,9 +67,14 @@ export interface PipelineOptions {
 	promptChars: number;
 	/** Retries per chunk on transport errors. */
 	retries: number;
+	/**
+	 * Ask again without a prompt when an answer loops or starts by repeating the prompt, cut what
+	 * still loops, and keep a looped answer out of the next prompt (see loops.ts).
+	 */
+	loopGuard: boolean;
 }
 
-const DEFAULT_OPTIONS: PipelineOptions = { sampleRate: 16000, promptChars: 200, retries: 1 };
+const DEFAULT_OPTIONS: PipelineOptions = { sampleRate: 16000, promptChars: 200, retries: 1, loopGuard: true };
 
 /**
  * Feeds chunks to Whisper one at a time (whisper-server serialises inference anyway), stitches
@@ -72,6 +88,8 @@ export class TranscriptionPipeline {
 	private recordedSec = 0;
 	private transcribedSec = 0;
 	private stopped = false;
+	/** The last answer looped: the next chunk is sent without the end of the transcript. */
+	private skipTail = false;
 	private idleWaiters: (() => void)[] = [];
 	private readonly opts: PipelineOptions;
 
@@ -115,10 +133,7 @@ export class TranscriptionPipeline {
 
 	/** Plain text of everything transcribed so far. */
 	text(): string {
-		return this.segments
-			.map((s) => s.text.trim())
-			.filter((t) => t.length > 0)
-			.join(" ");
+		return joinText(this.segments);
 	}
 
 	/** Resolves once every queued chunk has been processed. */
@@ -153,13 +168,17 @@ export class TranscriptionPipeline {
 	private async process(chunk: AudioChunk): Promise<void> {
 		if (!chunk.silent) {
 			const wav = encodeWav(padToMinimum(chunk.pcm, this.opts.sampleRate), this.opts.sampleRate);
-			const tail = this.text().slice(-this.opts.promptChars);
+			// After an answer that looped, the next chunk starts without the transcript so far: the loop
+			// may have left its mark on the text before it, and that text is what set it off.
+			const tail = this.skipTail ? "" : promptTail(this.text(), this.opts.promptChars);
+			this.skipTail = false;
 			const prompt = tail.length > 0 ? tail : undefined;
 			let attempt = 0;
 			for (;;) {
 				try {
 					const result = await this.transcribe(wav, { prompt });
-					const segs = normalizeSegments(result, chunk);
+					let segs = normalizeSegments(result, chunk);
+					if (this.opts.loopGuard) segs = await this.guardLoops(segs, wav, chunk, prompt);
 					if (segs.length > 0) {
 						this.segments.push(...segs);
 						this.cb.onSegments?.(segs);
@@ -177,9 +196,45 @@ export class TranscriptionPipeline {
 		this.emitProgress();
 	}
 
+	/**
+	 * An answer that loops, or that starts with words of the prompt, is asked for again with nothing
+	 * in front of the audio. The second answer is taken unless it loops more than the first, or it
+	 * starts with the same words (then they were really said, and the first answer, made with the
+	 * glossary, stands). What still loops is cut down to one copy.
+	 */
+	private async guardLoops(first: TranscriptSegment[], wav: ArrayBuffer, chunk: AudioChunk, prompt: string | undefined): Promise<TranscriptSegment[]> {
+		const firstText = joinText(first);
+		const looped = loopedWords(first);
+		const echoed = prompt ? echoedWords(firstText, prompt) : 0;
+		const echo = echoed >= ECHO_MIN_WORDS ? echoed : 0;
+		if (looped === 0 && echo === 0) return first;
+		let segs = first;
+		try {
+			// Once stopped nothing more is sent: the first answer stands, less its loops.
+			const again = this.stopped ? first : normalizeSegments(await this.transcribe(wav, { plain: true }), chunk);
+			const againText = joinText(again);
+			const reallySaid = looped === 0 && sameStart(againText, firstText, echo);
+			// Nothing at all without a prompt, when the first answer had words of its own, is not better.
+			const lostAll = again.length === 0 && splitWords(firstText).length > looped + echo;
+			if (!reallySaid && !lostAll && loopedWords(again) <= looped + echo) segs = again;
+		} catch {
+			// The first answer stands, less its loops.
+		}
+		const cleaned = collapseLoops(segs);
+		if (cleaned.removed > 0) this.skipTail = true;
+		return cleaned.segments;
+	}
+
 	private emitProgress(): void {
 		this.cb.onProgress?.(this.progress);
 	}
+}
+
+function joinText(segments: TranscriptSegment[]): string {
+	return segments
+		.map((s) => s.text.trim())
+		.filter((t) => t.length > 0)
+		.join(" ");
 }
 
 /** Shifts chunk-relative timestamps onto the recording timeline and drops Whisper's noise markers. */
