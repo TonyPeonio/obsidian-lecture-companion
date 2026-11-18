@@ -39,6 +39,7 @@ machine is free.
 | `--glossary=on,off` | `on,off` | Send the course glossary in Whisper's prompt (the *Course vocabulary* setting). |
 | `--max-chunk=<s>,…` | `20` | *Maximum chunk length*: the forced cut. |
 | `--pause=<ms>,…` | `700` | *Pause length that ends a chunk*. |
+| `--seek-back=<s>,…` | as the plugin (5) | How far back from the maximum length a forced cut may be moved to reach a gap between words (not a setting in the plugin). `0` cuts at the maximum itself, as the plugin did up to 0.3.3. When given, the configuration's name carries it (`seek5`). |
 | `--min-chunk=<s>` | `4` | Never cut before this (not a setting in the plugin). |
 | `--vad=on,off` | `off` | Start the server with the Silero voice-activity model (the *Voice activity detection* setting). |
 | `--extra-args="…"` | none | *Extra whisper-server arguments*, for example `"-bs 5"`. |
@@ -76,7 +77,7 @@ them (`src/core/bench/corpus.ts`):
 | --- | --- | --- |
 | natural | 3 | Normal pace; 0.35 to 1.25 s between sentences and 1 to 2.5 s between paragraphs, so some pauses are long enough to cut at and some are not. |
 | rate | 3 | About 0.8, 1.25 and 1.55 times the normal pace. |
-| no-pause | 4 | No pause longer than 0.3 s anywhere: every chunk ends in a forced cut, mid-sentence and often mid-word. |
+| no-pause | 4 | No pause longer than 0.3 s anywhere: every chunk ends in a forced cut, mid-sentence (and mid-word with `--seek-back=0`). |
 | noise-15dB, noise-5dB | 3 + 3 | The natural recordings with steady room noise (pink noise and a faint hum) 15 dB and 5 dB below the speech. |
 | quiet | 2 | A natural recording at a tenth and a thirtieth of the level, like a distant lecturer. |
 | long | 1 | 36 minutes in one piece: ten script readings back to back, for lag and memory. |
@@ -158,7 +159,10 @@ before and after it are "at the boundary". Reported separately for forced cuts a
 pause: reference words *lost*, *changed*, transcript words *added*, and how many of the added
 words *repeat* a word from the other side of the cut; and the error rate of those words against
 the error rate of all the other words. A forced-cut rate well above the rate elsewhere is the
-cost of cutting mid-sentence.
+cost of cutting mid-sentence. A cut is *forced* when the chunk reached the maximum length with no
+pause of the configured length, as the chunker itself reports it (`cut: "limit"`); the chunker
+then moves the cut back to the longest gap between words in the last seconds, so a chunk that
+ended in a forced cut is usually shorter than the maximum.
 
 **Stretches.** Eight or more words in a row missing from the transcript are a *missing stretch*:
 a chunk skipped as silent, dropped, or cut off by Whisper. Eight or more extra words in a row
@@ -174,7 +178,11 @@ segments with a space) and for chunk boundaries (the cut fell inside the word).
 **Live lag.** The run is offline, but the time whisper took for each chunk is known, so the lag
 a live recording would have had is computed: chunks become available when they are cut and are
 transcribed one at a time. Reported per recording (maximum) and for the long recording also
-mean and the wait after "stop".
+mean and the wait after "stop". The lag counts from the cut, not from the end of the chunk: a
+chunk that ended in a forced cut is cut when the maximum length is reached and ends at a gap up
+to `--seek-back` seconds earlier, so the text of its last words arrives up to that much later
+than the lag says, and the audio after the gap waits for the next chunk. No audio waits longer
+than the maximum chunk length plus the lag, as before.
 
 **Memory.** For the long recording: peak resident memory of the benchmark process and of
 whisper-server, and the most GPU memory in use on the whole card (other programs included).

@@ -11,6 +11,11 @@ export interface AudioChunk {
 	 * transcribed, but what Whisper itself calls "no speech" in it is not kept.
 	 */
 	quiet?: boolean;
+	/**
+	 * How the chunk ended: at a pause, because the maximum length was reached without one (cut at
+	 * the quietest stretch near the end, or at the maximum itself), or with the recording.
+	 */
+	cut?: "pause" | "limit" | "end";
 }
 
 /** How much of the recording the level of quiet speech is judged from. */
@@ -22,16 +27,32 @@ const QUIET_FLOOR_RMS = 0.0008;
 /** Speech rises and falls; a fan does not. The loud moments must stand this far above the quiet ones. */
 const QUIET_CONTRAST = 4;
 
+/** The search for a place to cut measures the level every hundredth of a second, over a tenth of a second. */
+const SEEK_HOPS_PER_SEC = 100;
+const SEEK_SPAN = 10;
+/** A gap between words has at most this share of the average power around it; a steady sound has no such gap. */
+const SEEK_DIP = 0.5;
+/** Everything within 3 dB of the quietest tenth of a second belongs to the same kind of gap. */
+const SEEK_SPREAD = 2;
+/** So does everything 40 dB under the average, where digital silence and a faint hiss are the same. */
+const SEEK_FLOOR = 1e-4;
+
 export interface ChunkerOptions {
 	sampleRate: number;
 	/** Never cut before this many seconds, even at a pause. */
 	minChunkSec: number;
-	/** Always cut at this length, even mid-sentence. */
+	/** No chunk is longer than this, even mid-sentence. */
 	maxChunkSec: number;
 	/** A pause at least this long (after minChunkSec) ends a chunk. */
 	silenceCutMs: number;
 	/** RMS below which a frame counts as silence. */
 	silenceRms: number;
+	/**
+	 * When the maximum length is reached without a pause, the cut is moved back to the longest gap
+	 * between words in the last this many seconds, and what follows the gap starts the next chunk.
+	 * 0 cuts at the maximum itself.
+	 */
+	seekBackSec: number;
 }
 
 export const DEFAULT_CHUNKER_OPTIONS: ChunkerOptions = {
@@ -40,14 +61,20 @@ export const DEFAULT_CHUNKER_OPTIONS: ChunkerOptions = {
 	maxChunkSec: 20,
 	silenceCutMs: 700,
 	silenceRms: 0.01,
+	seekBackSec: 5,
 };
 
 /**
  * Accumulates PCM frames and cuts them into chunks at natural pauses so each request to
- * Whisper ends on a sentence boundary when possible. Pure and synchronous.
+ * Whisper ends on a sentence boundary when possible, and between two words when the lecturer
+ * does not pause. Every sample ends up in exactly one chunk. Pure and synchronous.
  */
 export class Chunker {
 	private frames: Float32Array[] = [];
+	/** The level of each buffered frame. */
+	private levels: number[] = [];
+	/** The silence level in force when each buffered frame arrived: what was speech then is not silence later. */
+	private gates: number[] = [];
 	private buffered = 0;
 	private trailingSilence = 0;
 	private peak = 0;
@@ -78,8 +105,6 @@ export class Chunker {
 
 	push(frame: Float32Array): AudioChunk[] {
 		if (frame.length === 0) return [];
-		this.frames.push(frame);
-		this.buffered += frame.length;
 		this.total += frame.length;
 		const level = rms(frame);
 		// Frames come in any size (a sample at a time in the tests): the level is kept per tenth of
@@ -93,25 +118,97 @@ export class Chunker {
 			this.binLength = 0;
 			this.silenceNow = this.judgeSilence();
 		}
-		const silenceRms = this.silenceNow;
-		if (level < silenceRms) this.trailingSilence += frame.length;
-		else this.trailingSilence = 0;
-		if (level > this.peak) this.peak = level;
+		const out: AudioChunk[] = [];
+		// What a cut at the maximum length leaves over is taken in again, frame by frame, as the
+		// beginning of the next chunk.
+		let waiting: Float32Array[] = [frame];
+		let levels: number[] = [level];
+		let gates: number[] = [this.silenceNow];
+		for (let i = 0; i < waiting.length; i++) {
+			const next = waiting[i] ?? frame;
+			const nextLevel = levels[i] ?? 0;
+			this.frames.push(next);
+			this.levels.push(nextLevel);
+			this.gates.push(gates[i] ?? this.silenceNow);
+			this.buffered += next.length;
+			const silenceRms = this.silenceNow;
+			if (nextLevel < silenceRms) this.trailingSilence += next.length;
+			else this.trailingSilence = 0;
+			if (nextLevel > this.peak) this.peak = nextLevel;
 
-		const bufferedSec = this.buffered / this.opts.sampleRate;
-		const silenceMs = (this.trailingSilence / this.opts.sampleRate) * 1000;
-		const hasSpeech = this.peak >= silenceRms;
-		// Cut at a pause only when the buffer holds speech; pure silence waits for the max length.
-		if (bufferedSec >= this.opts.maxChunkSec || (hasSpeech && bufferedSec >= this.opts.minChunkSec && silenceMs >= this.opts.silenceCutMs)) {
-			return [this.cut()];
+			const bufferedSec = this.buffered / this.opts.sampleRate;
+			const silenceMs = (this.trailingSilence / this.opts.sampleRate) * 1000;
+			const hasSpeech = this.peak >= silenceRms;
+			if (bufferedSec >= this.opts.maxChunkSec) {
+				const rest = this.cutAtLimit(out);
+				waiting = rest.frames.concat(waiting.slice(i + 1));
+				levels = rest.levels.concat(levels.slice(i + 1));
+				gates = rest.gates.concat(gates.slice(i + 1));
+				i = -1;
+			} else if (hasSpeech && bufferedSec >= this.opts.minChunkSec && silenceMs >= this.opts.silenceCutMs) {
+				// Cut at a pause only when the buffer holds speech; pure silence waits for the max length.
+				out.push(this.emit(concatFloat32(this.frames), this.peak, "pause"));
+			}
 		}
-		return [];
+		return out;
 	}
 
 	/** Emits whatever is buffered (end of recording). */
 	flush(): AudioChunk | null {
 		if (this.buffered === 0) return null;
-		return this.cut();
+		return this.emit(concatFloat32(this.frames), this.peak, "end");
+	}
+
+	/**
+	 * The buffer has reached the maximum length with no pause to cut at. Cutting right there usually
+	 * lands in the middle of a word, and Whisper then invents an ending for the half word before
+	 * the cut and a beginning for the half after it: in the benchmark the words around such a cut
+	 * were wrong about 20% of the time, against 2% at a pause. So the cut goes to the
+	 * longest gap between words in the last `seekBackSec` seconds, and the audio after the gap is
+	 * handed back as the beginning of the next chunk: nothing is dropped and nothing is sent twice.
+	 * Without such a gap (a steady tone, or a buffer of silence) the cut is at the maximum itself.
+	 */
+	private cutAtLimit(out: AudioChunk[]): { frames: Float32Array[]; levels: number[]; gates: number[] } {
+		const rate = this.opts.sampleRate;
+		const all = concatFloat32(this.frames);
+		const limit = Math.max(1, Math.min(all.length, Math.round(this.opts.maxChunkSec * rate)));
+		const from = Math.max(Math.round(this.opts.minChunkSec * rate), limit - Math.round(this.opts.seekBackSec * rate), 1);
+		const at = this.peak >= this.silenceNow ? quietestGap(all, from, limit, rate) : limit;
+		const rest: Float32Array[] = [];
+		const restLevels: number[] = [];
+		const restGates: number[] = [];
+		let peak = 0;
+		// Whether anything before the cut was speech by the silence level of the moment it arrived. A
+		// quiet voice is judged against itself only until an ordinary one follows, and from then on
+		// the usual level counts again: cut apart from the ordinary voice here, the quiet one would be
+		// under that level on its own and be skipped, where a cut at the maximum sent the two together.
+		let heard = false;
+		let offset = 0;
+		this.frames.forEach((f, i) => {
+			const level = this.levels[i] ?? 0;
+			const gate = this.gates[i] ?? this.silenceNow;
+			const end = offset + f.length;
+			if (end <= at) {
+				peak = Math.max(peak, level);
+				if (level >= gate) heard = true;
+			} else if (offset >= at) {
+				rest.push(f);
+				restLevels.push(level);
+				restGates.push(gate);
+			} else {
+				// The cut falls inside this frame: its two parts are judged on their own.
+				const tail = f.subarray(at - offset);
+				const head = rms(f.subarray(0, at - offset));
+				peak = Math.max(peak, head);
+				if (head >= gate) heard = true;
+				rest.push(tail);
+				restLevels.push(rms(tail));
+				restGates.push(gate);
+			}
+			offset = end;
+		});
+		out.push(this.emit(at === all.length ? all : all.slice(0, at), peak, "limit", heard));
+		return { frames: rest, levels: restLevels, gates: restGates };
 	}
 
 	/**
@@ -134,21 +231,84 @@ export class Chunker {
 		return Math.max(loud / 4, low * 2);
 	}
 
-	private cut(): AudioChunk {
-		const pcm = concatFloat32(this.frames);
-		const silent = this.peak < this.silenceNow;
+	/**
+	 * Makes a chunk of `pcm`, the beginning of the buffer whose loudest frame is `peak`, and empties
+	 * the buffer. `heard`: some of it was speech when it arrived, whatever the silence level is now.
+	 */
+	private emit(pcm: Float32Array, peak: number, cut: "pause" | "limit" | "end", heard = false): AudioChunk {
+		const silent = peak < this.silenceNow && !heard;
 		const chunk: AudioChunk = {
 			pcm,
 			startSec: this.chunkStart / this.opts.sampleRate,
-			endSec: (this.chunkStart + this.buffered) / this.opts.sampleRate,
+			endSec: (this.chunkStart + pcm.length) / this.opts.sampleRate,
 			silent,
+			cut,
 		};
-		if (!silent && this.peak < this.opts.silenceRms) chunk.quiet = true;
-		this.chunkStart += this.buffered;
+		if (!silent && peak < this.opts.silenceRms) chunk.quiet = true;
+		this.chunkStart += pcm.length;
 		this.frames = [];
+		this.levels = [];
+		this.gates = [];
 		this.buffered = 0;
 		this.trailingSilence = 0;
 		this.peak = 0;
 		return chunk;
 	}
+}
+
+/**
+ * Where to cut `pcm` between the samples `from` and `to` when no pause has ended the chunk: the
+ * middle of the longest gap between words there, or `to` when there is none.
+ *
+ * The level is taken over a tenth of a second, every hundredth. A gap is a run of such tenths at
+ * the level of the quietest one (within 3 dB of it, or 40 dB under the average, whichever is
+ * higher), so a pause in a noisy room counts as much as digital silence does. The longest run
+ * wins, the later one among equals: between a breath of 0.3 s and the closure of a "t" the breath
+ * is taken. When even the quietest tenth has more than half the average power there is no gap at
+ * all, only a steady sound, and the cut stays where it was.
+ */
+export function quietestGap(pcm: Float32Array, from: number, to: number, sampleRate: number): number {
+	const hop = Math.max(1, Math.round(sampleRate / SEEK_HOPS_PER_SEC));
+	const hops = Math.floor((to - from) / hop);
+	const windows = hops - SEEK_SPAN + 1;
+	if (windows < 2) return to;
+	// The hops end exactly at `to`, so the last tenth of a second before the limit is looked at too.
+	const first = to - hops * hop;
+	const energy = new Float64Array(hops);
+	for (let h = 0; h < hops; h++) {
+		let e = 0;
+		for (let i = first + h * hop, end = i + hop; i < end; i++) e += (pcm[i] ?? 0) * (pcm[i] ?? 0);
+		energy[h] = e;
+	}
+	const level = new Float64Array(windows);
+	let quietest = Infinity;
+	let sum = 0;
+	for (let w = 0; w < windows; w++) {
+		let e = 0;
+		for (let k = 0; k < SEEK_SPAN; k++) e += energy[w + k] ?? 0;
+		level[w] = e;
+		sum += e;
+		if (e < quietest) quietest = e;
+	}
+	const mean = sum / windows;
+	if (!(mean > 0) || quietest > mean * SEEK_DIP) return to;
+	const gap = Math.max(quietest * SEEK_SPREAD, mean * SEEK_FLOOR);
+	let best = 0;
+	let bestLength = 0;
+	for (let w = 0; w < windows; ) {
+		if ((level[w] ?? 0) > gap) {
+			w++;
+			continue;
+		}
+		let end = w;
+		while (end < windows && (level[end] ?? 0) <= gap) end++;
+		if (end - w >= bestLength) {
+			best = w;
+			bestLength = end - w;
+		}
+		w = end;
+	}
+	// Windows best .. best+bestLength-1 cover the hops best .. best+bestLength+SEEK_SPAN-2.
+	const middle = first + Math.round((best + (bestLength + SEEK_SPAN - 1) / 2) * hop);
+	return Math.min(to, Math.max(from, middle));
 }

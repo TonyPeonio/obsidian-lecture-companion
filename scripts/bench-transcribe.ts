@@ -18,11 +18,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
-import { Chunker, type AudioChunk } from "../src/core/audio/chunker";
+import { Chunker, DEFAULT_CHUNKER_OPTIONS, type AudioChunk } from "../src/core/audio/chunker";
 import { TranscriptionPipeline, type TranscriptSegment } from "../src/core/audio/pipeline";
 import { encodeWav } from "../src/core/audio/wav";
 import { parseWav } from "../src/core/bench/audio";
-import { analyzeBoundaries, classifyCut, type CutKind, findBrokenWords, quantile, simulateLiveLag } from "../src/core/bench/boundaries";
+import { analyzeBoundaries, cutKindOf, type CutKind, findBrokenWords, quantile, simulateLiveLag } from "../src/core/bench/boundaries";
 import { buildItem, CORPUS, type CorpusItem, SAMPLE_RATE, type SynthJob, synthJobs, type Voice, VOICE_NAMES } from "../src/core/bench/corpus";
 import { NORMALIZATION_VERSION, normalizeForWer } from "../src/core/bench/normalize";
 import { BENCH_SCHEMA, type BenchConfig, type BenchFile, type ConfigResult, type CorpusEntry, type ItemResult, renderMarkdown, summarize } from "../src/core/bench/report";
@@ -54,6 +54,8 @@ interface Options {
 	vad: boolean[];
 	maxChunk: number[];
 	pause: number[];
+	/** Empty: the chunker's own default, and nothing about it in the configuration's name. */
+	seekBack: number[];
 	minChunk: number;
 	promptChars: number;
 	/** Run every configuration this many times, to see how much results vary between identical runs. */
@@ -89,7 +91,7 @@ function onOff(v: string): boolean {
 
 function parseArgs(argv: string[]): Options {
 	const o: Options = {
-		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], minChunk: 4, promptChars: 200, repeat: 1,
+		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], seekBack: [], minChunk: 4, promptChars: 200, repeat: 1,
 		threads: defaultThreads(), extraArgs: [], language: "en", server: process.env.WHISPER_SERVER ?? "", models: process.env.WHISPER_MODEL ? [process.env.WHISPER_MODEL] : [],
 		modelsDirs: [path.join(DEFAULT_VAULT, ".obsidian", "plugins", "lecture-companion", "models"), path.join(ROOT, "models")],
 		items: [], recordings: DEFAULT_VAULT, cache: path.join(ROOT, ".bench-cache"), out: path.join(ROOT, "bench"), overwrite: false, writeWavs: false, list: false, print: [], render: false,
@@ -119,6 +121,7 @@ function parseArgs(argv: string[]): Options {
 		else if (key === "vad") o.vad = parseList(value, onOff);
 		else if (key === "max-chunk") o.maxChunk = parseList(value, Number);
 		else if (key === "pause") o.pause = parseList(value, Number);
+		else if (key === "seek-back") o.seekBack = parseList(value, Number);
 		else if (key === "min-chunk") o.minChunk = number();
 		else if (key === "prompt-chars") o.promptChars = number();
 		else if (key === "repeat") o.repeat = Math.max(1, Math.floor(number()));
@@ -139,6 +142,7 @@ function parseArgs(argv: string[]): Options {
 		else fail(`unknown option --${key}`);
 	}
 	if (o.maxChunk.some((n) => !Number.isFinite(n) || n <= 0) || o.pause.some((n) => !Number.isFinite(n) || n <= 0)) fail("--max-chunk and --pause need positive numbers");
+	if (o.seekBack.some((n) => !Number.isFinite(n) || n < 0)) fail("--seek-back needs numbers of seconds, 0 or more");
 	return o;
 }
 
@@ -374,12 +378,25 @@ interface ItemRun {
 
 async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerManager, sampler: MemorySampler): Promise<ItemRun> {
 	// Same construction as src/session.ts (start and transcribeFile).
-	const chunker = new Chunker({ sampleRate: SAMPLE_RATE, minChunkSec: cfg.minChunkSec, maxChunkSec: Math.max(5, cfg.maxChunkSec), silenceCutMs: Math.max(200, cfg.silenceCutMs) });
+	const chunker = new Chunker({
+		sampleRate: SAMPLE_RATE, minChunkSec: cfg.minChunkSec, maxChunkSec: Math.max(5, cfg.maxChunkSec), silenceCutMs: Math.max(200, cfg.silenceCutMs),
+		...(cfg.seekBackSec !== undefined ? { seekBackSec: cfg.seekBackSec } : {}),
+	});
 	const chunks: AudioChunk[] = [];
 	const frame = SAMPLE_RATE / 10;
-	for (let i = 0; i < rec.pcm.length; i += frame) chunks.push(...chunker.push(rec.pcm.subarray(i, Math.min(rec.pcm.length, i + frame))));
+	// When each chunk was handed out: later than its end when a forced cut was moved back to a gap.
+	const cutSec: number[] = [];
+	for (let i = 0; i < rec.pcm.length; i += frame) {
+		for (const c of chunker.push(rec.pcm.subarray(i, Math.min(rec.pcm.length, i + frame)))) {
+			chunks.push(c);
+			cutSec.push(chunker.recordedSec);
+		}
+	}
 	const last = chunker.flush();
-	if (last) chunks.push(last);
+	if (last) {
+		chunks.push(last);
+		cutSec.push(chunker.recordedSec);
+	}
 
 	const sent = chunks.map((c, index) => ({ c, index })).filter((x) => !x.c.silent);
 	const serviceSec = new Array<number>(chunks.length).fill(0);
@@ -433,7 +450,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 	const wallSec = (performance.now() - t0) / 1000;
 	await sampler.sample();
 
-	const cuts: CutKind[] = chunks.map((c, i) => classifyCut(c.endSec - c.startSec, Math.max(5, cfg.maxChunkSec), i === chunks.length - 1));
+	const cuts: CutKind[] = chunks.map((c, i) => cutKindOf(c, Math.max(5, cfg.maxChunkSec), i === chunks.length - 1));
 	const durations = chunks.map((c) => c.endSec - c.startSec);
 	const sumSec = (list: AudioChunk[]): number => list.reduce((n, c) => n + (c.endSec - c.startSec), 0);
 	const silent = chunks.filter((c) => c.silent);
@@ -463,7 +480,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 			maxSec: durations.reduce((a, b) => Math.max(a, b), 0),
 		},
 		requestMs: { p50: quantile(requestMs, 0.5), p95: quantile(requestMs, 0.95), max: quantile(requestMs, 1) },
-		lag: simulateLiveLag(chunks.map((c, i) => ({ endSec: c.endSec, serviceSec: serviceSec[i] ?? 0 }))),
+		lag: simulateLiveLag(chunks.map((c, i) => ({ endSec: c.endSec, cutSec: cutSec[i] ?? c.endSec, serviceSec: serviceSec[i] ?? 0 }))),
 		memory: { nodeRssPeakMb: sampler.nodeRssPeakMb, serverRssPeakMb: sampler.serverRssPeakMb, gpuUsedPeakMb: sampler.gpuUsedPeakMb },
 	};
 
@@ -536,10 +553,12 @@ function buildConfigs(o: Options, models: string[]): { config: BenchConfig; mode
 			for (const vad of o.vad) {
 				for (const maxChunkSec of o.maxChunk) {
 					for (const silenceCutMs of o.pause) {
-						for (const glossary of o.glossary) {
-							const extraArgs = [...o.extraArgs, ...(device === "cpu" ? ["-ng"] : [])];
-							const id = [short, device, `${o.minChunk}-${maxChunkSec}s`, `pause${silenceCutMs}`, glossary ? "glossary" : "no-glossary", ...(vad ? ["vad"] : []), ...o.extraArgs].join(" ");
-							once.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, glossary, promptChars: o.promptChars, vad, extraArgs } });
+						for (const seekBackSec of o.seekBack.length ? o.seekBack : [undefined]) {
+							for (const glossary of o.glossary) {
+								const extraArgs = [...o.extraArgs, ...(device === "cpu" ? ["-ng"] : [])];
+								const id = [short, device, `${o.minChunk}-${maxChunkSec}s`, `pause${silenceCutMs}`, ...(seekBackSec !== undefined ? [`seek${seekBackSec}`] : []), glossary ? "glossary" : "no-glossary", ...(vad ? ["vad"] : []), ...o.extraArgs].join(" ");
+								once.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, seekBackSec: seekBackSec ?? DEFAULT_CHUNKER_OPTIONS.seekBackSec, glossary, promptChars: o.promptChars, vad, extraArgs } });
+							}
 						}
 					}
 				}
