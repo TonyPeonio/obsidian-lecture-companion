@@ -233,9 +233,22 @@ What the runs showed, and what the code does about it:
 
 - The single call never cites anything past its cut. In the tail layout the last half hour, the
   only place the phys lecture occurs, is absent from its summary.
-- With two parts of 68,000 characters the notes on a part covered its beginning and its end and
-  little in between (tail layout: 2 citations in the middle third). Parts are therefore at most
-  45,000 characters (`PART_TARGET_CHARS`), about 50 minutes of speech.
+- The notes on a part cite the first minutes of each topic in it and little after. With two
+  parts of 68,000 characters (tail layout) the notes on the second part, 1:15:58 to 2:29:27,
+  cite nothing before 2:00:00, where the phys lecture starts: 44 minutes of the bio lecture
+  uncited. The middle third of the lecture had 9 citations in the notes and 2 after the model
+  merged them. Parts are at most 45,000 characters (`PART_TARGET_CHARS`), about 50 minutes of
+  speech, and four parts gave about twice the supported citations of two in the notes (117/121
+  and 132/137 against 64/64 and 61/61). This does not show that a shorter part is covered more
+  evenly: in both runs with joined notes the first part, 0:00 to 37:07, is cited only up to 3:10,
+  and neither cites anything after 2:06:28 of 2:30. Each topic's stretch is one four-minute
+  lecture repeated, so a model that notes each topic once per part gives exactly this picture,
+  and more parts mean the same lecture is noted more often. Where the citations of a part fall
+  can be read from `.bench-cache/summary-long/<tag>/part-<n>.md`. Whether the cap helps on a
+  real lecture is not measured.
+- Joining in code leaves out a term that an earlier part already defined: 16 of the 137 cited
+  bullets of the notes in the thirds layout and 9 of 121 in the tail layout, all of them
+  repeated definitions (the difference between the notes and the summary in those two files).
 - Asked to rewrite the notes of four parts into one summary, the model invented timestamps
   (thirds layout: 8 of 49 citations unsupported, although 91 of 93 in the notes it was given were
   supported) and dropped most of the middle third. The cited bullets are therefore joined in code

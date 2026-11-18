@@ -47,7 +47,8 @@ summaries through [Ollama](https://ollama.com).
   `Question::Answer` lines under a `#flashcards` tag, the single-line format of the
   [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) plugin, so the
   note reviews itself. Re-summarizing replaces the section; questions the transcript does not
-  answer get no card.
+  answer get no card. This call is not read in parts yet: for a lecture longer than the context
+  window it sees only the start of the transcript, so questions about the rest get no card.
 - **Course vocabulary for Whisper.** Before each chunk, Whisper is told the words of the course:
   the course name and code, its teachers (from Canvas), distinctive terms from this lecture's
   slides (or the last lecture's), terms defined in recent summaries, and any words you add in

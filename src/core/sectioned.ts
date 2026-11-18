@@ -21,10 +21,14 @@ export const SLIDE_BUDGET_SHARE = 0.3;
 
 /**
  * A part of a sectioned summary is at most this long (about 50 minutes of speech), also when
- * the context window would take more. Measured with qwen3.5:9b on a 2.5-hour transcript: of a
- * 68,000-character part the notes covered the beginning and the end and left most of the hour
- * in between out (bench/0.3.3-lc-summary-tail.md); shorter parts are covered more evenly, at
- * the price of more calls.
+ * the context window would take more. Basis and its limit, qwen3.5:9b on the 2.5-hour benchmark
+ * transcript: the notes on a part cite the first minutes of each topic in it and little after
+ * (two parts of 68,000 characters: nothing cited in the first 44 minutes of the second part,
+ * bench/0.3.3-lc-summary-tail.md), and four parts gave about twice the supported citations of
+ * two (117 and 132 against 64 and 61). That transcript repeats the same four-minute lectures,
+ * so noting each topic once per part gives the same picture: also with parts of 34,000
+ * characters the first one is cited only up to 3:10 of its 37 minutes. Whether shorter parts are
+ * covered more evenly on a real lecture is not measured; the cap costs more calls.
  */
 export const PART_TARGET_CHARS = 45000;
 
@@ -158,6 +162,28 @@ export function splitTranscript(transcript: string, maxChars: number): Transcrip
 /** A list line: "- x", "* x", "+ x", "1. x". */
 const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
 
+/** A code fence on a line of its own, with its language when it opens a block. */
+const FENCE = /^\s*(?:`{3,}|~{3,})\s*([\w-]*)\s*$/;
+
+/**
+ * Some models wrap a markdown answer in a code fence. Joined into the summary, the opening
+ * fence (before any heading) would be dropped and the closing one kept, and everything after it
+ * in the note would render as code. Returns the text without a fence that wraps all of it; a
+ * code block inside the notes stays (an unlabelled outer fence is only taken off when there is
+ * no other fence inside, so two separate code blocks at the start and the end are left alone).
+ */
+export function stripOuterFence(text: string): string {
+	const lines = text.trim().split("\n");
+	if (lines.length < 3) return text;
+	const open = FENCE.exec(lines[0] ?? "");
+	const close = FENCE.exec(lines[lines.length - 1] ?? "");
+	if (!open || !close || close[1]) return text;
+	const inner = lines.slice(1, -1);
+	const label = (open[1] ?? "").toLowerCase();
+	if (label !== "markdown" && label !== "md" && inner.some((l) => FENCE.test(l))) return text;
+	return inner.join("\n").trim();
+}
+
 /**
  * Joins the notes on all parts into the body of the summary without rewriting anything: under
  * each of `sections`, in that order, the lines every part wrote under that heading, parts in
@@ -165,6 +191,9 @@ const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
  * heading that is not in `sections`, or before any heading, go under the first section; other
  * text there (an introduction, a closing remark) is dropped. A bullet that repeats an earlier
  * one word for word, or defines a term (`**term** — …`) that is already defined, is left out.
+ * A part whose notes hold no list line and nothing under a known heading (the model answered in
+ * prose) is not dropped: its lines go under the first section as they are, or that stretch of
+ * the lecture would be missing from the summary without a word.
  * Sections nobody wrote are omitted; "" when there is nothing.
  */
 export function mergePartNotes(notes: string[], sections: readonly string[]): string {
@@ -176,6 +205,10 @@ export function mergePartNotes(notes: string[], sections: readonly string[]): st
 	for (const text of notes) {
 		let current: string | null = null;
 		let keeping = false;
+		/** What this part adds, as [section, line]; `read` counts its lines taken as notes (kept, or left out as repeats). */
+		const own: [string, string][] = [];
+		const loose: [string, string][] = [];
+		let read = 0;
 		for (const raw of text.split("\n")) {
 			const line = raw.trimEnd();
 			if (!line.trim()) continue;
@@ -187,18 +220,22 @@ export function mergePartNotes(notes: string[], sections: readonly string[]): st
 				keeping = false;
 				continue;
 			}
+			loose.push([main, line]);
 			if (BULLET.test(line)) {
 				const term = /^\s*[-*+]\s+\*\*(.+?)\*\*/.exec(line)?.[1];
 				const id = term && current === "Terms and definitions" ? `term ${key(term)}` : key(line);
 				keeping = !seen.has(id);
 				seen.add(id);
+				read++;
 			} else if (current === null && !/^\s/.test(line)) {
 				keeping = false; // prose outside the known sections
 			} else if (current !== null && !/^\s/.test(line)) {
 				keeping = true; // a plain line under a known section (a formula on its own line)
+				read++;
 			}
-			if (keeping) lines.get(current ?? main)?.push(line);
+			if (keeping) own.push([current ?? main, line]);
 		}
+		for (const [section, line] of read === 0 ? loose : own) lines.get(section)?.push(line);
 	}
 	return sections
 		.filter((s) => (lines.get(s)?.length ?? 0) > 0)

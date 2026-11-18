@@ -1,7 +1,7 @@
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { sectionBody } from "./notes";
-import { contextBudgetChars, leftOutNote, mergePartNotes, MIN_PART_CHARS, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, trimNotesToBudget, withThousands, type TranscriptPart } from "./sectioned";
+import { contextBudgetChars, leftOutNote, mergePartNotes, MIN_PART_CHARS, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withThousands, type TranscriptPart } from "./sectioned";
 import { hasMarks, hasQuestions } from "./transcript";
 
 /**
@@ -282,7 +282,18 @@ export function planSummary(input: SummaryInput, numCtx: number): SummaryPlan {
 	const transcriptCut = fitted.transcript !== transcript;
 	if (notes || !transcriptCut) {
 		const omissions: string[] = [];
-		const relevant = !notes && slides ? capSlideText(slides, transcript, Math.max(SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO * transcript.length)) : slides;
+		let relevant = slides;
+		if (!notes && slides) {
+			// The cap that keeps slides from replacing a short transcript (see SLIDE_TEXT_RATIO) leaves slides out too.
+			const cap = Math.max(SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO * transcript.length);
+			relevant = capSlideText(slides, transcript, cap);
+			if (relevant !== slides) {
+				const blocks = slideBlocks(slides);
+				const kept = pickSlides(blocks, transcript, cap);
+				const chars = blocks.reduce((n, b, i) => (kept.has(i) ? n : n + b.length), 0);
+				omissions.push(`Slide text: ${blocks.length - kept.size} of ${blocks.length} slides (${withThousands(chars)} of ${withThousands(slides.length)} characters) were not given to the model: slide text may be at most ${SLIDE_TEXT_RATIO} times as long as the transcript, and these share the fewest terms with it.`);
+			}
+		}
 		if (relevant.length > slideBudget) {
 			omissions.push(`Slide text: the last ${withThousands(relevant.length - slideBudget)} of ${withThousands(relevant.length)} characters were not given to the model; slides may take ${Math.round(SLIDE_BUDGET_SHARE * 100)}% of ${window}.`);
 		}
@@ -506,7 +517,7 @@ export async function summarizeLectureDetailed(
 		const part = plan.parts[i];
 		if (!part) continue;
 		onProgress?.({ step: "part", part: i + 1, parts: count, fromSec: part.fromSec, toSec: part.toSec });
-		const notes = await chat(buildPartMessages(input, part, i, count), false);
+		const notes = stripOuterFence(await chat(buildPartMessages(input, part, i, count), false));
 		if (!notes) omissions.push(`The model returned no notes for ${partHeading(i, count, part)}, so that stretch is missing from the summary.`);
 		partNotes.push(notes);
 	}
@@ -515,9 +526,11 @@ export async function summarizeLectureDetailed(
 	// The body of the summary: every bullet of every part under its section, as the model wrote it, timestamps untouched.
 	const body = mergePartNotes(partNotes, kind === "meeting" ? MEETING_PART_SECTIONS : LECTURE_PART_SECTIONS) || partNotes.filter(Boolean).join("\n\n");
 	// The last call only reads the notes to write the sentence and the questions; notes too long
-	// for it are trimmed for that reading alone, the summary keeps every bullet.
-	const extra = input.extraInstructions?.trim().length ?? 0;
-	const view = trimNotesToBudget(partNotes, Math.max(MIN_PART_CHARS, plan.budgetChars - extra)).notes;
+	// for it are trimmed for that reading alone, the summary keeps every bullet. The room for the
+	// notes is the budget less the rest of that message: a heading per part (dozens of parts with
+	// a small window) and the student's instructions.
+	const frame = (buildMergeMessages(input, plan.parts, partNotes.map((n) => (n ? "x" : "")))[1]?.content ?? "").length;
+	const view = trimNotesToBudget(partNotes, Math.max(MIN_PART_CHARS, plan.budgetChars - frame)).notes;
 	const last = plan.parts[count - 1];
 	onProgress?.({ step: "merge", part: count, parts: count, fromSec: plan.parts[0]?.fromSec ?? null, toSec: last?.toSec ?? null });
 	const written = await chat(buildMergeMessages(input, plan.parts, view), true);

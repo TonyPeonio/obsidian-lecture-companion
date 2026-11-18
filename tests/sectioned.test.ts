@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { checkSummary } from "../src/core/faithfulness";
 import { formatTimestamp } from "../src/core/notes";
 import type { ChatClient, ChatRequest } from "../src/core/ollama";
-import { contextBudgetChars, LEFT_OUT_HEADING, leftOutNote, mergePartNotes, PART_TARGET_CHARS, rangeLabel, splitLongParagraph, splitTranscript, trimNotesToBudget, withThousands } from "../src/core/sectioned";
+import { contextBudgetChars, LEFT_OUT_HEADING, leftOutNote, mergePartNotes, PART_TARGET_CHARS, rangeLabel, splitLongParagraph, splitTranscript, stripOuterFence, trimNotesToBudget, withThousands } from "../src/core/sectioned";
 import { assembleSummary, buildMergeMessages, buildPartMessages, buildSummaryMessages, planSummary, progressLabel, summarizeLecture, summarizeLectureDetailed, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
 
 /** A transcript with one paragraph every `everySec` seconds, about 290 characters each (15 characters per second at 20 s). */
@@ -152,7 +152,9 @@ describe("mergePartNotes and assembleSummary", () => {
 		expect(mergePartNotes([a, "", b], LECTURE)).toBe(
 			"### Key points\n- first [0:10]\n  continued line\n- second [1:00]\n- stray [2:00]\n- third [50:00]\n\n### Terms and definitions\n- **Heap** — a tree [0:20]\n- **Codon** — three bases [52:00]\n\n### Announcements and deadlines\n- homework due Friday [59:00]",
 		);
-		expect(mergePartNotes(["", "just prose"], LECTURE)).toBe("");
+		// Notes without a list line or a known heading are kept as they are (see "keeps the notes of a part the model wrote as prose").
+		expect(mergePartNotes(["", "just prose"], LECTURE)).toBe("### Key points\njust prose");
+		expect(mergePartNotes(["", "  \n"], LECTURE)).toBe("");
 	});
 
 	it("puts the sentence first and the review questions last around the body; a meeting gets its overview", () => {
@@ -404,5 +406,82 @@ describe("sectioned summary", () => {
 		const merge = buildMergeMessages({ ...BASE, transcript }, plan.parts, ["a", "", "c", "d"]);
 		expect(merge[1]?.content).toContain("## Notes on part 2 of 4");
 		expect(merge[1]?.content).toContain("(no notes for this part)");
+	});
+
+	// Found in review: three ways something went missing, or over the budget, without a word.
+
+	it("keeps the notes of a part the model wrote as prose, not as a list", async () => {
+		const prose = "The lecturer derives the heap property and shows sift-down [1:02:20].\nHomework 3 is due on Friday [1:10:00].";
+		const { client } = fakeClient((req, nth) => (nth === 2 ? prose : nth <= 4 ? partReply(req) : written));
+		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) });
+		expect(result.partNotes[1]).toBe(prose);
+		// The stretch is in the summary, between the bullets of part 1 and those of part 3, with its timestamps.
+		expect(result.text).toMatch(/- ends here \[\d\d:\d\d\]\nThe lecturer derives the heap property and shows sift-down \[1:02:20\]\.\nHomework 3 is due on Friday \[1:10:00\]\.\n- starts here \[1:/);
+		expect(result.omissions).toEqual([]);
+		// An introduction next to a list is still dropped, also when every bullet of the part repeats an earlier one.
+		const LECTURE = ["Key points", "Terms and definitions"];
+		expect(mergePartNotes(["### Key points\n- a [0:10]", "Here are the notes.\n### Key points\n- a [0:10]"], LECTURE)).toBe("### Key points\n- a [0:10]");
+		expect(mergePartNotes(["### Key points\n- a [0:10]", "## Part two\nProse about heaps [50:00]."], LECTURE)).toBe("### Key points\n- a [0:10]\nProse about heaps [50:00].");
+	});
+
+	it("takes a part's notes out of the code fence a model wrapped them in, and leaves a code block inside the notes alone", async () => {
+		const fenced = "```markdown\n### Key points\n- fenced point [50:00]\n```";
+		const { client } = fakeClient((req, nth) => (nth === 2 ? fenced : nth <= 4 ? partReply(req) : written));
+		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) });
+		expect(result.partNotes[1]).toBe("### Key points\n- fenced point [50:00]");
+		expect(result.text).toContain("\n- fenced point [50:00]\n");
+		// No fence without its partner, which would turn the rest of the note into a code block.
+		expect(result.text).not.toContain("```");
+		const code = "### Worked examples and formulas\n- pushing onto a heap [0:10]\n```python\nheapq.heappush(h, x)\n```";
+		expect(stripOuterFence(code)).toBe(code);
+		expect(stripOuterFence("```\ncode one\n```\n### Key points\n- a [0:10]\n```\ncode two\n```")).toContain("code one\n```\n### Key points");
+		expect(stripOuterFence("```md\n### Key points\n- a [0:10]\n```python\nx = 1\n```\n```")).toBe("### Key points\n- a [0:10]\n```python\nx = 1\n```");
+		expect(mergePartNotes([code], ["Key points", "Worked examples and formulas"])).toBe(code);
+	});
+
+	it("keeps the last call within the budget when a small window makes dozens of parts", async () => {
+		const transcript = lecture(3);
+		const budget = contextBudgetChars(2048);
+		expect(budget).toBe(4053);
+		const { client, requests } = fakeClient((req) => (userOf(req).includes("## Notes on part 1 of ") ? written : partReply(req)));
+		const result = await summarizeLectureDetailed(client, { ...CFG, numCtx: 2048 }, { ...BASE, transcript, extraInstructions: "Keep it short." });
+		expect(result.parts).toBeGreaterThan(35);
+		expect(requests).toHaveLength(result.parts + 1);
+		// The headings of the parts ("## Notes on part 12 of 44 (…)") count too: the whole message fits, not the notes alone.
+		const last = userOf(requests[requests.length - 1]);
+		expect(last).toContain(`## Notes on part ${result.parts} of ${result.parts} (`);
+		expect(last.length).toBeLessThanOrEqual(budget);
+		// The summary itself still has both bullets of every part.
+		expect(result.text.split("\n").filter((l) => l.startsWith("- ")).length).toBe(2 * result.parts);
+	});
+});
+
+describe("planSummary, slides left out for a short transcript", () => {
+	it("says so when slides are left out because the deck is far longer than the transcript", async () => {
+		// Five minutes of speech about heaps next to a 40-page deck: the slides may be 3 times as long as the transcript.
+		const transcript = lecture(5 / 60).replaceAll("the topic", "the heap");
+		const slide = (n: number): string => `--- Page ${n} ---\n${n === 1 ? "heap " : ""}${`unrelated${n} filler `.repeat(100)}`.trim();
+		const deck = Array.from({ length: 40 }, (_, i) => slide(i + 1)).join("\n");
+		const cap = 3 * transcript.length;
+		expect(deck.length).toBeGreaterThan(cap * 3);
+		expect(cap).toBeLessThan(Math.floor(contextBudgetChars(CFG.numCtx) * 0.3));
+		const input = { ...BASE, transcript, slideText: deck };
+		const plan = planSummary(input, CFG.numCtx);
+		expect(plan.mode).toBe("single");
+		// What the call carries is what it carried before …
+		const user = buildSummaryMessages(input, CFG.numCtx)[1]?.content ?? "";
+		const given = [...user.matchAll(/--- Page \d+ ---/g)].length;
+		expect(given).toBeGreaterThan(0);
+		expect(given).toBeLessThan(40);
+		expect(user).toContain("--- Page 1 ---");
+		// … and the summary now says how many slides it did not.
+		expect(plan.omissions).toHaveLength(1);
+		expect(plan.omissions[0]).toMatch(new RegExp(`^Slide text: ${40 - given} of 40 slides \\([\\d,]+ of ${withThousands(deck.length)} characters\\) were not given to the model: `));
+		const { client, requests } = fakeClient(() => "### In one sentence\nHeaps.");
+		const result = await summarizeLectureDetailed(client, CFG, input);
+		expect(requests[0]?.messages).toEqual(buildSummaryMessages(input, CFG.numCtx));
+		expect(result.text).toBe(`### In one sentence\nHeaps.\n\n${LEFT_OUT_HEADING}\n- ${plan.omissions[0] ?? ""}`);
+		// A deck within the limit is given whole and nothing is noted.
+		expect(planSummary({ ...BASE, transcript, slideText: deck.slice(0, cap - 10) }, CFG.numCtx).omissions).toEqual([]);
 	});
 });
