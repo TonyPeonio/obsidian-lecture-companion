@@ -1,9 +1,13 @@
 // Flashcards from a summary's review questions: one extra model call answers them from the
-// transcript, and the cards are written as `Question::Answer` lines (the Spaced Repetition
-// plugin's single-line format). Pure functions plus one thin call through the Ollama client.
+// transcript (after a lecture too long for one call, a second one answers from the summary's
+// notes what the cut transcript could not), and the cards are written as `Question::Answer`
+// lines (the Spaced Repetition plugin's single-line format). Pure functions plus thin calls
+// through the Ollama client.
 
+import { extractCitations } from "./faithfulness";
 import { sectionBody } from "./notes";
 import type { ChatClient, ChatMessage } from "./ollama";
+import { contextBudgetChars, timeRange } from "./sectioned";
 import { fitToContext, stripThinkTags, type SummaryConfig } from "./summarize";
 
 export const SECTION_FLASHCARDS = "Flashcards";
@@ -58,6 +62,7 @@ If the transcript and slides do not answer a question, answer exactly: ${NOT_COV
 Output exactly one line per question, in the form "<number>. <answer>", in the same order, and nothing else.`;
 }
 
+/** The request that answers the questions from the transcript, cut to the context budget when it does not fit. Unchanged since 0.3.3. */
 export function buildFlashcardMessages(input: FlashcardInput, questions: string[], numCtx: number): ChatMessage[] {
 	const fitted = fitToContext({ course: input.course, date: input.date, transcript: input.transcript, slideText: input.slideText }, numCtx);
 	const parts = [`Course: ${input.course}`, `Date: ${input.date}`];
@@ -65,6 +70,86 @@ export function buildFlashcardMessages(input: FlashcardInput, questions: string[
 	parts.push("", "## Transcript", "", fitted.transcript, "", "## Questions", "", ...questions.map((q, i) => `${i + 1}. ${q}`));
 	return [
 		{ role: "system", content: systemPrompt() },
+		{ role: "user", content: parts.join("\n") },
+	];
+}
+
+// ------------------------------------------------------------ a lecture too long for one call
+
+/** The sections of a summary that are not notes on the lecture. */
+const NOT_NOTES: ReadonlySet<string> = new Set(["in one sentence", "questions to review", "left out of this summary", "flashcards"]);
+
+/** The body of a summary: its sections without the one sentence, the review questions and the "left out" note. */
+export function summaryNotes(summary: string): string {
+	const out: string[] = [];
+	let keep = true;
+	for (const line of summary.split("\n")) {
+		const heading = /^\s*#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+		if (heading) keep = !NOT_NOTES.has((heading[1] ?? "").toLowerCase());
+		if (keep) out.push(line);
+	}
+	return out.join("\n").trim();
+}
+
+const LIST_LINE = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+/**
+ * Makes notes fit `maxChars` by leaving out bullets at even intervals (and the indented lines
+ * under any bullet), so every section and every stretch of the lecture keeps some: the bullets
+ * of a section are in lecture order, and cutting its end would again drop the end of the lecture.
+ */
+export function thinNotes(notes: string, maxChars: number): string {
+	if (notes.length <= maxChars) return notes;
+	const lines = notes.split("\n");
+	for (let keep = 0.9; keep > 0.02; keep *= 0.9) {
+		let i = 0;
+		const text = lines
+			.filter((l) => {
+				if (!LIST_LINE.test(l)) return !/^\s+\S/.test(l);
+				i++;
+				return Math.floor(i * keep) > Math.floor((i - 1) * keep);
+			})
+			.join("\n");
+		if (text.length <= maxChars) return text;
+	}
+	return notes.slice(0, maxChars);
+}
+
+/**
+ * The notes that can answer what the cut transcript cannot, or null when there are none (the
+ * transcript fits one call, or the summary holds nothing more than the cut transcript does).
+ * A lecture too long for one call was summarized in parts, and the body of that summary is the
+ * notes on all its parts, with the review questions written from those notes alone. Cut to the
+ * context budget, the transcript ends before the lecture does, and a question about the rest got
+ * no card. The notes cover the whole lecture in one call. They count only when they cite a time
+ * after the last paragraph the cut transcript holds, which is how a summary made in parts is
+ * told from one made by a single cut call (an older summary, or the student's own notes): that
+ * one knows nothing the cut transcript does not.
+ */
+export function flashcardNotes(input: FlashcardInput, numCtx: number): string | null {
+	const fitted = fitToContext({ course: input.course, date: input.date, transcript: input.transcript, slideText: input.slideText }, numCtx);
+	if (fitted.transcript === input.transcript.trim()) return null;
+	const readUntil = timeRange(fitted.transcript).toSec;
+	if (readUntil === null) return null;
+	const notes = summaryNotes(input.summary);
+	return extractCitations(notes).some((c) => c.sec > readUntil) ? notes : null;
+}
+
+function notesSystemPrompt(): string {
+	return `You write flashcard answers for a student's own review.
+The lecture was too long to read at once. You are given the notes taken on its consecutive parts, in lecture order under each heading (the [mm:ss] or [h:mm:ss] at the end of a bullet says where in the lecture it was said), and numbered review questions.
+Answer each question in one or two plain sentences (at most 40 words) using only what the notes say. Do not add anything that is not in them. Write in sentence case, in the language of the notes, without markdown, bullets, quotes or timestamps.
+If the notes do not answer a question, answer exactly: ${NOT_COVERED}
+Output exactly one line per question, in the form "<number>. <answer>", in the same order, and nothing else.`;
+}
+
+/** The request that answers, from the notes of a summary made in parts (`flashcardNotes`), the questions the cut transcript left open; notes over the budget are thinned evenly. */
+export function buildNotesFlashcardMessages(input: FlashcardInput, notes: string, questions: string[], numCtx: number): ChatMessage[] {
+	const numbered = questions.map((q, i) => `${i + 1}. ${q}`);
+	const room = Math.max(1000, contextBudgetChars(numCtx) - numbered.join("\n").length - 200);
+	const parts = [`Course: ${input.course}`, `Date: ${input.date}`, "", "## Notes on the whole lecture", "", thinNotes(notes, room), "", "## Questions", "", ...numbered];
+	return [
+		{ role: "system", content: notesSystemPrompt() },
 		{ role: "user", content: parts.join("\n") },
 	];
 }
@@ -113,17 +198,36 @@ export function renderFlashcards(cards: Flashcard[]): string {
 /**
  * One model call (temperature 0.2, thinking off) that answers the summary's review questions
  * from the transcript. Empty when the summary has no questions or none could be answered.
+ * After a lecture too long for one call that request holds the transcript only up to the cut, so
+ * a question about the rest comes back "Not covered". Such questions, and only those, are then
+ * asked once more in a second call that reads the notes of the summary instead
+ * (`flashcardNotes`): the transcript stays the source for everything it can answer, because a
+ * card from the notes repeats whatever a note got wrong. A lecture that fits gets the one call
+ * it always got.
  */
 export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig, input: FlashcardInput, signal?: AbortSignal): Promise<Flashcard[]> {
 	const questions = extractReviewQuestions(input.summary);
 	if (questions.length === 0 || !input.transcript.trim()) return [];
-	const reply = await client.chat({
-		model: cfg.model,
-		messages: buildFlashcardMessages(input, questions, cfg.numCtx),
-		options: { num_ctx: cfg.numCtx, temperature: 0.2 },
-		keep_alive: "10m",
-		think: false,
-		signal,
+	const ask = (messages: ChatMessage[]): Promise<string> =>
+		client.chat({
+			model: cfg.model,
+			messages,
+			options: { num_ctx: cfg.numCtx, temperature: 0.2 },
+			keep_alive: "10m",
+			think: false,
+			signal,
+		});
+	const cards = pairFlashcards(questions, parseFlashcardAnswers(await ask(buildFlashcardMessages(input, questions, cfg.numCtx))));
+	const notes = flashcardNotes(input, cfg.numCtx);
+	if (notes === null) return cards;
+	const answered = new Set(cards.map((c) => c.question));
+	const open = questions.filter((q) => !answered.has(cardText(q)));
+	if (open.length === 0) return cards;
+	const more = pairFlashcards(open, parseFlashcardAnswers(await ask(buildNotesFlashcardMessages(input, notes, open, cfg.numCtx))));
+	// Back in the order of the questions.
+	const byQuestion = new Map([...cards, ...more].map((c) => [c.question, c]));
+	return questions.flatMap((q) => {
+		const card = byQuestion.get(cardText(q));
+		return card ? [card] : [];
 	});
-	return pairFlashcards(questions, parseFlashcardAnswers(reply));
 }

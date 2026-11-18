@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	buildFlashcardMessages,
+	buildNotesFlashcardMessages,
 	cardText,
 	extractReviewQuestions,
+	flashcardNotes,
 	generateFlashcards,
+	summaryNotes,
+	thinNotes,
 	pairFlashcards,
 	parseFlashcardAnswers,
 	renderFlashcards,
@@ -85,6 +89,91 @@ describe("rendering", () => {
 	});
 });
 
+describe("flashcards after a lecture too long for one call", () => {
+	/** Three hours, a paragraph every 20 s: about 146,000 characters, over the budget of one call at 32768 tokens (102,357). */
+	const long = Array.from({ length: 540 }, (_, i) => `**[${Math.floor(i / 180) ? `${Math.floor(i / 180)}:${String(Math.floor((i % 180) / 3)).padStart(2, "0")}` : `${Math.floor(i / 3)}`}:${String((i % 3) * 20).padStart(2, "0")}]** Paragraph ${i}. ${"The lecturer explains the topic in some detail. ".repeat(5)}`.trim()).join("\n\n");
+	/** A summary made in parts: its notes cite the whole lecture. */
+	const sectioned = "### In one sentence\nHeaps, codons and photons.\n\n### Key points\n- Heaps keep the smallest key on top [0:20]\n- A codon is three bases [1:10:00]\n- A photon carries energy h times f [2:40:00]\n\n### Terms and definitions\n- **Photon** — a packet of light energy [2:40:20]\n\n### Questions to review\n1. What does a heap keep on top?\n2. What energy does a photon carry?\n\n### Left out of this summary\n- Slide text: 3 of 9 slides were not given to the model.";
+	const notes = "### Key points\n- Heaps keep the smallest key on top [0:20]\n- A codon is three bases [1:10:00]\n- A photon carries energy h times f [2:40:00]\n\n### Terms and definitions\n- **Photon** — a packet of light energy [2:40:20]";
+	const input = { course: "CS101", date: "2026-11-18", summary: sectioned, transcript: long };
+
+	it("takes the body of the summary as the notes and thins notes that do not fit at even intervals", () => {
+		expect(long.length).toBeGreaterThan(102357);
+		expect(long).toContain("**[59:40]** Paragraph 179.");
+		expect(long).toContain("**[2:59:40]** Paragraph 539.");
+		expect(summaryNotes(sectioned)).toBe(notes);
+		expect(summaryNotes("- a bullet before any heading\n## Flashcards\n#flashcards")).toBe("- a bullet before any heading");
+		expect(thinNotes(notes, 10000)).toBe(notes);
+		const many = `### Key points\n${Array.from({ length: 100 }, (_, i) => `- point ${String(i).padStart(2, "0")} of the lecture`).join("\n")}\n  a continuation line\n### Terms and definitions\n- **T** — d`;
+		const thin = thinNotes(many, many.length / 2);
+		expect(thin.length).toBeLessThanOrEqual(many.length / 2);
+		const kept = [...thin.matchAll(/- point (\d\d)/g)].map((m) => Number(m[1]));
+		// About half of the bullets, from the first tenth to the last, never two gaps of more than three in a row.
+		expect(kept.length).toBeGreaterThan(35);
+		expect(kept[0]).toBeLessThan(10);
+		expect(kept[kept.length - 1]).toBeGreaterThan(90);
+		expect(Math.max(...kept.slice(1).map((k, i) => k - (kept[i] ?? 0)))).toBeLessThanOrEqual(4);
+		expect(thin).toContain("### Key points\n");
+		expect(thin).toContain("### Terms and definitions");
+		expect(thin).not.toContain("a continuation line");
+	});
+
+	it("asks the notes of the summary, in a second call, only the questions the cut transcript left open", async () => {
+		expect(flashcardNotes(input, 32768)).toBe(notes);
+		const three = { ...input, summary: sectioned.replace("2. What energy does a photon carry?", "2. What energy does a photon carry?\n3. What is a codon?\n4. What is a quark?") };
+		// The transcript in the first request ends before the last hour: the photon is "Not covered" there, the codon gets no line at all.
+		const chat = vi.fn(async (req: ChatRequest) => ((req.messages[1]?.content ?? "").includes("## Transcript") ? "1. The smallest key.\n2. Not covered\n4. Not covered" : "1. The Planck constant times the frequency.\n2. Three bases.\n3. Not covered"));
+		const cards = await generateFlashcards({ chat } as unknown as OllamaClient, { model: "qwen3.5:9b", numCtx: 32768, temperature: 0.2 }, three);
+		expect(chat).toHaveBeenCalledTimes(2);
+		// The first request is the one a lecture has always got: the transcript, cut where the budget ends.
+		const first = chat.mock.calls[0]?.[0];
+		expect(first?.messages).toEqual(buildFlashcardMessages(three, ["What does a heap keep on top?", "What energy does a photon carry?", "What is a codon?", "What is a quark?"], 32768));
+		expect(first?.messages[1]?.content).toContain("(… transcript truncated here)");
+		expect(first?.messages[1]?.content).not.toContain("**[2:40:00]**");
+		// The second reads the notes, which cover the whole lecture, and carries the three open questions, numbered from 1.
+		const second = chat.mock.calls[1]?.[0];
+		expect(second).toMatchObject({ model: "qwen3.5:9b", think: false, keep_alive: "10m", options: { temperature: 0.2, num_ctx: 32768 } });
+		expect(second?.messages[1]?.content).toBe(`Course: CS101\nDate: 2026-11-18\n\n## Notes on the whole lecture\n\n${notes}\n\n## Questions\n\n1. What energy does a photon carry?\n2. What is a codon?\n3. What is a quark?`);
+		expect(second?.messages[0]?.content).toContain("using only what the notes say");
+		expect(second?.messages[0]?.content).toContain("If the notes do not answer a question, answer exactly: Not covered");
+		expect(second?.messages[0]?.content).toContain('"<number>. <answer>"');
+		expect(second?.messages[0]?.content).not.toContain("transcript");
+		// The cards are in the order of the questions, whichever call answered; a question neither answers gets none.
+		expect(cards).toEqual([
+			{ question: "What does a heap keep on top?", answer: "The smallest key." },
+			{ question: "What energy does a photon carry?", answer: "The Planck constant times the frequency." },
+			{ question: "What is a codon?", answer: "Three bases." },
+		]);
+		// When the cut transcript answers every question there is no second call.
+		const all = vi.fn(async (_req: ChatRequest) => "1. The smallest key.\n2. h times f.");
+		expect(await generateFlashcards({ chat: all } as unknown as OllamaClient, { model: "m", numCtx: 32768, temperature: 0.2 }, input)).toHaveLength(2);
+		expect(all).toHaveBeenCalledTimes(1);
+		// With a small window the notes are thinned to the budget, not cut at the end.
+		const small = buildNotesFlashcardMessages(input, `### Key points\n${Array.from({ length: 300 }, (_, i) => `- point ${i} ${"y".repeat(100)} [0:20]`).join("\n")}`, ["q"], 2048);
+		expect(small[1]?.content.length).toBeLessThanOrEqual(4053);
+		const points = [...(small[1]?.content ?? "").matchAll(/- point (\d+) /g)].map((m) => Number(m[1]));
+		expect(points.length).toBeGreaterThan(20);
+		expect(points[points.length - 1]).toBeGreaterThan(280);
+	});
+
+	it("makes the one call as before when the summary holds no more than the cut transcript: made by one cut call, or without timestamps", async () => {
+		// The single call at 32768 tokens reads this transcript until about 2:06; a summary that cites nothing later was made from that stretch.
+		const single = sectioned.replace("[2:40:00]", "[1:40:00]").replace("[2:40:20]", "[1:40:20]");
+		expect(flashcardNotes({ ...input, summary: single }, 32768)).toBeNull();
+		expect(flashcardNotes({ ...input, summary: sectioned.replace(/ \[[\d:]+\]/g, "") }, 32768)).toBeNull();
+		// A transcript without paragraph markers gives nothing to compare the citations with.
+		expect(flashcardNotes({ ...input, transcript: long.replace(/\*\*\[[\d:]+\]\*\* /g, "") }, 32768)).toBeNull();
+		// A transcript that fits has no cut to look past.
+		expect(flashcardNotes({ ...input, transcript: "**[0:00]** short" }, 32768)).toBeNull();
+		const chat = vi.fn(async (_req: ChatRequest) => "1. The smallest key.\n2. Not covered");
+		const cards = await generateFlashcards({ chat } as unknown as OllamaClient, { model: "m", numCtx: 32768, temperature: 0.2 }, { ...input, summary: single });
+		expect(chat).toHaveBeenCalledTimes(1);
+		expect(chat.mock.calls[0]?.[0].messages[1]?.content).toContain("## Transcript\n\n**[0:00]** Paragraph 0.");
+		expect(chat.mock.calls[0]?.[0].messages[1]?.content).toContain("(… transcript truncated here)\n\n## Questions\n\n1. What does a heap keep on top?\n2. What energy does a photon carry?");
+		expect(cards).toEqual([{ question: "What does a heap keep on top?", answer: "The smallest key." }]);
+	});
+});
+
 describe("generateFlashcards", () => {
 	it("makes one call with temperature 0.2 and thinking off, and pairs the reply with the questions", async () => {
 		const chat = vi.fn(async (req: ChatRequest) => {
@@ -99,6 +188,24 @@ describe("generateFlashcards", () => {
 			{ question: "Why does the merge step make merge sort $n \\log n$?", answer: "The merge step is linear, so the recurrence solves to n log n." },
 			{ question: "When does quick sort take quadratic time?", answer: "When the pivot is always the smallest element." },
 		]);
+	});
+
+	it("sends, for a lecture that fits one call, byte for byte the request it sent before 0.4.0", async () => {
+		const chat = vi.fn(async (_req: ChatRequest) => "1. x");
+		const client = { chat } as unknown as OllamaClient;
+		// The summary cites a late time; it makes no difference while the transcript fits.
+		const late = `${summary}\n### Terms and definitions\n- **Heap** — a tree [2:40:00]`;
+		await generateFlashcards(client, { model: "qwen3.5:9b", numCtx: 8192, temperature: 0.7 }, { course: "CS101", date: "2026-10-12", summary: late, transcript: " **[0:00]** t\n\n**[0:20]** u ", slideText: "s" });
+		const system =
+			"You write flashcard answers for a student's own review.\n" +
+			"You are given the transcript of a lecture (speech recognition output, so names and terms may be misspelled; use the slide text to correct them), the slide text when available, and numbered review questions.\n" +
+			"Answer each question in one or two plain sentences (at most 40 words) using only what the transcript or slides say. Do not add anything that is not in them. Write in sentence case, in the language of the lecture, without markdown, bullets, quotes or timestamps.\n" +
+			"If the transcript and slides do not answer a question, answer exactly: Not covered\n" +
+			'Output exactly one line per question, in the form "<number>. <answer>", in the same order, and nothing else.';
+		const user = "Course: CS101\nDate: 2026-10-12\n\n## Slide text\n\ns\n\n## Transcript\n\n**[0:00]** t\n\n**[0:20]** u\n\n## Questions\n\n1. Why does the merge step make merge sort $n \\log n$?\n2. When does quick sort take quadratic time?\n3. Why can no comparison sort beat n log n?";
+		expect(JSON.stringify(chat.mock.calls[0]?.[0])).toBe(
+			JSON.stringify({ model: "qwen3.5:9b", messages: [{ role: "system", content: system }, { role: "user", content: user }], options: { num_ctx: 8192, temperature: 0.2 }, keep_alive: "10m", think: false }),
+		);
 	});
 
 	it("skips the model when there are no questions or no transcript", async () => {
