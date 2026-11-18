@@ -6,7 +6,7 @@ import { CanvasClient, resolveCourse, type CanvasCourse } from "./core/canvas";
 import type { HttpRequest } from "./core/http";
 import { alignTranscriptToSlides } from "./core/align";
 import { buildReviewNote, buildReviewOverviewMessages, lecturesInRange, reviewNotePath } from "./core/review";
-import { buildVocabulary, composeWhisperPrompt, definedTerms, extraVocabulary } from "./core/vocab";
+import { buildVocabulary, definedTerms, extraVocabulary, requestPrompt } from "./core/vocab";
 import { stripThinkTags } from "./core/summarize";
 import { LectureIndex, createApi, type LectureCompanionApi } from "./api";
 import { ClassReminders } from "./reminders";
@@ -1257,10 +1257,11 @@ export default class LectureCompanionPlugin extends Plugin {
 				onStatus?.(`Reading ${file.name}…`);
 				return decodeAudioFile(await this.app.vault.readBinary(file));
 			},
-			transcribe: async (wav, { prompt }) => {
+			transcribe: async (wav, request) => {
 				const baseUrl = await this.server.ensureRunning();
 				const res = await transcribeWav(this.http, baseUrl, wav, {
-					prompt: composeWhisperPrompt(vocab, prompt),
+					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
+					prompt: requestPrompt(vocab, request),
 					language: settings.language === "auto" ? undefined : settings.language,
 				});
 				this.server.touch();

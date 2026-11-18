@@ -30,7 +30,7 @@ import { CORPUS_VERSION } from "../src/core/bench/scripts";
 import { alignWords, scoreAlignment, termRecall } from "../src/core/bench/wer";
 import type { HttpRequest } from "../src/core/http";
 import { transcriptToMarkdown } from "../src/core/notes";
-import { composeWhisperPrompt } from "../src/core/vocab";
+import { requestPrompt } from "../src/core/vocab";
 import { transcribeWav } from "../src/core/whisper/client";
 import { locateWhisperServer } from "../src/core/whisper/locate";
 import { parseExtraArgs, WhisperServerManager } from "../src/core/whisper/server";
@@ -446,7 +446,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 				// As in src/session.ts: the manager hands out the server, starting it again if it has exited.
 				const baseUrl = await server.ensureRunning();
 				const answer = await transcribeWav(nodeHttp, baseUrl, wav, {
-					prompt: composeWhisperPrompt(cfg.glossary && !plain ? firstWords(rec.vocabulary, cfg.glossaryWords) : [], prompt),
+					prompt: requestPrompt(cfg.glossary ? firstWords(rec.vocabulary, cfg.glossaryWords) : [], { prompt, plain }),
 					language: cfg.language === "auto" ? undefined : cfg.language,
 				});
 				raw[index] = answer.segments.map((seg) => seg.text);

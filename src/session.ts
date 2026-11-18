@@ -9,7 +9,7 @@ import { extractTodos, safeFileName, sectionBody, SECTION_MY_NOTES, SECTION_SLID
 import { buildCatchUpMessages } from "./core/catchup";
 import { AudioCopyWriter } from "./core/recording";
 import { gapOfLine, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
-import { composeWhisperPrompt } from "./core/vocab";
+import { requestPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { transcribeWav } from "./core/whisper/client";
 import type LectureCompanionPlugin from "./main";
@@ -326,11 +326,11 @@ export class LectureSession {
 	private makePipeline(): TranscriptionPipeline {
 	const settings = this.plugin.settings;
 	return new TranscriptionPipeline(
-			async (wav, { prompt, plain }) => {
+			async (wav, request) => {
 				const baseUrl = await this.plugin.server.ensureRunning();
 				const result = await transcribeWav(this.plugin.http, baseUrl, wav, {
 					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
-					prompt: composeWhisperPrompt(settings.whisperVocabulary && !plain ? this.vocab : [], prompt),
+					prompt: requestPrompt(settings.whisperVocabulary ? this.vocab : [], request),
 					language: settings.language === "auto" ? undefined : settings.language,
 				});
 				this.plugin.server.touch();

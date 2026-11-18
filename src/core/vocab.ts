@@ -143,3 +143,14 @@ export function composeWhisperPrompt(vocab: string[], tail?: string, tailChars =
 	const prompt = [v, t].filter(Boolean).join(" ");
 	return prompt || undefined;
 }
+
+/**
+ * The `prompt` of one request as the pipeline asks for it. `plain` (the first answer looped or
+ * repeated the prompt) means nothing in front of the audio: no transcript tail and no vocabulary
+ * either. Every place that sends a chunk to Whisper (a recording, a file, the missing parts of a
+ * transcript, the benchmark) composes its prompt here, so none of them can forget `plain`.
+ */
+export function requestPrompt(vocab: string[], request: { prompt?: string; plain?: boolean }): string | undefined {
+	if (request.plain) return undefined;
+	return composeWhisperPrompt(vocab, request.prompt);
+}
