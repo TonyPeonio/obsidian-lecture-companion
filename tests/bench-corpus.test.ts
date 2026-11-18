@@ -356,6 +356,10 @@ describe("benchmark report", () => {
 		expect(md).toContain("| large-v3-turbo gpu 4-20s pause700 glossary | 4.00% | 4.00% | 8 / 6 / 2 | 90.0% (36/40) |");
 		expect(md).not.toContain("busy with another program");
 		expect(md).not.toContain("Just before the start");
+		expect(md).not.toContain("started again");
+		const crashed = renderMarkdown({ ...file, configs: file.configs.map((c) => ({ ...c, serverRestarts: 3, warmupError: "read ECONNRESET" })) });
+		expect(crashed).toContain("whisper-server exited and had to be started again 3 times");
+		expect(crashed).toContain("The first request (two seconds of a tone, no speech) failed: read ECONNRESET");
 		const busy = renderMarkdown({ ...file, configs: file.configs.map((c) => ({ ...c, config: { ...c.config, device: "cpu" as const }, cpuBusyBeforePct: 61, gpuBusyBeforePct: 3 })) });
 		expect(busy).toContain("Just before the start the CPU was 61% busy and the GPU 3% busy with other programs.");
 		expect(busy).toContain("Other programs were using the CPU");

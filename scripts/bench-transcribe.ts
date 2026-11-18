@@ -289,7 +289,7 @@ class MemorySampler {
 	private timer?: NodeJS.Timeout;
 	private busy = false;
 
-	constructor(private pid: number | undefined) {}
+	constructor(private getPid: () => number | undefined) {}
 
 	start(): void {
 		this.timer = setInterval(() => void this.sample(), 5000);
@@ -311,14 +311,15 @@ class MemorySampler {
 		this.busy = true;
 		try {
 			this.nodeRssPeakMb = Math.max(this.nodeRssPeakMb, process.memoryUsage().rss / 1024 / 1024);
-			if (this.pid !== undefined) {
+			const pid = this.getPid();
+			if (pid !== undefined) {
 				let mb: number | null = null;
 				if (process.platform === "win32") {
-					const text = await run("tasklist", ["/FI", `PID eq ${this.pid}`, "/FO", "CSV", "/NH"]);
+					const text = await run("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
 					const m = /"([\d.,\s]+) K"\s*$/m.exec(text.trim());
 					if (m?.[1]) mb = Number(m[1].replace(/\D/g, "")) / 1024;
 				} else {
-					const text = await run("ps", ["-o", "rss=", "-p", String(this.pid)]);
+					const text = await run("ps", ["-o", "rss=", "-p", String(pid)]);
 					if (text.trim()) mb = Number(text.trim()) / 1024;
 				}
 				if (mb !== null && Number.isFinite(mb)) this.serverRssPeakMb = Math.max(this.serverRssPeakMb ?? 0, mb);
@@ -367,7 +368,7 @@ interface ItemRun {
 	log: string;
 }
 
-async function runItem(rec: Recording, cfg: BenchConfig, baseUrl: string, sampler: MemorySampler): Promise<ItemRun> {
+async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerManager, sampler: MemorySampler): Promise<ItemRun> {
 	// Same construction as src/session.ts (start and transcribeFile).
 	const chunker = new Chunker({ sampleRate: SAMPLE_RATE, minChunkSec: cfg.minChunkSec, maxChunkSec: Math.max(5, cfg.maxChunkSec), silenceCutMs: Math.max(200, cfg.silenceCutMs) });
 	const chunks: AudioChunk[] = [];
@@ -398,6 +399,8 @@ async function runItem(rec: Recording, cfg: BenchConfig, baseUrl: string, sample
 			const index = sent[current]?.index ?? 0;
 			const t = performance.now();
 			try {
+				// As in src/session.ts: the manager hands out the server, starting it again if it has exited.
+				const baseUrl = await server.ensureRunning();
 				const answer = await transcribeWav(nodeHttp, baseUrl, wav, {
 					prompt: composeWhisperPrompt(cfg.glossary ? rec.vocabulary : [], prompt),
 					language: cfg.language === "auto" ? undefined : cfg.language,
@@ -562,6 +565,7 @@ async function runConfig(
 	console.log(`\n=== ${cfg.id} ===`);
 	const deps = nodeServerDeps();
 	const serverOut: string[] = [];
+	let starts = 0;
 	const manager = new WhisperServerManager(
 		{
 			...deps,
@@ -573,6 +577,9 @@ async function runConfig(
 			timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) },
 		},
 		() => ({ binary, modelPath: entry.modelPath, threads: cfg.threads, language: cfg.language, vadModelPath: cfg.vad ? vadModel : undefined, extraArgs: cfg.extraArgs, idleUnloadMs: 0, startupTimeoutMs: 300_000 }),
+		(state) => {
+			if (state.status === "starting") starts++;
+		},
 	);
 	const stop = (): void => manager.stop();
 	process.once("exit", stop);
@@ -588,17 +595,25 @@ async function runConfig(
 		const warm = new Float32Array(SAMPLE_RATE * 2);
 		for (let i = 0; i < warm.length; i++) warm[i] = 0.05 * Math.sin((2 * Math.PI * 220 * i) / SAMPLE_RATE);
 		const t1 = performance.now();
-		await transcribeWav(nodeHttp, baseUrl, encodeWav(warm, SAMPLE_RATE), { language: cfg.language === "auto" ? undefined : cfg.language });
+		let warmupError: string | undefined;
+		try {
+			await transcribeWav(nodeHttp, baseUrl, encodeWav(warm, SAMPLE_RATE), { language: cfg.language === "auto" ? undefined : cfg.language });
+		} catch (err) {
+			// Not fatal: the next request starts the server again, as it would in the plugin.
+			warmupError = tidyPath((err as Error).message);
+			console.log(`warm-up request (2 s of a tone, no speech) failed: ${warmupError}`);
+			await new Promise((r) => setTimeout(r, 1000));
+		}
 		const warmupSec = (performance.now() - t1) / 1000;
 		console.log(`server ready in ${serverStartSec.toFixed(1)} s, first request ${warmupSec.toFixed(1)} s`);
 
-		const sampler = new MemorySampler(manager.state.pid);
+		const sampler = new MemorySampler(() => manager.state.pid);
 		sampler.start();
 		const dir = path.join(runDir, cfg.id.replace(/[^\w.-]+/g, "_"));
 		mkdirSync(dir, { recursive: true });
 		const items: ItemResult[] = [];
 		for (const rec of recordings()) {
-			const { result, log } = await runItem(rec, cfg, baseUrl, sampler);
+			const { result, log } = await runItem(rec, cfg, manager, sampler);
 			items.push(result);
 			writeFileSync(path.join(dir, `${rec.id}.txt`), log + "\n", "utf8");
 			const wer = result.wer ? `WER ${(result.wer.wer * 100).toFixed(2)}%` : "no reference";
@@ -612,7 +627,8 @@ async function runConfig(
 			.map((l) => tidyPath(l.trim()).replace(/\s+/g, " ").slice(0, 200))
 			.filter((l, i, all) => all.indexOf(l) === i)
 			.slice(0, 8);
-		return { config: cfg, serverStartSec, warmupSec, serverLog, gpuBusyBeforePct, cpuBusyBeforePct, items, ...summarize(items) };
+		if (starts > 1) console.log(`whisper-server exited and was started again ${starts - 1} times`);
+		return { config: cfg, serverStartSec, warmupSec, warmupError, serverRestarts: starts - 1, serverLog, gpuBusyBeforePct, cpuBusyBeforePct, items, ...summarize(items) };
 	} catch (err) {
 		const lines = serverOut.join("").split(/\r?\n/).filter((l) => l.trim()).slice(-12).map((l) => `    ${tidyPath(l)}`);
 		throw new Error(`${(err as Error).message}\n  whisper-server's last lines:\n${lines.join("\n")}`);
