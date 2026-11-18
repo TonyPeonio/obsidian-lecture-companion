@@ -1,0 +1,178 @@
+# Transcription benchmark
+
+`npm run bench:transcribe` measures the plugin's transcription path: how many words it gets
+wrong, whether technical terms survive, how fast it is, and what happens to the words at chunk
+boundaries. It runs under Node, without Obsidian, and drives the same code the plugin runs when
+you record: the chunker (`src/core/audio/chunker.ts`), the pipeline
+(`src/core/audio/pipeline.ts`), the glossary prompt (`src/core/vocab.ts`), the whisper-server
+manager and the request client (`src/core/whisper/`), wired the way `src/session.ts` wires them.
+
+**Synthetic speech is cleaner than a lecture hall.** The corpus is spoken by Windows' built-in
+speech synthesiser: two voices, no accent, no hesitation, no reverberation, no coughing, no
+laptop fan, no second person talking. Whisper finds it easy. The absolute word error rates are
+therefore optimistic and must not be quoted as "accuracy on real lectures". The benchmark is for
+**comparing configurations** against each other on identical audio: chunk lengths, the glossary
+prompt, models, GPU against CPU, a code change before and after.
+
+## Running it
+
+```bash
+npm run bench:transcribe -- --tag=baseline            # shipped settings, glossary on and off, on the GPU
+npm run bench:transcribe -- --tag=cpu --device=cpu --items=natural,no-pause
+npm run bench:transcribe -- --tag=chunks --max-chunk=20,30 --pause=500,700 --glossary=on
+npm run bench:transcribe -- --list                    # the corpus: recordings, lengths, glossaries (no whisper)
+npm run bench:transcribe -- --print bench/0.3.3-baseline-gpu.json   # the tables again from a result file
+```
+
+A run needs a `whisper-server` binary and at least one `ggml-*.bin` model on disk. Nothing is
+downloaded. The binary is found the way the plugin finds it (`--server=<path>` or
+`WHISPER_SERVER` to override); models are taken from the test vault's plugin folder and from
+`models/` in this repository, and **every model found is benchmarked** (`--models=<file or
+folder>,…` to choose). The run uses the GPU (or every CPU core) for minutes: start it when the
+machine is free.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--tag=<name>` | `run` | Results go to `bench/<plugin version>-<tag>.json` and `.md`. An existing file is not replaced unless `--overwrite` is given. |
+| `--device=gpu,cpu` | `gpu` | `cpu` adds `-ng` (no GPU) to the server's arguments, so a GPU build also gives the CPU numbers. |
+| `--glossary=on,off` | `on,off` | Send the course glossary in Whisper's prompt (the *Course vocabulary* setting). |
+| `--max-chunk=<s>,…` | `20` | *Maximum chunk length*: the forced cut. |
+| `--pause=<ms>,…` | `700` | *Pause length that ends a chunk*. |
+| `--min-chunk=<s>` | `4` | Never cut before this (not a setting in the plugin). |
+| `--vad=on,off` | `off` | Start the server with the Silero voice-activity model (the *Voice activity detection* setting). |
+| `--extra-args="…"` | none | *Extra whisper-server arguments*, for example `"-bs 5"`. |
+| `--prompt-chars=<n>` | `200` | Characters of the previous transcript sent as prompt. |
+| `--threads=<n>` | as the plugin | CPU threads. |
+| `--language=<code>` | `en` | |
+| `--items=<pattern>,…` | all | Only recordings whose id or kind matches one of the patterns (regular expressions; separate them with commas, `npm run` on Windows mangles the vertical bar). Totals of a partial run are not comparable with a full one; the result file says so. |
+| `--recordings=<folder>`, `--no-recordings` | the test vault | Your own recordings, see below. |
+| `--write-wavs` | off | Also write the assembled recordings to `.bench-cache/items/` to listen to them. |
+
+Every listed value is combined with every other, and each combination is one configuration: the
+server is started fresh for it, one uncounted request warms it up, then every recording is run.
+
+## The corpus
+
+Three lecture scripts (`src/core/bench/scripts.ts`): shortest paths (computer science), gene
+expression and CRISPR (biology), and the start of quantum mechanics (physics). Each is about
+four minutes of lecture-style speech with real vocabulary, names, years, quantities, homework
+announcements, and questions from a student spoken by the other voice. The recordings built from
+them (`src/core/bench/corpus.ts`):
+
+| Kind | Recordings | What it tests |
+| --- | --- | --- |
+| natural | 3 | Normal pace; 0.35 to 1.25 s between sentences and 1 to 2.5 s between paragraphs, so some pauses are long enough to cut at and some are not. |
+| rate | 3 | About 0.8, 1.25 and 1.55 times the normal pace. |
+| no-pause | 4 | No pause longer than 0.3 s anywhere: every chunk ends in a forced cut, mid-sentence and often mid-word. |
+| noise-15dB, noise-5dB | 3 + 3 | The natural recordings with steady room noise (pink noise and a faint hum) 15 dB and 5 dB below the speech. |
+| quiet | 2 | A natural recording at a tenth and a thirtieth of the level, like a distant lecturer. |
+| long | 1 | 36 minutes in one piece: ten script readings back to back, for lag and memory. |
+
+That is 19 recordings, about 100 minutes and 15,400 words.
+
+The generator is deterministic. Each sentence is synthesised once (16 kHz mono, by
+`scripts/bench-synth.ps1` through `System.Speech`), trimmed, and joined with pauses drawn from a
+seeded generator; noise comes from a seeded generator too. The noisy and quiet versions are made
+from exactly the samples of the clean one. Synthesised sentences are cached in `.bench-cache/`,
+which is not in git; delete the folder to regenerate (about ten seconds). Every result file
+records a SHA-256 of each recording's samples, so two runs can be checked to have heard the same
+audio. On another Windows version the voices may differ slightly, which changes the hashes; then
+compare configurations within one machine's results only. On macOS and Linux the corpus cannot be
+generated; copy `.bench-cache/` from a Windows machine.
+
+A few words are respelled for the synthesiser so that it says them properly (`{Dijkstra|Dike-struh}`
+in the script: the reference transcript has the first form, the synthesiser gets the second).
+The glossary sent to Whisper is not hand-picked: it is what the plugin's own `buildVocabulary`
+makes of the course name and a slide deck written for each script, as for a real course.
+
+**Your own recordings.** Audio files in the test vault (read-only; decoded with `ffmpeg` if it
+is on PATH) are run as well, without a reference transcript: they appear in the per-recording
+tables with speed and chunk counts only. They are listed by number, not by name, and their
+transcripts stay in `.bench-cache/`.
+
+## What is reported
+
+**Word error rate (WER).** (substituted + missing + extra words) / words in the reference, from
+a word-level alignment. Totals pool the errors of all recordings rather than averaging rates.
+Both texts are normalised first (`src/core/bench/normalize.ts`, version 1):
+
+1. Lower case; accents dropped (`Schrödinger` = `schrodinger`); curly quotes straightened.
+2. Bracketed annotations such as `[BLANK_AUDIO]` removed.
+3. `&` → and, `%` → percent, `+` → plus, `=` → equals, `°` → degrees.
+4. Apostrophes removed without splitting the word: `Dijkstra's` → `dijkstras`, `it's` → `its`.
+   Contractions are **not** expanded: "it is" against "it's" is an error.
+5. Every other punctuation mark and every hyphen separates words: `decrease-key` → `decrease key`.
+6. Hesitation sounds (`um`, `uh`, `erm`, `hmm`, `mhm`) dropped.
+7. Numbers spoken as words become digits: cardinals (`one hundred and five` → `105`), scales
+   (`3.2 billion`, `three point two billion` → `3200000000`), decimals read digit by digit
+   (`zero point one two` → `0.12`), years read as two pairs (`nineteen fifty-nine` → `1959`),
+   ordinals (`twenty-second` → `22nd`), `a hundred` → `100`, `1,000` → `1000`, `10:30` → `1030`.
+   A number phrase never continues across punctuation (`twenty, thirty` stays two numbers).
+8. `ok` = `okay`, `alright` = `all right`, `vs` = `versus`, `dr` = `doctor`, `mr` = `mister`, `etc` = `et cetera`.
+9. In the alignment, a compound written together on one side and apart on the other
+   (`quicksort` / `quick sort`, `dataset` / `data set`) is a match, not two errors. The
+   exception is a word the transcript has in two pieces from two different Whisper segments or
+   chunks (`euk aryotes`): that is a defect of how the pieces were joined, and it counts.
+
+What is not normalised still counts as an error even though a reader would not mind: `5'` for
+"five prime", `-13.6` for "minus 13.6", `A*` for "A-star", British against American spelling.
+That puts a small floor under the WER, the same for every configuration.
+
+**Term recall.** Each script lists its technical terms and names (30 to 45). Every occurrence in
+the reference counts once and is recalled when the alignment matched all of its words in place;
+a plural or possessive *s* on the last word is accepted. The per-configuration section lists the
+terms missed most often and what was written instead.
+
+**Speed.** *x real time* is audio seconds / wall-clock seconds for the recording, audio fed as
+fast as the server takes it (the plugin's file-import path). Above 1 is faster than real time.
+Model loading and the warm-up request are reported separately and not included. Audio that the
+chunker skips as silent costs no time, so read the speed next to the "skipped as silent" count.
+
+**Requests, chunks.** Requests sent (retries included); chunks cut at a pause and by force;
+chunks *skipped as silent* by the chunker (never sent: the words in them are lost and show up as
+missing words in the WER); *empty* chunks (sent, answered, no text); *failed* chunks (an error
+twice, dropped by the pipeline).
+
+**Chunk boundaries.** For every boundary with text on both sides, the four alignment steps
+before and after it are "at the boundary". Reported separately for forced cuts and cuts at a
+pause: reference words *lost*, *changed*, transcript words *added*, and how many of the added
+words *repeat* a word from the other side of the cut; and the error rate of those words against
+the error rate of all the other words. A forced-cut rate well above the rate elsewhere is the
+cost of cutting mid-sentence.
+
+**Stretches.** Eight or more words in a row missing from the transcript are a *missing stretch*:
+a chunk skipped as silent, dropped, or cut off by Whisper. Eight or more extra words in a row
+are an *added stretch*: Whisper repeating a passage or inventing one. Both are counted on their
+own (words and number of stretches) and are left out of the boundary and "elsewhere" rates, so
+one dropped chunk does not hide what happens at ordinary boundaries. They are all in the WER.
+
+**Words broken in two.** Words that the note shows as two pieces (`euk aryotes`, `nucleot ides`),
+found by gluing the two words around every seam and finding the result in the reference at that
+place. Counted separately for seams between two Whisper segments of one chunk (the plugin joins
+segments with a space) and for chunk boundaries (the cut fell inside the word).
+
+**Live lag.** The run is offline, but the time whisper took for each chunk is known, so the lag
+a live recording would have had is computed: chunks become available when they are cut and are
+transcribed one at a time. Reported per recording (maximum) and for the long recording also
+mean and the wait after "stop".
+
+**Memory.** For the long recording: peak resident memory of the benchmark process and of
+whisper-server, and the most GPU memory in use on the whole card (other programs included).
+
+## Result files
+
+`bench/<version>-<tag>.json` holds everything above per configuration and per recording, the
+machine, the whisper-server binary's hash, the model files, and the corpus hashes;
+`bench/<version>-<tag>.md` is the same as tables. Chunk-by-chunk transcripts of a run are kept
+outside git in `.bench-cache/runs/<version>-<tag>/` for looking at individual errors.
+
+Only compare results with the same corpus version and normalisation version (both are in the
+file and in the first lines of the tables).
+
+## Limits
+
+- Synthetic speech, two voices, American English, one microphone-free signal path. See the top.
+- The room noise is steady. Real rooms have speech-like noise (other students), which is harder.
+- Whisper on a GPU is not bit-for-bit repeatable between runs, and timings vary with what else
+  the machine is doing. Differences of a few words or a few percent in speed are noise.
+- The offline run does not exercise audio capture, the AudioWorklet, or Obsidian.
