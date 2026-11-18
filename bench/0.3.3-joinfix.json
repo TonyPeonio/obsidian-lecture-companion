@@ -1,0 +1,1045 @@
+{
+	"schema": 1,
+	"plugin": {
+		"id": "lecture-companion",
+		"version": "0.3.3"
+	},
+	"tag": "joinfix",
+	"startedAt": "2026-11-18T05:01:33.637Z",
+	"finishedAt": "2026-11-18T05:07:22.023Z",
+	"machine": {
+		"os": "Windows_NT 10.0.26200 x64",
+		"cpu": "AMD Ryzen 5 7600X 6-Core Processor",
+		"logicalCpus": 6,
+		"ramGb": 31,
+		"gpu": "NVIDIA GeForce RTX 5070 (12 GB)",
+		"node": "v24.13.1"
+	},
+	"whisper": {
+		"server": "~\\AppData\\Local\\whisper.cpp\\whisper-server.exe",
+		"serverSha256": "77f90f930174702b45e546ffad6b1bbc1226b566775f291237a44e713a80b924",
+		"models": [
+			{
+				"file": "ggml-large-v3-turbo.bin",
+				"bytes": 1624555275
+			}
+		]
+	},
+	"corpus": {
+		"version": 1,
+		"normalization": 1,
+		"voices": [
+			"Microsoft David Desktop",
+			"Microsoft Zira Desktop"
+		],
+		"items": [
+			{
+				"id": "cs-natural",
+				"category": "natural",
+				"audioSec": 241.5081875,
+				"refWords": 586,
+				"audioSha256": "b931d73cf6394fc70e291dd9821892c810839036af02bc91b9b6d916f181ec69"
+			},
+			{
+				"id": "bio-natural",
+				"category": "natural",
+				"audioSec": 214.2683125,
+				"refWords": 505,
+				"audioSha256": "9b95fc425b40f86af3424dd568908a787076e7bfb9edb1c326efbb7b3426abda"
+			},
+			{
+				"id": "phys-natural",
+				"category": "natural",
+				"audioSec": 226.7540625,
+				"refWords": 552,
+				"audioSha256": "24ff7f47015c81a2a5ec2bbd32ad458e1f30e6a9c0af6a73db18290400aa3bd6"
+			},
+			{
+				"id": "cs-no-pause",
+				"category": "no-pause",
+				"audioSec": 200.62925,
+				"refWords": 586,
+				"audioSha256": "5baccaa2aa482f9805b07c73d6beb4e3cd7a86886add223873efcf9f30271c16"
+			},
+			{
+				"id": "bio-no-pause",
+				"category": "no-pause",
+				"audioSec": 181.26475,
+				"refWords": 505,
+				"audioSha256": "3bfd310e3f553766ac7ea0e68f270426986fc42fd2c66fd12ec689ed3cb8ac71"
+			},
+			{
+				"id": "phys-no-pause",
+				"category": "no-pause",
+				"audioSec": 191.294875,
+				"refWords": 552,
+				"audioSha256": "6b8c881ddafa5c4205f69bec877f3888edc5af5a7ee83c0aedb5bb14c37767ef"
+			},
+			{
+				"id": "cs-no-pause-fast",
+				"category": "no-pause",
+				"audioSec": 158.82775,
+				"refWords": 586,
+				"audioSha256": "ea386b4e4969bbf04d6d3681bbf816b9a369e6dd33cb7ecbb75de38be3b33d9d"
+			}
+		]
+	},
+	"configs": [
+		{
+			"config": {
+				"id": "large-v3-turbo gpu 4-20s pause700 glossary",
+				"model": "ggml-large-v3-turbo.bin",
+				"device": "gpu",
+				"threads": 6,
+				"language": "en",
+				"minChunkSec": 4,
+				"maxChunkSec": 20,
+				"silenceCutMs": 700,
+				"glossary": true,
+				"promptChars": 200,
+				"vad": false,
+				"extraArgs": []
+			},
+			"serverStartSec": 191.83104699999998,
+			"warmupSec": 14.740578299999994,
+			"serverRestarts": 0,
+			"serverLog": [
+				"load_backend: loaded CUDA backend from ~\\AppData\\Local\\whisper.cpp\\ggml-cuda.dll",
+				"load_backend: loaded CPU backend from ~\\AppData\\Local\\whisper.cpp\\ggml-cpu-cascadelake.dll",
+				"whisper_init_with_params_no_state: use gpu = 1",
+				"whisper_init_with_params_no_state: flash attn = 1",
+				"whisper_model_load: CUDA0 total size = 1623.92 MB"
+			],
+			"gpuBusyBeforePct": 0,
+			"cpuBusyBeforePct": 91.40239043824701,
+			"items": [
+				{
+					"id": "cs-natural",
+					"category": "natural",
+					"audioSec": 241.5081875,
+					"wallSec": 7.798105399999971,
+					"rtf": 30.97011070150461,
+					"requests": 24,
+					"retries": 0,
+					"chunks": {
+						"total": 25,
+						"pauseCuts": 23,
+						"forcedCuts": 1,
+						"silentSkipped": 1,
+						"silentSkippedSec": 1.4081874999999968,
+						"empty": 0,
+						"emptySec": 0,
+						"failed": 0,
+						"failedSec": 0,
+						"meanSec": 9.6603275,
+						"maxSec": 20
+					},
+					"requestMs": {
+						"p50": 318.4327999999805,
+						"p95": 385.4323999999906,
+						"max": 454.844299999997
+					},
+					"lag": {
+						"maxLagSec": 0.45484429999999065,
+						"meanLagSec": 0.3101362359999979,
+						"finalLagSec": 0
+					},
+					"memory": {
+						"nodeRssPeakMb": 80.0859375,
+						"serverRssPeakMb": 297.25,
+						"gpuUsedPeakMb": null
+					},
+					"wer": {
+						"refWords": 586,
+						"hypWords": 577,
+						"substitutions": 5,
+						"deletions": 13,
+						"insertions": 3,
+						"wer": 0.03583617747440273
+					},
+					"terms": {
+						"total": 45,
+						"hit": 43,
+						"recall": 0.9555555555555556,
+						"missed": [
+							{
+								"term": "Dijkstra",
+								"total": 4,
+								"hit": 2,
+								"heard": [
+									"dykstra",
+									"dikstra"
+								]
+							}
+						]
+					},
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 1,
+							"refWords": 6,
+							"lost": 0,
+							"inserted": 2,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": 0.3333333333333333
+						},
+						"pause": {
+							"boundaries": 22,
+							"refWords": 168,
+							"lost": 6,
+							"inserted": 1,
+							"duplicated": 0,
+							"substituted": 2,
+							"errorRate": 0.05357142857142857
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 0,
+							"addedWords": 0
+						},
+						"interior": {
+							"refWords": 412,
+							"errors": 10,
+							"errorRate": 0.024271844660194174
+						},
+						"examples": [
+							"heap and skip the stale entries => heap and scale it | skip the stale entries"
+						]
+					},
+					"brokenWords": {
+						"atSegment": 0,
+						"atChunk": 0,
+						"examples": []
+					}
+				},
+				{
+					"id": "bio-natural",
+					"category": "natural",
+					"audioSec": 214.2683125,
+					"wallSec": 11.56749530000001,
+					"rtf": 18.523310962572843,
+					"requests": 22,
+					"retries": 0,
+					"chunks": {
+						"total": 23,
+						"pauseCuts": 22,
+						"forcedCuts": 0,
+						"silentSkipped": 1,
+						"silentSkippedSec": 0.3683125000000018,
+						"empty": 0,
+						"emptySec": 0,
+						"failed": 0,
+						"failedSec": 0,
+						"meanSec": 9.316013586956522,
+						"maxSec": 18
+					},
+					"requestMs": {
+						"p50": 406.04039999999804,
+						"p95": 777.0523000000394,
+						"max": 2077.987699999998
+					},
+					"lag": {
+						"maxLagSec": 2.077987699999994,
+						"meanLagSec": 0.5014848434782582,
+						"finalLagSec": 0
+					},
+					"memory": {
+						"nodeRssPeakMb": 76.671875,
+						"serverRssPeakMb": null,
+						"gpuUsedPeakMb": 7469
+					},
+					"wer": {
+						"refWords": 505,
+						"hypWords": 506,
+						"substitutions": 4,
+						"deletions": 0,
+						"insertions": 0,
+						"wer": 0.007920792079207921
+					},
+					"terms": {
+						"total": 61,
+						"hit": 60,
+						"recall": 0.9836065573770492,
+						"missed": [
+							{
+								"term": "spliceosome",
+								"total": 1,
+								"hit": 0,
+								"heard": [
+									"splicesome"
+								]
+							}
+						]
+					},
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 0,
+							"refWords": 0,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": null
+						},
+						"pause": {
+							"boundaries": 21,
+							"refWords": 168,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 2,
+							"errorRate": 0.011904761904761904
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 0,
+							"addedWords": 0
+						},
+						"interior": {
+							"refWords": 337,
+							"errors": 2,
+							"errorRate": 0.005934718100890208
+						},
+						"examples": []
+					},
+					"brokenWords": {
+						"atSegment": 0,
+						"atChunk": 0,
+						"examples": []
+					}
+				},
+				{
+					"id": "phys-natural",
+					"category": "natural",
+					"audioSec": 226.7540625,
+					"wallSec": 8.92941340000002,
+					"rtf": 25.39406031979654,
+					"requests": 25,
+					"retries": 0,
+					"chunks": {
+						"total": 26,
+						"pauseCuts": 25,
+						"forcedCuts": 0,
+						"silentSkipped": 1,
+						"silentSkippedSec": 1.3540624999999977,
+						"empty": 0,
+						"emptySec": 0,
+						"failed": 0,
+						"failedSec": 0,
+						"meanSec": 8.721310096153847,
+						"maxSec": 17.200000000000003
+					},
+					"requestMs": {
+						"p50": 343.7846000000136,
+						"p95": 442.05199999996694,
+						"max": 597.6288000000059
+					},
+					"lag": {
+						"maxLagSec": 0.5976288000000096,
+						"meanLagSec": 0.3419961615384573,
+						"finalLagSec": 0
+					},
+					"memory": {
+						"nodeRssPeakMb": 0,
+						"serverRssPeakMb": 291.37109375,
+						"gpuUsedPeakMb": null
+					},
+					"wer": {
+						"refWords": 552,
+						"hypWords": 551,
+						"substitutions": 1,
+						"deletions": 1,
+						"insertions": 0,
+						"wer": 0.0036231884057971015
+					},
+					"terms": {
+						"total": 56,
+						"hit": 55,
+						"recall": 0.9821428571428571,
+						"missed": [
+							{
+								"term": "de Broglie",
+								"total": 2,
+								"hit": 1,
+								"heard": [
+									"de brogli"
+								]
+							}
+						]
+					},
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 0,
+							"refWords": 0,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": null
+						},
+						"pause": {
+							"boundaries": 24,
+							"refWords": 187,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": 0
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 0,
+							"addedWords": 0
+						},
+						"interior": {
+							"refWords": 365,
+							"errors": 2,
+							"errorRate": 0.005479452054794521
+						},
+						"examples": []
+					},
+					"brokenWords": {
+						"atSegment": 0,
+						"atChunk": 0,
+						"examples": []
+					}
+				},
+				{
+					"id": "cs-no-pause",
+					"category": "no-pause",
+					"audioSec": 200.62925,
+					"wallSec": 8.891898099999992,
+					"rtf": 22.5631521800728,
+					"requests": 11,
+					"retries": 0,
+					"chunks": {
+						"total": 11,
+						"pauseCuts": 0,
+						"forcedCuts": 10,
+						"silentSkipped": 0,
+						"silentSkippedSec": 0,
+						"empty": 0,
+						"emptySec": 0,
+						"failed": 0,
+						"failedSec": 0,
+						"meanSec": 18.23902272727273,
+						"maxSec": 20
+					},
+					"requestMs": {
+						"p50": 437.22769999998854,
+						"p95": 4481.2579999999725,
+						"max": 4481.2579999999725
+					},
+					"lag": {
+						"maxLagSec": 4.481257999999968,
+						"meanLagSec": 0.8033809454545406,
+						"finalLagSec": 0.35923550000001114
+					},
+					"memory": {
+						"nodeRssPeakMb": 78.71484375,
+						"serverRssPeakMb": 289.37890625,
+						"gpuUsedPeakMb": 7833
+					},
+					"wer": {
+						"refWords": 586,
+						"hypWords": 604,
+						"substitutions": 5,
+						"deletions": 6,
+						"insertions": 23,
+						"wer": 0.05802047781569966
+					},
+					"terms": {
+						"total": 45,
+						"hit": 44,
+						"recall": 0.9777777777777777,
+						"missed": [
+							{
+								"term": "directed acyclic graphs",
+								"total": 1,
+								"hit": 0,
+								"heard": [
+									"directed acyclic fs"
+								]
+							}
+						]
+					},
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 10,
+							"refWords": 71,
+							"lost": 3,
+							"inserted": 9,
+							"duplicated": 1,
+							"substituted": 3,
+							"errorRate": 0.2112676056338028
+						},
+						"pause": {
+							"boundaries": 0,
+							"refWords": 0,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": null
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 1,
+							"addedWords": 14
+						},
+						"interior": {
+							"refWords": 515,
+							"errors": 5,
+							"errorRate": 0.009708737864077669
+						},
+						"examples": [
+							"we have a directed graph with v vertices => we have a direct | graph with v vertices",
+							"o of v times e which is => o of v times | times e which is",
+							"run dijkstra from every => run to the same | and dijkstra from every"
+						]
+					},
+					"brokenWords": {
+						"atSegment": 0,
+						"atChunk": 0,
+						"examples": []
+					}
+				},
+				{
+					"id": "bio-no-pause",
+					"category": "no-pause",
+					"audioSec": 181.26475,
+					"wallSec": 8.208043400000024,
+					"rtf": 22.083795268431384,
+					"requests": 10,
+					"retries": 0,
+					"chunks": {
+						"total": 10,
+						"pauseCuts": 0,
+						"forcedCuts": 9,
+						"silentSkipped": 0,
+						"silentSkippedSec": 0,
+						"empty": 0,
+						"emptySec": 0,
+						"failed": 0,
+						"failedSec": 0,
+						"meanSec": 18.126475,
+						"maxSec": 20
+					},
+					"requestMs": {
+						"p50": 433.85009999998147,
+						"p95": 3522.0390999999945,
+						"max": 3522.0390999999945
+					},
+					"lag": {
+						"maxLagSec": 3.5220391000000006,
+						"meanLagSec": 0.8180959100000041,
+						"finalLagSec": 0.28090520000003494
+					},
+					"memory": {
+						"nodeRssPeakMb": 73.28515625,
+						"serverRssPeakMb": 284.34765625,
+						"gpuUsedPeakMb": null
+					},
+					"wer": {
+						"refWords": 505,
+						"hypWords": 589,
+						"substitutions": 42,
+						"deletions": 0,
+						"insertions": 83,
+						"wer": 0.24752475247524752
+					},
+					"terms": {
+						"total": 61,
+						"hit": 58,
+						"recall": 0.9508196721311475,
+						"missed": [
+							{
+								"term": "synonymous mutation",
+								"total": 1,
+								"hit": 0,
+								"heard": [
+									"the start"
+								]
+							},
+							{
+								"term": "missense mutation",
+								"total": 1,
+								"hit": 0,
+								"heard": [
+									"of a"
+								]
+							},
+							{
+								"term": "nonsense mutation",
+								"total": 1,
+								"hit": 0,
+								"heard": [
+									"the start"
+								]
+							}
+						]
+					},
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 9,
+							"refWords": 62,
+							"lost": 0,
+							"inserted": 4,
+							"duplicated": 1,
+							"substituted": 2,
+							"errorRate": 0.0967741935483871
+						},
+						"pause": {
+							"boundaries": 0,
+							"refWords": 0,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": null
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 2,
+							"addedWords": 25
+						},
+						"interior": {
+							"refWords": 443,
+							"errors": 94,
+							"errorRate": 0.21218961625282168
+						},
+						"examples": [
+							"up start with transcription rna polymerase binds => up start with transcribed | transcription rna polymerase binds",
+							"of 3 stop codons => of 3 stop codons | translation begins at the",
+							"protein sickle cell anemia is => stop codon is redundant | sickle cell anemia is"
+						]
+					},
+					"brokenWords": {
+						"atSegment": 0,
+						"atChunk": 0,
+						"examples": []
+					}
+				},
+				{
+					"id": "phys-no-pause",
+					"category": "no-pause",
+					"audioSec": 191.294875,
+					"wallSec": 5.492791900000011,
+					"rtf": 34.8265287457913,
+					"requests": 10,
+					"retries": 0,
+					"chunks": {
+						"total": 10,
+						"pauseCuts": 0,
+						"forcedCuts": 9,
+						"silentSkipped": 0,
+						"silentSkippedSec": 0,
+						"empty": 0,
+						"emptySec": 0,
+						"failed": 0,
+						"failedSec": 0,
+						"meanSec": 19.1294875,
+						"maxSec": 20
+					},
+					"requestMs": {
+						"p50": 458.1279000000213,
+						"p95": 1208.4753999999957,
+						"max": 1208.4753999999957
+					},
+					"lag": {
+						"maxLagSec": 1.2084753999999975,
+						"meanLagSec": 0.5460653300000065,
+						"finalLagSec": 1.2084753999999975
+					},
+					"memory": {
+						"nodeRssPeakMb": 97.9296875,
+						"serverRssPeakMb": null,
+						"gpuUsedPeakMb": 8153
+					},
+					"wer": {
+						"refWords": 552,
+						"hypWords": 634,
+						"substitutions": 3,
+						"deletions": 0,
+						"insertions": 82,
+						"wer": 0.1539855072463768
+					},
+					"terms": {
+						"total": 56,
+						"hit": 55,
+						"recall": 0.9821428571428571,
+						"missed": [
+							{
+								"term": "de Broglie",
+								"total": 2,
+								"hit": 1,
+								"heard": [
+									"de brogli"
+								]
+							}
+						]
+					},
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 9,
+							"refWords": 62,
+							"lost": 0,
+							"inserted": 10,
+							"duplicated": 2,
+							"substituted": 2,
+							"errorRate": 0.1935483870967742
+						},
+						"pause": {
+							"boundaries": 0,
+							"refWords": 0,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": null
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 1,
+							"addedWords": 70
+						},
+						"interior": {
+							"refWords": 490,
+							"errors": 3,
+							"errorRate": 0.006122448979591836
+						},
+						"examples": [
+							"the planck constant divided => constant times the frequency | the planck constant divided",
+							"lets us calculate probabilities and the predictions agree => lets us calculate probability | and the predictions agree",
+							"energy is minus 13.6 electron volts and => energy is minus 13 | 6 electron volts and"
+						]
+					},
+					"brokenWords": {
+						"atSegment": 0,
+						"atChunk": 0,
+						"examples": []
+					}
+				},
+				{
+					"id": "cs-no-pause-fast",
+					"category": "no-pause",
+					"audioSec": 158.82775,
+					"wallSec": 8.985945100000011,
+					"rtf": 17.67513024311709,
+					"requests": 8,
+					"retries": 0,
+					"chunks": {
+						"total": 8,
+						"pauseCuts": 0,
+						"forcedCuts": 7,
+						"silentSkipped": 0,
+						"silentSkippedSec": 0,
+						"empty": 0,
+						"emptySec": 0,
+						"failed": 0,
+						"failedSec": 0,
+						"meanSec": 19.85346875,
+						"maxSec": 20
+					},
+					"requestMs": {
+						"p50": 680.3231999999844,
+						"p95": 3151.7362999999896,
+						"max": 3151.7362999999896
+					},
+					"lag": {
+						"maxLagSec": 3.151736299999982,
+						"meanLagSec": 1.1199525249999955,
+						"finalLagSec": 3.151736299999982
+					},
+					"memory": {
+						"nodeRssPeakMb": 72.78125,
+						"serverRssPeakMb": 274.96875,
+						"gpuUsedPeakMb": 8433
+					},
+					"wer": {
+						"refWords": 586,
+						"hypWords": 577,
+						"substitutions": 6,
+						"deletions": 14,
+						"insertions": 4,
+						"wer": 0.040955631399317405
+					},
+					"terms": {
+						"total": 45,
+						"hit": 42,
+						"recall": 0.9333333333333333,
+						"missed": [
+							{
+								"term": "Dijkstra",
+								"total": 4,
+								"hit": 2,
+								"heard": [
+									"edsgerdixtra",
+									"dextra"
+								]
+							},
+							{
+								"term": "Edsger",
+								"total": 1,
+								"hit": 0,
+								"heard": [
+									""
+								]
+							}
+						]
+					},
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 7,
+							"refWords": 53,
+							"lost": 4,
+							"inserted": 3,
+							"duplicated": 1,
+							"substituted": 1,
+							"errorRate": 0.1509433962264151
+						},
+						"pause": {
+							"boundaries": 0,
+							"refWords": 0,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": null
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 0,
+							"addedWords": 0
+						},
+						"interior": {
+							"refWords": 533,
+							"errors": 16,
+							"errorRate": 0.0300187617260788
+						},
+						"examples": [
+							"faster because the constants are => because it is faster | because the constants are",
+							"of v times e which is slower but =>  | which is slower but",
+							"a vertex is extracted its estimate equals the => a vertex is extended | its estimate equals the"
+						]
+					},
+					"brokenWords": {
+						"atSegment": 0,
+						"atChunk": 0,
+						"examples": []
+					}
+				}
+			],
+			"totals": {
+				"items": 7,
+				"audioSec": 1414.5471875,
+				"wallSec": 59.87369260000004,
+				"rtf": 23.625521094050562,
+				"refWords": 3872,
+				"substitutions": 66,
+				"deletions": 34,
+				"insertions": 195,
+				"wer": 0.07618801652892562,
+				"werOutsideStretches": 0.04803719008264463,
+				"termsTotal": 369,
+				"termsHit": 357,
+				"termRecall": 0.967479674796748,
+				"requests": 110,
+				"retries": 0,
+				"chunks": 113,
+				"pauseCuts": 70,
+				"forcedCuts": 36,
+				"silentSkipped": 3,
+				"empty": 0,
+				"failed": 0,
+				"boundaries": {
+					"window": 4,
+					"forced": {
+						"boundaries": 36,
+						"refWords": 254,
+						"lost": 7,
+						"inserted": 28,
+						"duplicated": 5,
+						"substituted": 8,
+						"errorRate": 0.16929133858267717
+					},
+					"pause": {
+						"boundaries": 67,
+						"refWords": 523,
+						"lost": 6,
+						"inserted": 1,
+						"duplicated": 0,
+						"substituted": 4,
+						"errorRate": 0.021032504780114723
+					},
+					"stretches": {
+						"droppedRuns": 0,
+						"droppedWords": 0,
+						"addedRuns": 4,
+						"addedWords": 109
+					},
+					"interior": {
+						"refWords": 3095,
+						"errors": 132,
+						"errorRate": 0.042649434571890146
+					},
+					"examples": [
+						"heap and skip the stale entries => heap and scale it | skip the stale entries",
+						"we have a directed graph with v vertices => we have a direct | graph with v vertices",
+						"o of v times e which is => o of v times | times e which is",
+						"run dijkstra from every => run to the same | and dijkstra from every",
+						"up start with transcription rna polymerase binds => up start with transcribed | transcription rna polymerase binds"
+					]
+				},
+				"brokenAtSegment": 0,
+				"brokenAtChunk": 0,
+				"brokenExamples": []
+			},
+			"byCategory": {
+				"natural": {
+					"items": 3,
+					"audioSec": 682.5305625,
+					"wallSec": 28.2950141,
+					"rtf": 24.121937528916092,
+					"refWords": 1643,
+					"substitutions": 10,
+					"deletions": 14,
+					"insertions": 3,
+					"wer": 0.016433353621424222,
+					"werOutsideStretches": 0.016433353621424222,
+					"termsTotal": 162,
+					"termsHit": 158,
+					"termRecall": 0.9753086419753086,
+					"requests": 71,
+					"retries": 0,
+					"chunks": 74,
+					"pauseCuts": 70,
+					"forcedCuts": 1,
+					"silentSkipped": 3,
+					"empty": 0,
+					"failed": 0,
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 1,
+							"refWords": 6,
+							"lost": 0,
+							"inserted": 2,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": 0.3333333333333333
+						},
+						"pause": {
+							"boundaries": 67,
+							"refWords": 523,
+							"lost": 6,
+							"inserted": 1,
+							"duplicated": 0,
+							"substituted": 4,
+							"errorRate": 0.021032504780114723
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 0,
+							"addedWords": 0
+						},
+						"interior": {
+							"refWords": 1114,
+							"errors": 14,
+							"errorRate": 0.012567324955116697
+						},
+						"examples": [
+							"heap and skip the stale entries => heap and scale it | skip the stale entries"
+						]
+					},
+					"brokenAtSegment": 0,
+					"brokenAtChunk": 0,
+					"brokenExamples": []
+				},
+				"no-pause": {
+					"items": 4,
+					"audioSec": 732.0166250000001,
+					"wallSec": 31.578678500000038,
+					"rtf": 23.18072382287939,
+					"refWords": 2229,
+					"substitutions": 56,
+					"deletions": 20,
+					"insertions": 192,
+					"wer": 0.120233288470166,
+					"werOutsideStretches": 0.07133243606998654,
+					"termsTotal": 207,
+					"termsHit": 199,
+					"termRecall": 0.961352657004831,
+					"requests": 39,
+					"retries": 0,
+					"chunks": 39,
+					"pauseCuts": 0,
+					"forcedCuts": 35,
+					"silentSkipped": 0,
+					"empty": 0,
+					"failed": 0,
+					"boundaries": {
+						"window": 4,
+						"forced": {
+							"boundaries": 35,
+							"refWords": 248,
+							"lost": 7,
+							"inserted": 26,
+							"duplicated": 5,
+							"substituted": 8,
+							"errorRate": 0.16532258064516128
+						},
+						"pause": {
+							"boundaries": 0,
+							"refWords": 0,
+							"lost": 0,
+							"inserted": 0,
+							"duplicated": 0,
+							"substituted": 0,
+							"errorRate": null
+						},
+						"stretches": {
+							"droppedRuns": 0,
+							"droppedWords": 0,
+							"addedRuns": 4,
+							"addedWords": 109
+						},
+						"interior": {
+							"refWords": 1981,
+							"errors": 118,
+							"errorRate": 0.05956587582029278
+						},
+						"examples": [
+							"we have a directed graph with v vertices => we have a direct | graph with v vertices",
+							"o of v times e which is => o of v times | times e which is",
+							"run dijkstra from every => run to the same | and dijkstra from every",
+							"up start with transcription rna polymerase binds => up start with transcribed | transcription rna polymerase binds",
+							"of 3 stop codons => of 3 stop codons | translation begins at the"
+						]
+					},
+					"brokenAtSegment": 0,
+					"brokenAtChunk": 0,
+					"brokenExamples": []
+				}
+			}
+		}
+	],
+	"notes": [
+		"Only part of the corpus was run (--items=natural,no-pause): 7 of 19 recordings. Totals are not comparable with a full run."
+	]
+}

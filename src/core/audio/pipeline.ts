@@ -186,16 +186,37 @@ export function normalizeSegments(result: TranscribeResult, chunk: AudioChunk): 
 			: result.text.trim().length > 0
 				? [{ start: 0, end: duration, text: result.text }]
 				: [];
+	// Whisper writes the space before a word, not after it, and it may end a segment in the middle
+	// of a word: " ...carried by hemoglo" then "bin in red blood cells". Joined like any two
+	// segments that is "hemoglo bin", two words that are not words; in the benchmark this broke 63
+	// words in 100 minutes, most of them the technical terms. A segment that begins inside a word is
+	// therefore glued to the one before it. Only when the server sends its spaces at all: with none
+	// in the whole answer there is nothing to tell a new word from the rest of one.
+	const spaced = raw.some((s) => /^\s/.test(s.text));
 	const out: TranscriptSegment[] = [];
+	let before: string | null = null;
 	for (const s of raw) {
 		const text = s.text.trim();
-		if (!text || isNoiseMarker(text)) continue;
+		if (!text || isNoiseMarker(text)) {
+			before = null;
+			continue;
+		}
 		const start = clamp(Number.isFinite(s.start) ? s.start : 0, 0, duration);
 		const end = clamp(Number.isFinite(s.end) ? s.end : duration, start, duration);
-		out.push({ start: chunk.startSec + start, end: chunk.startSec + end, text });
+		const prev = out[out.length - 1];
+		if (spaced && prev && before !== null && ENDS_IN_WORD.test(before) && STARTS_IN_WORD.test(s.text)) {
+			prev.text += text;
+			prev.end = chunk.startSec + end;
+		} else out.push({ start: chunk.startSec + start, end: chunk.startSec + end, text });
+		before = s.text;
 	}
 	return out;
 }
+
+// Letters and digits of the scripts written with spaces between words (Latin, Greek, Cyrillic),
+// the apostrophe and the hyphen. Scripts written without spaces are never glued.
+const ENDS_IN_WORD = /[A-Za-z0-9À-ɏͰ-ϿЀ-ԯ'’-]$/;
+const STARTS_IN_WORD = /^[A-Za-z0-9À-ɏͰ-ϿЀ-ԯ'’-]/;
 
 /** Whisper emits things like "[BLANK_AUDIO]", "(music)" or "♪" for non-speech; they are not transcript. */
 export function isNoiseMarker(text: string): boolean {

@@ -98,6 +98,33 @@ describe("normalizeSegments", () => {
 		]);
 	});
 
+	it("glues a segment that begins in the middle of a word to the segment before it", () => {
+		const res: TranscribeResult = {
+			text: "",
+			segments: [
+				{ start: 0, end: 3, text: " Oxygen is carried by hemoglo" },
+				{ start: 3, end: 5, text: "bin in red blood cells." },
+				{ start: 5, end: 7, text: " That is Dijkstra" },
+				{ start: 7, end: 8, text: "'s algorithm," },
+				{ start: 8, end: 9, text: " and a new word." },
+			],
+		};
+		expect(normalizeSegments(res, chunk)).toEqual([
+			{ start: 100, end: 105, text: "Oxygen is carried by hemoglobin in red blood cells." },
+			{ start: 105, end: 108, text: "That is Dijkstra's algorithm," },
+			{ start: 108, end: 109, text: "and a new word." },
+		]);
+	});
+
+	it("does not glue after punctuation, across a dropped marker, in scripts without spaces, or when the server sends no spaces at all", () => {
+		const texts = (segments: string[]) => normalizeSegments({ text: "", segments: segments.map((text, i) => ({ start: i, end: i + 1, text })) }, chunk).map((s) => s.text);
+		expect(texts([" It ends here.", "Then this."])).toEqual(["It ends here.", "Then this."]);
+		expect(texts([" before", "[BLANK_AUDIO]", "after"])).toEqual(["before", "after"]);
+		expect(texts([" 今日は", "天気が"])).toEqual(["今日は", "天気が"]);
+		// A server that trims its segments gives no way to tell: every boundary stays a word boundary.
+		expect(texts(["the cat", "sat down"])).toEqual(["the cat", "sat down"]);
+	});
+
 	it("falls back to plain text spanning the chunk", () => {
 		expect(normalizeSegments({ text: " just text ", segments: [] }, chunk)).toEqual([{ start: 100, end: 110, text: "just text" }]);
 		expect(normalizeSegments({ text: "   ", segments: [] }, chunk)).toEqual([]);
