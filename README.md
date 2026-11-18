@@ -37,14 +37,18 @@ summaries through [Ollama](https://ollama.com).
   `course:` in its notes, keeps links working, and remembers the new name for the Canvas course,
   so new lectures and slide pulls use it.
 - **Summaries that cite timestamps.** Key points, definitions, formulas, announcements and
-  review questions, each pointing back to `[mm:ss]` in the transcript.
+  review questions, each pointing back to `[mm:ss]` in the transcript. A lecture too long for
+  the model's context window is read in parts (the panel says which part) and the notes on the
+  parts are merged into the same sections, timestamps kept; if something still could not be
+  given to the model, the summary ends with *Left out of this summary* saying what and how much.
 - **Flashcards (opt-in).** Turn on **Flashcards for Spaced Repetition** under Settings →
   Summaries and each summary is followed by one more model call that answers its review
   questions from the transcript. The answers are written to a `## Flashcards` section as
   `Question::Answer` lines under a `#flashcards` tag, the single-line format of the
   [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) plugin, so the
   note reviews itself. Re-summarizing replaces the section; questions the transcript does not
-  answer get no card.
+  answer get no card. This call is not read in parts yet: for a lecture longer than the context
+  window it sees only the start of the transcript, so questions about the rest get no card.
 - **Course vocabulary for Whisper.** Before each chunk, Whisper is told the words of the course:
   the course name and code, its teachers (from Canvas), distinctive terms from this lecture's
   slides (or the last lecture's), terms defined in recent summaries, and any words you add in
@@ -616,6 +620,7 @@ npm run build   # type-check + Obsidian review lint + production bundle
 npm run e2e:obsidian   # end-to-end tests in a real Obsidian (downloaded into .obsidian-cache): course rename, course-note migration, clickable timestamps, sample, import
 npm run check-summaries -- <vault folder>   # faithfulness: does every [mm:ss] a summary cites point at a transcript paragraph within 20 s that shares a content word? Prints precision per note; fails below 90%
 npm run bench:transcribe -- --tag=<name>    # transcription benchmark against a real whisper-server: word error rate, term recall, speed, chunk boundaries (see bench/README.md)
+npm run bench:summary                       # long-lecture summary against Ollama: a 2.5-hour transcript built from the benchmark's transcripts, summarized in parts and by the old single call; citations supported, citations per third of the lecture, calls, seconds (needs a transcription benchmark run in .bench-cache; see scripts/summary-long.ts)
 ```
 
 `src/core/` has no Obsidian or Node imports; process control, HTTP, file system and pdf.js are

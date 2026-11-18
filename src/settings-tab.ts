@@ -746,7 +746,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						});
 					}),
 			},
-			{ name: "Context window (num_ctx)", desc: "Tokens the model may read (Ollama). A one-hour lecture is roughly 10–12k tokens of transcript. For an OpenAI-compatible server, set the context length when you load the model there.", render: this.number("numCtx", 2048) },
+			{ name: "Context window (num_ctx)", desc: "Tokens the model may read (Ollama). A one-hour lecture is roughly 10–12k tokens of transcript; a lecture that does not fit is read in parts and the notes on the parts are merged into one summary. For an OpenAI-compatible server, set the context length when you load the model there.", render: this.number("numCtx", 2048) },
 			{
 				name: "Thinking",
 				desc: "For reasoning models (Qwen3, DeepSeek-R1) on Ollama. Off is faster and fine for summaries.",
