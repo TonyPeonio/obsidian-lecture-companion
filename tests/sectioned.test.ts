@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { checkSummary } from "../src/core/faithfulness";
 import { formatTimestamp } from "../src/core/notes";
 import type { ChatClient, ChatRequest } from "../src/core/ollama";
-import { contextBudgetChars, LEFT_OUT_HEADING, leftOutNote, rangeLabel, splitLongParagraph, splitTranscript, trimNotesToBudget, withThousands } from "../src/core/sectioned";
-import { buildMergeMessages, buildPartMessages, buildSummaryMessages, planSummary, progressLabel, summarizeLecture, summarizeLectureDetailed, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
+import { contextBudgetChars, LEFT_OUT_HEADING, leftOutNote, mergePartNotes, PART_TARGET_CHARS, rangeLabel, splitLongParagraph, splitTranscript, trimNotesToBudget, withThousands } from "../src/core/sectioned";
+import { assembleSummary, buildMergeMessages, buildPartMessages, buildSummaryMessages, planSummary, progressLabel, summarizeLecture, summarizeLectureDetailed, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
 
 /** A transcript with one paragraph every `everySec` seconds, about 290 characters each (15 characters per second at 20 s). */
 function lecture(hours: number, everySec = 20): string {
@@ -143,6 +143,27 @@ describe("trimNotesToBudget", () => {
 	});
 });
 
+describe("mergePartNotes and assembleSummary", () => {
+	const LECTURE = ["Key points", "Terms and definitions", "Worked examples and formulas", "Announcements and deadlines", "Questions from class"];
+
+	it("joins the bullets of every part under the sections in order, timestamps untouched, repeated bullets and terms once", () => {
+		const a = "Here are the notes.\n### Key points\n- first [0:10]\n  continued line\n- second [1:00]\n### Terms and definitions\n- **Heap** — a tree [0:20]\n### Something else\n- stray [2:00]\nclosing remark";
+		const b = "**Key points**\n- third [50:00]\n- second [1:00]\n\n### Terms and definitions\n- **heap** — again [51:00]\n- **Codon** — three bases [52:00]\n### Announcements and deadlines\n- homework due Friday [59:00]";
+		expect(mergePartNotes([a, "", b], LECTURE)).toBe(
+			"### Key points\n- first [0:10]\n  continued line\n- second [1:00]\n- stray [2:00]\n- third [50:00]\n\n### Terms and definitions\n- **Heap** — a tree [0:20]\n- **Codon** — three bases [52:00]\n\n### Announcements and deadlines\n- homework due Friday [59:00]",
+		);
+		expect(mergePartNotes(["", "just prose"], LECTURE)).toBe("");
+	});
+
+	it("puts the sentence first and the review questions last around the body; a meeting gets its overview", () => {
+		const body = "### Key points\n- a [0:00]";
+		expect(assembleSummary("### In one sentence\nS.\n### Questions to review\n- Q?", body, "lecture")).toBe("### In one sentence\nS.\n\n### Key points\n- a [0:00]\n\n### Questions to review\n- Q?");
+		expect(assembleSummary("Just a sentence.", body, "lecture")).toBe("### In one sentence\nJust a sentence.\n\n### Key points\n- a [0:00]");
+		expect(assembleSummary("", body, "lecture")).toBe(body);
+		expect(assembleSummary("### In one sentence\nS.\n### Overview\nO.\n### Questions to review\n- Q?", "### Discussion\n- d [0:00]", "meeting")).toBe("### In one sentence\nS.\n\n### Overview\nO.\n\n### Discussion\n- d [0:00]");
+	});
+});
+
 describe("leftOutNote", () => {
 	it("is empty when nothing was left out, else one bullet per omission without anything that reads as a citation", () => {
 		expect(leftOutNote([])).toBe("");
@@ -175,17 +196,24 @@ describe("planSummary", () => {
 		const marker = "**[0:00]** ";
 		const plan = planSummary({ ...BASE, transcript: marker + "a".repeat(budget - marker.length + 1) }, CFG.numCtx);
 		expect(plan.mode).toBe("sectioned");
-		expect(plan.parts.length).toBe(2);
+		// Three parts, not two: a part is at most PART_TARGET_CHARS even when the window would take more.
+		expect(plan.parts.length).toBe(3);
+		for (const p of plan.parts) expect(p.text.length).toBeLessThanOrEqual(PART_TARGET_CHARS);
 		expect(plan.omissions).toEqual([]);
 	});
 
-	it("plans a three-hour lecture in two parts with nothing left out, and four at a quarter of the context", () => {
+	it("plans a three-hour lecture in four parts of at most 45,000 characters with nothing left out, and more at a quarter of the context", () => {
 		const transcript = lecture(3);
 		const plan = planSummary({ ...BASE, transcript }, 32768);
 		expect(plan.mode).toBe("sectioned");
-		expect(plan.parts.length).toBe(2);
+		expect(PART_TARGET_CHARS).toBe(45000);
+		expect(plan.parts.length).toBe(Math.ceil(transcript.length / PART_TARGET_CHARS));
+		expect(plan.parts.length).toBe(4);
+		for (const p of plan.parts) expect(p.text.length).toBeLessThanOrEqual(PART_TARGET_CHARS);
 		expect(plan.omissions).toEqual([]);
 		expect(plan.parts.map((p) => p.text).join("\n\n")).toBe(transcript);
+		// A window far larger than the lecture changes nothing: the lecture fits one call.
+		expect(planSummary({ ...BASE, transcript }, 131072).mode).toBe("single");
 		const small = planSummary({ ...BASE, transcript }, 8192);
 		expect(small.parts.length).toBe(Math.ceil(transcript.length / contextBudgetChars(8192)));
 		for (const p of small.parts) expect(p.text.length).toBeLessThanOrEqual(contextBudgetChars(8192));
@@ -201,7 +229,7 @@ describe("planSummary", () => {
 		expect(deck.length).toBeGreaterThan(slideBudget * 2);
 		const plan = planSummary({ ...BASE, transcript, slideText: deck }, 32768);
 		expect(plan.mode).toBe("sectioned");
-		expect(plan.parts.length).toBe(Math.ceil(transcript.length / (budget - slideBudget)));
+		expect(plan.parts.length).toBe(Math.ceil(transcript.length / Math.min(PART_TARGET_CHARS, budget - slideBudget)));
 		for (const p of plan.parts) {
 			expect(p.text.length + slideBudget).toBeLessThanOrEqual(budget);
 			expect(p.slideText.length).toBeLessThanOrEqual(slideBudget + 100);
@@ -239,79 +267,96 @@ describe("sectioned summary", () => {
 		const last = all[all.length - 1]?.[1] ?? "";
 		return `<think>plan</think>### Key points\n- starts here ${first}\n- ends here ${last}`;
 	};
-	const merged = "### In one sentence\nA long lecture.\n### Key points\n- starts here [0:00]\n- ends here [2:59:40]\n### Questions to review\n1. What?";
+	/** What the last call writes: the sentence and the review questions, nothing with a timestamp. */
+	const written = "### In one sentence\nA long lecture.\n### Questions to review\n1. What?";
+	const none = { fromSec: null, toSec: null };
 
-	it("reads a three-hour lecture in two parts and merges them: three calls, every paragraph read once, progress per part", async () => {
+	it("reads a three-hour lecture in four parts: five calls, every paragraph read once, the notes become the body with their timestamps, progress per part", async () => {
 		const transcript = lecture(3);
-		const { client, requests } = fakeClient((req, nth) => (nth <= 2 ? partReply(req) : merged));
+		const { client, requests } = fakeClient((req, nth) => (nth <= 4 ? partReply(req) : written));
 		const progress: SummaryProgress[] = [];
 		const deltas: string[] = [];
 		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript }, (d) => deltas.push(d), undefined, (p) => progress.push(p));
-		expect(result.calls).toBe(3);
-		expect(result.parts).toBe(2);
+		expect(result.calls).toBe(5);
+		expect(result.parts).toBe(4);
 		expect(result.omissions).toEqual([]);
-		expect(result.text).toBe(merged);
-		expect(requests).toHaveLength(3);
-		// Nothing is cut: the two part calls together carry the whole transcript, each within the budget.
-		expect([transcriptIn(requests[0]), transcriptIn(requests[1])].join("\n\n")).toBe(transcript);
+		expect(requests).toHaveLength(5);
+		// Nothing is cut: the four part calls together carry the whole transcript, each within its limit.
+		expect(requests.slice(0, 4).map((r) => transcriptIn(r)).join("\n\n")).toBe(transcript);
 		for (const req of requests) {
-			expect(userOf(req).length).toBeLessThanOrEqual(contextBudgetChars(CFG.numCtx) + 200);
+			expect(userOf(req).length).toBeLessThanOrEqual(PART_TARGET_CHARS + 200);
 			expect(req).toMatchObject({ model: "qwen3.5:9b", think: false, keep_alive: "10m", options: { num_ctx: 32768, temperature: 0.2 } });
 			expect(userOf(req)).not.toContain("truncated");
 		}
-		expect(userOf(requests[0])).toMatch(/## Transcript, part 1 of 2 \(0:00 to 1:\d\d:\d\d\)/);
-		expect(userOf(requests[1])).toMatch(/## Transcript, part 2 of 2 \(1:\d\d:\d\d to 2:59:40\)/);
-		expect(systemOf(requests[0])).toContain("this is part 1 of 2");
+		expect(userOf(requests[0])).toMatch(/## Transcript, part 1 of 4 \(0:00 to \d\d:\d\d\)/);
+		expect(userOf(requests[3])).toMatch(/## Transcript, part 4 of 4 \(2:\d\d:\d\d to 2:59:40\)/);
+		expect(systemOf(requests[0])).toContain("this is part 1 of 4");
 		expect(systemOf(requests[0])).toContain("in the form [mm:ss] or [h:mm:ss], copied exactly from that paragraph's marker");
-		// The merge sees the notes on both parts (think tags stripped), not the transcript.
-		expect(result.partNotes).toEqual(["### Key points\n- starts here [0:00]\n- ends here " + `[${formatTimestamp(progress[0]?.toSec ?? 0)}]`, `### Key points\n- starts here [${formatTimestamp(progress[1]?.fromSec ?? 0)}]\n- ends here [2:59:40]`]);
-		expect(userOf(requests[2])).toContain(`## Notes on part 1 of 2 (${rangeLabel(progress[0] ?? { fromSec: null, toSec: null })})\n\n${result.partNotes[0] ?? ""}`);
-		expect(userOf(requests[2])).toContain(`## Notes on part 2 of 2 (${rangeLabel(progress[1] ?? { fromSec: null, toSec: null })})\n\n${result.partNotes[1] ?? ""}`);
-		expect(userOf(requests[2])).not.toContain("The lecturer explains");
-		expect(systemOf(requests[2])).toContain("### In one sentence");
-		expect(systemOf(requests[2])).toContain("### Questions to review");
-		expect(systemOf(requests[2])).toContain("copied exactly as it is written in the notes");
-		// Progress names the part; only the merged summary is streamed to the panel.
-		expect(progress.map((p) => `${p.step} ${p.part}/${p.parts}`)).toEqual(["part 1/2", "part 2/2", "merge 2/2"]);
-		expect(progressLabel(progress[1] ?? progress[0]!)).toMatch(/^Reading part 2 of 2 \(1:\d\d:\d\d to 2:59:40\)$/);
-		expect(progressLabel(progress[2] ?? progress[0]!)).toBe("Merging the notes on 2 parts into one summary");
-		expect(deltas).toEqual([merged]);
-		// The citations of the merged summary check out against the full transcript, the last third included.
-		const check = checkSummary(result.text.replace("starts here", "paragraph second").replace("ends here", "paragraph second"), transcript);
-		expect(check).toMatchObject({ citations: 2, supported: 2 });
+		// The notes on the four parts (think tags stripped) are the body of the summary, bullet for bullet, in lecture order.
+		const bullets = progress.slice(0, 4).map((p) => `- starts here [${formatTimestamp(p.fromSec ?? 0)}]\n- ends here [${formatTimestamp(p.toSec ?? 0)}]`);
+		expect(result.partNotes).toEqual(bullets.map((b) => `### Key points\n${b}`));
+		expect(bullets[0]).toContain("- starts here [0:00]");
+		expect(bullets[3]).toContain("- ends here [2:59:40]");
+		expect(result.text).toBe(`### In one sentence\nA long lecture.\n\n### Key points\n${bullets.join("\n")}\n\n### Questions to review\n1. What?`);
+		// The last call reads the notes, not the transcript, and is asked for the sentence and the questions only.
+		for (let i = 0; i < 4; i++) expect(userOf(requests[4])).toContain(`## Notes on part ${i + 1} of 4 (${rangeLabel(progress[i] ?? none)})\n\n${result.partNotes[i] ?? ""}`);
+		expect(userOf(requests[4])).not.toContain("The lecturer explains");
+		expect(systemOf(requests[4])).toContain("notes taken on its 4 consecutive parts");
+		expect(systemOf(requests[4])).toContain("### In one sentence");
+		expect(systemOf(requests[4])).toContain("### Questions to review");
+		expect(systemOf(requests[4])).toContain("do not write timestamps");
+		expect(systemOf(requests[4])).not.toContain("### Key points");
+		// Progress names the part; only the last call is streamed to the panel.
+		expect(progress.map((p) => `${p.step} ${p.part}/${p.parts}`)).toEqual(["part 1/4", "part 2/4", "part 3/4", "part 4/4", "merge 4/4"]);
+		expect(progress.slice(0, 4).map((p) => progressLabel(p))).toEqual(progress.slice(0, 4).map((p, i) => `Reading part ${i + 1} of 4 (${rangeLabel(p)})`));
+		expect(progressLabel(progress[1] ?? { step: "merge", part: 0, parts: 0, ...none })).toMatch(/^Reading part 2 of 4 \(\d\d:\d\d to 1:\d\d:\d\d\)$/);
+		expect(progressLabel(progress[4] ?? { step: "part", part: 0, parts: 0, ...none })).toBe("Merging the notes on 4 parts into one summary");
+		expect(deltas).toEqual([written]);
+		// Every citation of the summary checks out against the full transcript, and the last third of the lecture is cited.
+		const check = checkSummary(result.text.replaceAll("starts here", "paragraph").replaceAll("ends here", "paragraph"), transcript);
+		expect(check).toMatchObject({ citations: 8, supported: 8 });
+		expect(check.results.filter((r) => r.citation.sec >= 2 * 3600).length).toBe(3);
 	});
 
-	it("says so in the summary when a part came back empty or the notes did not fit the merge", async () => {
+	it("says so in the summary when a part came back empty; notes too long for the last call are trimmed for that call only", async () => {
 		const transcript = lecture(3);
-		const { client } = fakeClient((_req, nth) => (nth === 2 ? "<think>nothing</think>" : nth === 1 ? "### Key points\n- a [0:00]" : merged));
+		const { client } = fakeClient((_req, nth) => (nth === 2 ? "<think>nothing</think>" : nth <= 4 ? `### Key points\n- point of call ${nth} [0:00]` : written));
 		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript });
 		expect(result.omissions).toHaveLength(1);
-		expect(result.omissions[0]).toMatch(/^The model returned no notes for part 2 of 2 \(1:\d\d:\d\d to 2:59:40\), so that stretch is missing from the summary\.$/);
-		expect(result.text).toBe(`${merged}\n\n${LEFT_OUT_HEADING}\n- ${result.omissions[0] ?? ""}`);
+		expect(result.omissions[0]).toMatch(/^The model returned no notes for part 2 of 4 \(\d\d:\d\d to 1:\d\d:\d\d\), so that stretch is missing from the summary\.$/);
+		expect(result.text).toBe(`### In one sentence\nA long lecture.\n\n### Key points\n- point of call 1 [0:00]\n- point of call 3 [0:00]\n- point of call 4 [0:00]\n\n### Questions to review\n1. What?\n\n${LEFT_OUT_HEADING}\n- ${result.omissions[0] ?? ""}`);
 		// The note adds no citations of its own.
-		expect(checkSummary(result.text, transcript).citations).toBe(2);
+		expect(checkSummary(result.text, transcript).citations).toBe(3);
 
-		const long = `### Key points\n${Array.from({ length: 400 }, (_, i) => `- point ${i} ${"y".repeat(150)} [0:00]`).join("\n")}`;
 		const n = Math.ceil(transcript.length / contextBudgetChars(8192));
 		expect(n).toBe(7);
-		const small = fakeClient((_req, nth) => (nth <= n ? long : merged));
-		const cut = await summarizeLectureDetailed(small.client, { ...CFG, numCtx: 8192 }, { ...BASE, transcript });
-		expect(cut.parts).toBe(7);
-		expect(cut.calls).toBe(8);
-		// The merge call stays within the budget: the notes are trimmed to it, and the headings of the seven parts come on top.
+		const long = (nth: number): string => `### Key points\n${Array.from({ length: 400 }, (_, i) => `- point ${i} of call ${nth} ${"y".repeat(150)} [0:00]`).join("\n")}`;
+		const small = fakeClient((_req, nth) => (nth <= n ? long(nth) : written));
+		const all = await summarizeLectureDetailed(small.client, { ...CFG, numCtx: 8192 }, { ...BASE, transcript });
+		expect(all.parts).toBe(7);
+		expect(all.calls).toBe(8);
+		// The last call stays within the budget (plus the seven headings), yet the summary keeps all 2800 bullets and reports nothing left out.
 		expect(userOf(small.requests[7]).length).toBeLessThanOrEqual(contextBudgetChars(8192) + 600);
 		expect(userOf(small.requests[7])).toContain("## Notes on part 7 of 7");
-		expect(cut.omissions).toHaveLength(1);
-		expect(cut.omissions[0]).toMatch(/^Notes on the parts: \d+ of 2800 bullets were left out of the merge; the notes on all 7 parts did not fit the context window of 8192 tokens\.$/);
-		expect(cut.text.endsWith(`${LEFT_OUT_HEADING}\n- ${cut.omissions[0] ?? ""}`)).toBe(true);
+		expect(all.omissions).toEqual([]);
+		expect(all.text.split("\n").filter((l) => l.startsWith("- point ")).length).toBe(2800);
+		expect(all.text).toContain("- point 399 of call 7 ");
+		expect(all.text).not.toContain(LEFT_OUT_HEADING);
 	});
 
-	it("returns nothing, without a merge call, when every part came back empty", async () => {
+	it("returns nothing, without a last call, when every part came back empty", async () => {
 		const { client, requests } = fakeClient(() => "");
 		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) });
 		expect(result.text).toBe("");
-		expect(requests).toHaveLength(2);
-		expect(result.omissions).toHaveLength(2);
+		expect(requests).toHaveLength(4);
+		expect(result.omissions).toHaveLength(4);
+	});
+
+	it("keeps the notes as the summary when the last call returns nothing", async () => {
+		const { client } = fakeClient((req, nth) => (nth <= 4 ? partReply(req) : ""));
+		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) });
+		expect(result.text.startsWith("### Key points\n- starts here [0:00]\n")).toBe(true);
+		expect(result.text.endsWith("- ends here [2:59:40]")).toBe(true);
 	});
 
 	it("stops at the part that is aborted", async () => {
@@ -325,32 +370,39 @@ describe("sectioned summary", () => {
 		expect(requests[0]?.signal).toBe(controller.signal);
 	});
 
-	it("keeps the meeting path: part notes and merge use the meeting sections, instructions and language reach every call", async () => {
+	it("keeps the meeting path: the parts are noted in the meeting sections, the last call writes the sentence and the overview, instructions and language reach every call", async () => {
 		const input: SummaryInput = { ...BASE, course: "Robotics club", kind: "meeting", transcript: lecture(3), extraInstructions: "Keep it short.", language: "Deutsch" };
-		const { client, requests } = fakeClient((req, nth) => (nth <= 2 ? partReply(req).replace("### Key points", "### Discussion") : "### In one sentence\nA meeting.\n### Discussion\n- x [0:00]"));
+		const { client, requests } = fakeClient((req, nth) => (nth <= 4 ? `${partReply(req).replace("### Key points", "### Discussion")}\n### Action items\n- [ ] **Ana** — book the room [0:0${nth}]` : "### In one sentence\nA meeting.\n### Overview\nIt went well."));
 		const result = await summarizeLectureDetailed(client, CFG, input);
-		expect(result.calls).toBe(3);
+		expect(result.calls).toBe(5);
 		for (const req of requests) {
 			expect(userOf(req)).toContain("Meeting: Robotics club");
 			expect(userOf(req)).toContain("## Additional instructions\n\nKeep it short.");
 			expect(systemOf(req)).toContain("Write your whole answer in Deutsch");
-			expect(systemOf(req)).toContain("### Action items");
 			expect(systemOf(req)).not.toContain("### Key points");
+			expect(systemOf(req)).not.toContain("### Questions to review");
 		}
-		expect(systemOf(requests[0])).toContain("one part of a long meeting");
-		expect(systemOf(requests[2])).toContain("### Overview");
-		expect(systemOf(requests[2])).toContain("### Open questions");
+		for (const req of requests.slice(0, 4)) {
+			expect(systemOf(req)).toContain("one part of a long meeting");
+			expect(systemOf(req)).toContain("### Action items");
+			expect(systemOf(req)).toContain("### Open questions");
+		}
+		expect(systemOf(requests[4])).toContain("### Overview");
+		expect(result.text.startsWith("### In one sentence\nA meeting.\n\n### Overview\nIt went well.\n\n### Discussion\n- starts here [0:00]\n")).toBe(true);
+		// The action items of all four parts end up in one Action items section, where the plugin collects the to-dos.
+		expect(result.text.endsWith("### Action items\n- [ ] **Ana** — book the room [0:01]\n- [ ] **Ana** — book the room [0:02]\n- [ ] **Ana** — book the room [0:03]\n- [ ] **Ana** — book the room [0:04]")).toBe(true);
 	});
 
 	it("carries the mark and question hints into the part that holds them", () => {
 		const transcript = `${lecture(3)}\n\n**[2:59:50]** ⭐ Important`;
 		const plan = planSummary({ ...BASE, transcript }, 32768);
-		const first = buildPartMessages({ ...BASE, transcript }, plan.parts[0]!, 0, 2);
-		const second = buildPartMessages({ ...BASE, transcript }, plan.parts[1]!, 1, 2);
+		expect(plan.parts).toHaveLength(4);
+		const first = buildPartMessages({ ...BASE, transcript }, plan.parts[0]!, 0, 4);
+		const last = buildPartMessages({ ...BASE, transcript }, plan.parts[3]!, 3, 4);
 		expect(first[0]?.content).not.toContain("marks the student set");
-		expect(second[0]?.content).toContain("marks the student set");
-		const merge = buildMergeMessages({ ...BASE, transcript }, plan.parts, ["a", ""]);
-		expect(merge[1]?.content).toContain("## Notes on part 2 of 2");
+		expect(last[0]?.content).toContain("marks the student set");
+		const merge = buildMergeMessages({ ...BASE, transcript }, plan.parts, ["a", "", "c", "d"]);
+		expect(merge[1]?.content).toContain("## Notes on part 2 of 4");
 		expect(merge[1]?.content).toContain("(no notes for this part)");
 	});
 });

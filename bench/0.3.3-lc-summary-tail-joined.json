@@ -1,0 +1,162 @@
+{
+	"version": "0.3.3",
+	"tag": "lc-summary-tail-joined",
+	"model": "qwen3.5:9b",
+	"numCtx": 32768,
+	"url": "http://localhost:11434",
+	"runs": ".bench-cache/runs/0.3.3-after-join/large-v3-turbo_gpu_4-20s_pause700_no-glossary",
+	"transcript": {
+		"duration": "2:29:47",
+		"seconds": 8987,
+		"chars": 135567,
+		"recordings": 43,
+		"layout": [
+			"cs 0:00 to 1:00:00",
+			"bio 1:00:00 to 2:00:00",
+			"phys 2:00:00 to 2:30:00"
+		],
+		"budgetChars": 102357,
+		"singleCallReadsUntil": "1:54:38",
+		"singleCallCutChars": 33210
+	},
+	"parts": [
+		{
+			"from": "0:00",
+			"to": "37:07",
+			"chars": 34375
+		},
+		{
+			"from": "37:47",
+			"to": "1:15:58",
+			"chars": 34193
+		},
+		{
+			"from": "1:16:38",
+			"to": "1:54:38",
+			"chars": 34230
+		},
+		{
+			"from": "1:55:26",
+			"to": "2:29:27",
+			"chars": 32763
+		}
+	],
+	"sectioned": {
+		"calls": 5,
+		"parts": 4,
+		"seconds": 58.3,
+		"perCall": [
+			{
+				"seconds": 10.9,
+				"promptChars": 36223,
+				"replyChars": 4307
+			},
+			{
+				"seconds": 18.1,
+				"promptChars": 36044,
+				"replyChars": 6265
+			},
+			{
+				"seconds": 13.3,
+				"promptChars": 36083,
+				"replyChars": 3964
+			},
+			{
+				"seconds": 13.5,
+				"promptChars": 34616,
+				"replyChars": 4312
+			},
+			{
+				"seconds": 2.5,
+				"promptChars": 19782,
+				"replyChars": 658
+			}
+		],
+		"omissions": [],
+		"citations": 112,
+		"supported": 110,
+		"supportedPct": 98.2,
+		"thirds": [
+			{
+				"citations": 49,
+				"supported": 47
+			},
+			{
+				"citations": 33,
+				"supported": 33
+			},
+			{
+				"citations": 30,
+				"supported": 30
+			}
+		],
+		"afterCut": {
+			"citations": 30,
+			"supported": 30
+		},
+		"lastCited": "2:06:28",
+		"unsupported": [
+			"[40:27] no-shared-word: Decrease key — an operation on a priority queue that updates the priority of an existing element, su",
+			"[45:35] no-shared-word: The midterm exam is on Thursday, October 22, covering everything through Chapter 24 ."
+		]
+	},
+	"partNotes": {
+		"citations": 121,
+		"supported": 117,
+		"supportedPct": 96.7,
+		"thirds": [
+			{
+				"citations": 52,
+				"supported": 50
+			},
+			{
+				"citations": 39,
+				"supported": 37
+			},
+			{
+				"citations": 30,
+				"supported": 30
+			}
+		],
+		"afterCut": {
+			"citations": 30,
+			"supported": 30
+		},
+		"lastCited": "2:06:28",
+		"unsupported": [
+			"[40:27] no-shared-word: Decrease key — an operation on a priority queue that updates the priority of an existing element, su",
+			"[45:35] no-shared-word: The midterm exam is on Thursday, October 22, covering everything through Chapter 24 .",
+			"[1:26:13] no-shared-word: homology-directed repair — a precise repair method that requires a donor template and is much less e",
+			"[1:26:13] no-shared-word: off-target cutting — unintended DNA cuts by Cas9 at sites differing by only one or two nucleotides f"
+		]
+	},
+	"single": {
+		"calls": 1,
+		"seconds": 21.5,
+		"citations": 34,
+		"supported": 34,
+		"supportedPct": 100,
+		"thirds": [
+			{
+				"citations": 25,
+				"supported": 25
+			},
+			{
+				"citations": 9,
+				"supported": 9
+			},
+			{
+				"citations": 0,
+				"supported": 0
+			}
+		],
+		"afterCut": {
+			"citations": 0,
+			"supported": 0
+		},
+		"lastCited": "1:02:29",
+		"unsupported": []
+	},
+	"summary": "### In one sentence\nThe lecture covers shortest path algorithms, molecular biology processes including gene editing, and an introduction to quantum mechanics concepts.\n\n### Key points\n- The lecture introduces Dijkstra's algorithm as the primary tool for finding shortest paths in weighted graphs with non-negative edge weights [0:00].\n- The algorithm initializes distance estimates to infinity for all vertices except the source, which is set to zero, then repeatedly extracts the unvisited vertex with the smallest estimate from a priority queue to relax its outgoing edges [0:00].\n- Relaxing an edge involves checking if the path through the current vertex offers a shorter distance to a neighbor and updating the estimate if so [0:48].\n- Using a binary heap for the priority queue results in a total running time of O(E log V), while a Fibonacci heap improves this bound to O(E + V log V) due to constant amortized time for decrease-key operations [0:48].\n- In practice, binary heaps are often faster than Fibonacci heaps on typical graphs because of smaller constants and better cache locality [0:48].\n- Dijkstra's algorithm cannot handle negative edge weights because it is greedy and does not revisit vertices once they are extracted from the queue [1:34].\n- For graphs with negative weights, the Bellman-Ford algorithm is used instead, which relaxes every edge V minus 1 times to run in O(V E) time and can detect negative cycles [1:34].\n- The Floyd-Warshall algorithm solves the all-pairs shortest path problem by filling a table of size V-squared in V-cubed time, suitable for small graphs like those with 500 vertices but impractical for larger ones [2:21].\n- Implementation notes include storing the graph as an adjacency list rather than an adjacency matrix and using lazy deletion to handle priority queues that lack a decrease-key operation [2:21].\n- The correctness of Dijkstra's algorithm relies on the invariant that a vertex's distance estimate equals its true shortest distance when extracted, proven by contradiction using non-negative weights [3:10].\n- Dijkstra's algorithm finds shortest paths in weighted graphs with non-negative edge weights by repeatedly extracting the unvisited vertex with the smallest distance estimate from a priority queue and relaxing its outgoing edges [37:47].\n- The running time of Dijkstra's algorithm depends on the priority queue implementation, being O(E log V) with a binary heap and O(V + E log V) with a Fibonacci heap [38:27].\n- Binary heaps are often faster in practice than Fibonacci heaps due to smaller constants and better cache locality despite their theoretical bounds [40:27].\n- If edge weights are negative, Dijkstra's algorithm fails because it is greedy and does not revisit vertices once they leave the queue; instead, the Bellman-Ford algorithm must be used [39:07].\n- The Bellman-Ford algorithm relaxes every edge V minus 1 times to handle negative weights and can detect negative cycles if a further improvement occurs after V minus 1 rounds [43:01].\n- Both Bellman-Ford and Floyd-Warshall rely on dynamic programming principles, where sub-problems involve shortest paths using at most k edges or filling a table for all pairs of vertices [43:49].\n- The Floyd-Warshall algorithm runs in O(V cubed) time and is suitable for graphs with around 500 vertices but impractical for larger ones like 50,000 vertices [39:47].\n- Implementation tips include storing the graph as an adjacency list rather than a matrix and using lazy deletion to handle priority queues that lack decrease-key operations [44:41].\n- The correctness invariant for Dijkstra's algorithm states that when a vertex is extracted from the queue, its distance estimate equals the true shortest distance from the source [52:15].\n- After the break, the lecture topic shifts to molecular biology, covering transcription, RNA processing, translation, and gene editing techniques like CRISPR-Cas9 [1:00:00].\n- The lecture covers how cells read their genome via transcription and translation, following Francis Crick's central dogma stated in 1958 [1:16:56].\n- In eukaryotes, the initial RNA transcript is processed by a spliceosome to remove introns and join exons, with a cap added at one end and a poly-A tail at the other [1:27:17].\n- The human genome contains approximately 3.2 billion base pairs, of which only about 1.5% codes for protein within roughly 20,000 genes [1:24:13].\n- Translation occurs on ribosomes reading messenger RNA three nucleotides at a time, where each triplet is a codon and there are 64 codons for 20 amino acids, making the genetic code redundant [1:27:17].\n- Mutations in the third position of a codon are often synonymous or silent because they do not change the amino acid, whereas missense mutations change one amino acid and nonsense mutations create premature stop codons [1:24:53].\n- Sickle cell anemia is cited as a classic example of a missense mutation where glutamic acid is replaced by valine at position 6 of the beta-globin protein [1:28:37].\n- CRISPR technology, developed by Jennifer Doudna and Emmanuelle Charpentier in 2012, uses a Cas9 nuclease guided by RNA to cut DNA next to a PAM motif [1:25:33].\n- After Cas9 cuts both strands, the cell repairs the break via non-homologous end-joining (fast but error-prone) or homology-directed repair (precise but less efficient) [1:26:13].\n- Off-target cutting can occur if a guide RNA matches a site differing by one or two nucleotides, requiring software design and sequencing verification [1:26:13].\n- Newer tools such as base editors and prime editing avoid creating double-strand breaks altogether [1:29:57].\n- The lecture transitions from classical mechanics to quantum mechanics, starting with the photoelectric effect where electron energy depends on light frequency rather than intensity [2:00:00].\n- Albert Einstein explained the photoelectric effect in 1905 by treating light as packets of energy called photons, each carrying energy equal to the Planck constant times the frequency [2:00:39].\n- Louis de Broglie proposed in 1924 that particles behave like waves with a wavelength equal to the Planck constant divided by momentum [2:00:39].\n- Particles are described by a wave function, usually denoted by the Greek letter psi, which evolves according to the Schrödinger equation [2:00:39].\n- According to the Born rule, the squared magnitude of the wave function gives the probability density of finding a particle at a given position [2:00:39].\n- When the potential does not depend on time, solutions are eigenfunctions of the Hamiltonian with eigenvalues representing allowed energies [2:01:24].\n- The Heisenberg uncertainty principle states that the product of uncertainties in position and momentum can never be smaller than h-bar over 2 [2:02:08].\n- Quantum tunneling allows particles to cross barriers they lack sufficient energy for, explaining alpha decay and the scanning tunneling microscope [2:02:49].\n- The ground state energy of a hydrogen atom is -13.6 electron volts, determined by the Bohr radius of about 0.053 nanometers [2:02:08].\n- Next week's topic includes solving the harmonic oscillator where energy levels are evenly spaced and the lowest level is not zero [2:02:49].\n\n### Terms and definitions\n- **Dijkstra's algorithm** — An algorithm for finding shortest paths in weighted graphs with non-negative edge weights, published by Edsger W. Dijkstra in 1959 [0:00].\n- **Relaxation** — The process of checking if a path through the current vertex provides a shorter distance to a neighbor and updating the distance estimate accordingly [0:48].\n- **Bellman-Ford algorithm** — An algorithm for finding shortest paths in graphs that may contain negative edge weights, capable of detecting negative cycles [1:34].\n- **Floyd-Warshall algorithm** — An algorithm for computing all-pairs shortest paths by iterating through intermediate vertices to fill a distance table [2:21].\n- **Lazy deletion** — A technique used with priority queues that lack a decrease-key operation, where duplicate entries are inserted and stale ones are ignored upon extraction [2:21].\n- **Invariant (Dijkstra)** — The property stating that when a vertex is extracted from the priority queue, its distance estimate equals the true shortest distance from the source [3:10].\n- **Priority queue** — a data structure used to efficiently extract the vertex with the smallest distance estimate during Dijkstra's algorithm [37:47].\n- **Decrease key** — an operation on a priority queue that updates the priority of an existing element, supported by Fibonacci heaps but often simulated via lazy deletion in binary heaps [40:27].\n- **Negative cycle** — a cycle in a graph where the sum of edge weights is negative, making shortest paths undefined; detectable by Bellman-Ford if relaxation improves estimates after V minus 1 rounds [39:07].\n- **Synonymous mutation** — a change in the DNA sequence that does not alter the amino acid sequence of the protein due to the redundancy of the genetic code [1:01:22].\n- **Missense mutation** — a mutation that changes one amino acid in the protein, potentially altering its function, such as in sickle cell anemia [1:01:22].\n- **Nonsense mutation** — a mutation that creates a premature stop codon, usually resulting in a truncated and non-functional protein [1:01:22].\n- **CRISPR-Cas9** — a gene-editing tool where Cas9 nuclease cuts DNA at a specific site guided by RNA next to a PAM motif [1:02:05].\n- **Non-homologous end joining** — a fast but error-prone DNA repair mechanism that often knocks out genes after a double-strand break [1:02:05].\n- **Homology-directed repair** — a precise DNA repair method requiring a donor template, used to insert specific sequences after Cas9 cutting [1:02:05].\n- **Off-target cutting** — unintended cuts made by CRISPR-Cas9 at sites similar to the target sequence, differing by one or two nucleotides [1:02:29].\n- **silent mutation** — another term for a synonymous mutation where the amino acid stays the same [1:24:53]\n- **PAM** — a short DNA motif next to which the Cas9 guide RNA finds its matching sequence [1:25:33]\n- **base editors** — newer gene editing tools that avoid double-strand breaks altogether [1:29:57]\n- **prime editing** — newer gene editing tools that avoid double-strand breaks altogether [1:29:57]\n- **Photon** — a packet of light energy carrying an amount equal to the Planck constant times the frequency [2:00:39]\n- **Wave function** — a mathematical description of a particle usually written with the Greek letter psi, representing probability amplitude rather than a physical wave [2:00:39]\n- **Born rule** — the principle stating that the squared magnitude of the wave function gives the probability density of finding a particle at a given position [2:00:39]\n- **Hamiltonian operator** — the operator representing total energy, which is the sum of kinetic and potential energy [2:01:24]\n- **Eigenfunction** — a solution to the time-independent Schrödinger equation corresponding to an allowed energy level [2:01:24]\n- **Heisenberg uncertainty principle** — the rule that the product of uncertainties in position and momentum cannot be smaller than h-bar over 2 [2:02:08]\n- **Tunneling** — a quantum phenomenon where a particle crosses a barrier it does not have enough energy to climb because the wave function decays exponentially inside but does not drop to zero [2:02:49]\n- **Zero-point energy** — the lowest level of energy in a quantum system, specifically one-half of h-bar times omega for the harmonic oscillator [2:02:49]\n\n### Worked examples and formulas\n- Running time with binary heap: $O(E \\log V)$ [0:48]\n- Running time with Fibonacci heap: $O(E + V \\log V)$ [0:48]\n- Running time of Bellman-Ford algorithm: $O(V E)$ [1:34]\n- Running time of Floyd-Warshall algorithm: $O(V^3)$ [2:21]\n- Size of table for Floyd-Warshall: $V^2$ entries [2:21]\n- The total running time of Dijkstra's algorithm with a binary heap is O(E log V) because each extract-min and decrease-key operation costs logarithmic time [38:27].\n- With a Fibonacci heap, the bound improves to O(V + E log V) since decrease-key takes constant amortized time while extract-min remains logarithmic [38:27].\n- The Bellman-Ford algorithm runs in O(V times E) because it relaxes every edge V minus 1 times [43:01].\n- The Floyd-Warshall algorithm fills a table with V-squared entries and takes V-cubed time, resulting in 125 million basic steps for 500 vertices [39:47].\n- For graphs with 50,000 vertices, running Dijkstra from every source is preferred over Floyd-Warshall because the latter becomes computationally hopeless [39:47].\n- Lazy deletion allows a binary heap to simulate decrease-key by pushing duplicate entries and skipping stale ones when they are extracted, keeping the asymptotic bound at O(E log V) [40:27].\n- Sickle cell anemia example: a single change in the beta-globin gene replaces glutamic acid with valine at position 6, causing hemoglobin to polymerize when oxygen is low [1:28:37].\n- Genetic code redundancy formula concept: there are 64 possible codons for only 20 amino acids, meaning multiple codons can code for the same amino acid [1:27:17].\n- The energy of a photon is calculated as $E = hf$, where $h$ is the Planck constant and $f$ is the frequency [2:00:39].\n- The de Broglie wavelength of a particle is given by $\\lambda = h/p$, where $h$ is the Planck constant and $p$ is momentum [2:00:39].\n- For an electron accelerated through 100 volts, the de Broglie wavelength is approximately 0.12 nanometers [2:00:39].\n- The time-independent Schrödinger equation separates variables to find eigenfunctions and eigenvalues when potential does not depend on time [2:01:24].\n- The ground state energy of the hydrogen atom is $-13.6 \\text{ eV}$ [2:02:08].\n- The Bohr radius sets the size of the hydrogen atom at about 0.053 nanometers [2:02:08].\n- The Heisenberg uncertainty principle inequality is $\\Delta x \\Delta p \\geq \\hbar/2$ [2:02:08].\n- Zero-point energy for a harmonic oscillator is calculated as $E_0 = \\frac{1}{2}\\hbar\\omega$ [2:02:49].\n\n### Announcements and deadlines\n- The midterm exam is on Thursday, October 22, covering everything through Chapter 24 [3:10].\n- Homework 6 is due Friday at midnight [3:10].\n- For the next lecture, students should read the section on the A* heuristic and the one on topological sort for directed acyclic graphs [3:10].\n- The midterm exam is on Thursday, October 22, covering everything through Chapter 24 [45:35].\n- Homework 6 is due Friday at midnight [45:35].\n- For the next lecture, students should read the section on the A* heuristic and the one on topological sort for directed acyclic graphs [45:35].\n- For the lab on Wednesday, students will run a polymerase chain reaction with 30 cycles at an annealing temperature of 58 degrees and check the product on an agarose gel [1:02:29].\n- Students are instructed to read Chapter 17 before the next class and bring their lab notebook [1:02:29].\n- For the lab on Wednesday, students will run a polymerase chain reaction with 30 cycles and an annealing temperature of 58 degrees [1:16:38].\n- Students must check the PCR product on an agarose gel after the reaction [1:16:38].\n- Students are required to read chapter 17 before coming to the lab session [1:16:38].\n- Students must bring their lab notebook to the Wednesday lab session [1:16:38].\n- Problem set 4 is due on Tuesday [2:03:33].\n- The quiz covers sections 2.1 through 2.4 of Griffith's textbook [2:03:33].\n- Next week the class will solve the harmonic oscillator problem [2:02:49].\n\n### Questions from class\n- Professor, what happens if some of the edge weights are negative? → Dijkstra's algorithm fails because it is greedy and does not revisit vertices; instead, use the Bellman-Ford algorithm which handles negative weights and detects negative cycles [1:34].\n- So is Bellman-Ford an example of dynamic programming? → Yes, exactly, as it solves sub-problems involving shortest paths using at most k edges and extends k by one in each round [2:21].\n- Will the proof of correctness be on the midterm? → You should know the invariant, not every line of the proof; the invariant states that when a vertex is extracted, its estimate equals the true shortest distance [3:10].\n- Professor, what happens if some of the edge weights are negative? → Dijkstra's algorithm fails because it is greedy and does not revisit vertices; instead, use Bellman-Ford which handles negative weights and detects negative cycles [38:27].\n- So is Bellman-Ford an example of dynamic programming? → Yes, exactly, as it solves sub-problems for shortest paths using at most k edges and extends k by one each round [43:49].\n- Will the proof of correctness be on the midterm? → You should know the invariant that when a vertex is extracted its estimate equals the true shortest distance, not every line of the proof [52:15].\n- question: How often does Cas9 cut in the wrong place? → answer: It depends on the guide, as off-target cutting can happen when another site differs by only one or two nucleotides [1:19:25].\n- Question: Is tunneling a violation of conservation of energy? Answer: No, the particle comes out with the same energy it went in with; what fails is the classical picture of a particle having definite position and momentum simultaneously [2:06:28].\n\n### Questions to review\n- How does the priority queue implementation affect the running time of Dijkstra's algorithm?\n- What is the difference between non-homologous end joining and homology-directed repair in CRISPR-Cas9 applications?\n- According to the Born rule, what does the squared magnitude of the wave function represent?\n- Why can't Dijkstra's algorithm be used for graphs that contain negative edge weights?\n- What is the ground state energy of a hydrogen atom in electron volts?",
+	"singleSummary": "### In one sentence\nThis lecture covers Dijkstra's algorithm for weighted graphs, Bellman-Ford for negative weights, and CRISPR genome editing techniques.\n\n### Key points\n- Dijkstra's algorithm finds shortest paths in directed graphs with non-negative edge weights by repeatedly extracting the unvisited vertex with the smallest distance estimate from a priority queue [0:00].\n- Using a binary heap for the priority queue results in a total running time of O(E log V), while a Fibonacci heap improves this to O(E + V log V) [0:48].\n- In practice, a binary heap is often faster than a Fibonacci heap due to smaller constants and better cache locality on typical graph sizes [0:48].\n- Dijkstra's algorithm cannot handle negative edge weights because it is greedy and does not revisit vertices once they are extracted from the queue [1:34].\n- The Bellman-Ford algorithm handles graphs with negative edge weights by relaxing every edge V minus 1 times, running in O(V E) time, and detecting negative cycles [1:34].\n- Floyd-Warshall solves the all-pairs shortest path problem using dynamic programming with a table of V-squared entries and takes V-cubed time [2:21].\n- For sparse graphs, store the data as an adjacency list rather than an adjacency matrix to save space [2:21].\n- When implementing Dijkstra's algorithm with a binary heap that lacks a decrease-key operation, use lazy deletion by pushing duplicate entries into the heap and skipping stale ones upon extraction [3:10].\n- The correctness invariant for Dijkstra's algorithm states that when a vertex is extracted from the priority queue, its distance estimate equals the true shortest distance [6:23].\n- The midterm is scheduled for Thursday, October 22, covering material through Chapter 24, and Homework 6 is due Friday at midnight [3:10].\n- Students should read sections on A* heuristics and topological sort for directed acyclic graphs before the next class [3:10].\n\n### Terms and definitions\n- **Relaxing an edge** — checking whether going through the first vertex gives a shorter path to the second, and if so, lowering the distance estimate [0:48]\n- **Decrease key** — an operation that updates a priority queue entry to reflect a smaller value, available in Fibonacci heaps but often missing from binary heap implementations [0:48]\n- **Lazy deletion** — a technique for implementing decrease-key by pushing duplicate entries into the heap and ignoring stale ones when they are extracted [3:10]\n- **Synonymous mutation** — a change in the DNA sequence that does not alter the amino acid because of the redundancy of the genetic code [1:01:22]\n- **Missense mutation** — a mutation that changes one amino acid to another, potentially altering protein function, such as in sickle cell anemia [1:01:22]\n- **Nonsense mutation** — a mutation that creates a premature stop codon, usually destroying the resulting protein [1:01:22]\n- **PAM** — a short DNA motif required next to the target site for Cas9 nuclease to cut both strands of the genome [1:02:05]\n- **Non-homologous end-joining** — a fast but error-prone cellular repair mechanism that usually knocks out a gene after a double-strand break [1:02:05]\n- **Homology-directed repair** — a precise method for repairing DNA breaks using a donor template, though it is much less efficient than non-homologous end-joining [1:02:05]\n- **Base editors** — newer genome editing tools that avoid creating double-strand breaks altogether [1:02:29]\n\n### Worked examples and formulas\n- The total running time of Dijkstra's algorithm with a binary heap is O(E log V) because each extract-min and decrease-key operation costs logarithmic time [0:48].\n- The running time of the Bellman-Ford algorithm is O(V E) since it relaxes every edge V minus 1 times [1:34].\n- Floyd-Warshall fills a table with V-squared entries and takes V-cubed time to compute shortest paths between all pairs of vertices [2:21].\n- For a graph with 500 vertices, Floyd-Warshall performs approximately 125 million basic steps, which is computationally feasible [2:21].\n- The invariant for Dijkstra's algorithm states that when a vertex is extracted from the priority queue, its estimate equals the true shortest distance [6:23].\n\n### Announcements and deadlines\n- The midterm exam is on Thursday, October 22, and it covers everything through Chapter 24 [3:10].\n- Homework 6 is due Friday at midnight [3:10].\n- For next time, read the section on the A* heuristic and the one on topological sort for directed acyclic graphs [3:10].\n- For the lab on Wednesday, you will run a polymerase chain reaction with 30 cycles and an annealing temperature of 58 degrees, then check the product on an agarose gel [1:02:29].\n- Read chapter 17 before coming to the lab and bring your lab notebook [1:02:29].\n\n### Questions from class\n- Professor, what happens if some of the edge weights are negative? — Dijkstra's algorithm is greedy and cannot handle negative edges; use Bellman-Ford instead [1:34].\n- So is Bellman-Ford an example of dynamic programming? — Yes, exactly, as it solves sub-problems for shortest paths using at most k edges [2:21].\n- Will the proof of correctness be on the midterm? — You should know the invariant, not every line of the proof [6:23].\n\n### Questions to review\n- What is the running time of Dijkstra's algorithm when implemented with a binary heap versus a Fibonacci heap?\n- Why does Dijkstra's algorithm fail when edge weights are negative?\n- How does Bellman-Ford detect a negative cycle in a graph?\n- What is the difference between non-homologous end-joining and homology-directed repair in CRISPR editing?\n- What is the invariant that ensures Dijkstra's algorithm produces correct shortest paths?"
+}

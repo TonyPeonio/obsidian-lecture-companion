@@ -199,3 +199,46 @@ file and in the first lines of the tables).
   the audio or the chunking slightly and a repetition loop appears or disappears. That is why the
   error rate is also reported outside stretches.
 - The offline run does not exercise audio capture, the AudioWorklet, or Obsidian.
+
+# Long-lecture summary check
+
+`npm run bench:summary` (`scripts/summary-long.ts`) builds a transcript of about two and a half
+hours from the per-chunk transcripts of a transcription benchmark run in `.bench-cache/runs/`,
+summarizes it with the plugin's own code against Ollama (qwen3.5:9b, 32768 tokens), and runs the
+old single call, which cuts the transcript to the context budget, for comparison. It counts with
+the citation checker (`src/core/faithfulness.ts`) how many citations are supported (a transcript
+paragraph within 20 s of the cited time shares a content word with the bullet), how many point
+into each third of the lecture and how many point past the place where the old call stops
+reading. `--layout=cs:2,bio:2,phys:1` puts the phys lecture only in the last 30 minutes, after
+that place; the default gives each topic a third. `--dry` prints the transcript and the plan
+without calling the model. Results: `bench/<version>-<tag>.md` and `.json`; the transcript, the
+notes on each part and both summaries are in `.bench-cache/summary-long/<tag>/`.
+
+The corpus has three lectures of about four minutes, so every topic's stretch is the same
+lecture read again and again in the benchmark's recording conditions. The numbers compare ways of
+summarizing; they say nothing about real lectures, and one run per configuration is one sample of
+a model that varies from run to run.
+
+| run (tag) | how | calls | seconds | citations supported | citations by third of the lecture | citations past the old cut |
+|---|---|---|---|---|---|---|
+| lc-summary-thirds | 2 parts of 68,000 characters, model merges the notes | 3 | 55.5 | 51/51 | 18, 14, 19 | 0 |
+| lc-summary-tail | same | 3 | 58.9 | 54/54 | 27, 2, 25 | 25 |
+| lc-summary-thirds-45k | 4 parts of at most 45,000 characters, model merges the notes | 5 | 91.2 | 41/49 | 28, 2, 19 | 7 |
+| lc-summary-tail-45k | same | 5 | 104.9 | 52/53 | 21, 15, 17 | 17 |
+| lc-summary-thirds-joined | 4 parts, notes joined in code, model writes the sentence and the questions | 5 | 69.2 | 117/121 | 48, 31, 42 | 22 (18 supported) |
+| lc-summary-tail-joined | same (what the plugin does now) | 5 | 58.3 | 110/112 | 49, 33, 30 | 30 |
+| single call, in the six runs | transcript cut at 1:54:38 or 1:55:27, about 33,000 characters unread | 1 | 15.5 to 24.4 | 34 to 42 citations, all supported except 2 of 41 in one run | thirds layout: 18 to 26, 2 to 10, 9 to 15; tail layout: 23 to 30, 9 to 11, 0 | 0 |
+
+What the runs showed, and what the code does about it:
+
+- The single call never cites anything past its cut. In the tail layout the last half hour, the
+  only place the phys lecture occurs, is absent from its summary.
+- With two parts of 68,000 characters the notes on a part covered its beginning and its end and
+  little in between (tail layout: 2 citations in the middle third). Parts are therefore at most
+  45,000 characters (`PART_TARGET_CHARS`), about 50 minutes of speech.
+- Asked to rewrite the notes of four parts into one summary, the model invented timestamps
+  (thirds layout: 8 of 49 citations unsupported, although 91 of 93 in the notes it was given were
+  supported) and dropped most of the middle third. The cited bullets are therefore joined in code
+  (`mergePartNotes`), exactly as the parts' notes wrote them, and the last call writes only the
+  one-sentence summary and the review questions. The summary of a long lecture is longer for it:
+  5 to 10 key points per part.

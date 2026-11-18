@@ -19,6 +19,15 @@ export function contextBudgetChars(numCtx: number): number {
 /** Slide text may take at most this share of the budget of one call. */
 export const SLIDE_BUDGET_SHARE = 0.3;
 
+/**
+ * A part of a sectioned summary is at most this long (about 50 minutes of speech), also when
+ * the context window would take more. Measured with qwen3.5:9b on a 2.5-hour transcript: of a
+ * 68,000-character part the notes covered the beginning and the end and left most of the hour
+ * in between out (bench/0.3.3-lc-summary-tail.md); shorter parts are covered more evenly, at
+ * the price of more calls.
+ */
+export const PART_TARGET_CHARS = 45000;
+
 /** A transcript part is never planned smaller than this, however small the context window is. */
 export const MIN_PART_CHARS = 1000;
 
@@ -146,6 +155,57 @@ export function splitTranscript(transcript: string, maxChars: number): Transcrip
 	return parts;
 }
 
+/** A list line: "- x", "* x", "+ x", "1. x". */
+const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+/**
+ * Joins the notes on all parts into the body of the summary without rewriting anything: under
+ * each of `sections`, in that order, the lines every part wrote under that heading, parts in
+ * lecture order. A timestamp is therefore exactly what the part's notes cited. Bullets under a
+ * heading that is not in `sections`, or before any heading, go under the first section; other
+ * text there (an introduction, a closing remark) is dropped. A bullet that repeats an earlier
+ * one word for word, or defines a term (`**term** — …`) that is already defined, is left out.
+ * Sections nobody wrote are omitted; "" when there is nothing.
+ */
+export function mergePartNotes(notes: string[], sections: readonly string[]): string {
+	const key = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+	const names = new Map(sections.map((s) => [key(s), s]));
+	const lines = new Map<string, string[]>(sections.map((s) => [s, []]));
+	const main = sections[0] ?? "";
+	const seen = new Set<string>();
+	for (const text of notes) {
+		let current: string | null = null;
+		let keeping = false;
+		for (const raw of text.split("\n")) {
+			const line = raw.trimEnd();
+			if (!line.trim()) continue;
+			const heading = /^\s*#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+			// "**Key points**" or "Key points:" on a line of its own is a heading too.
+			const named = heading ? names.get(key(heading[1] ?? "")) : BULLET.test(line) ? undefined : names.get(key(line));
+			if (heading || named) {
+				current = named ?? null;
+				keeping = false;
+				continue;
+			}
+			if (BULLET.test(line)) {
+				const term = /^\s*[-*+]\s+\*\*(.+?)\*\*/.exec(line)?.[1];
+				const id = term && current === "Terms and definitions" ? `term ${key(term)}` : key(line);
+				keeping = !seen.has(id);
+				seen.add(id);
+			} else if (current === null && !/^\s/.test(line)) {
+				keeping = false; // prose outside the known sections
+			} else if (current !== null && !/^\s/.test(line)) {
+				keeping = true; // a plain line under a known section (a formula on its own line)
+			}
+			if (keeping) lines.get(current ?? main)?.push(line);
+		}
+	}
+	return sections
+		.filter((s) => (lines.get(s)?.length ?? 0) > 0)
+		.map((s) => `### ${s}\n${(lines.get(s) ?? []).join("\n")}`)
+		.join("\n\n");
+}
+
 export interface TrimmedNotes {
 	notes: string[];
 	/** Bullets (list lines) in the notes before and after trimming. */
@@ -154,8 +214,6 @@ export interface TrimmedNotes {
 	/** Characters cut from notes that were still too long without their bullets (the model wrote prose). */
 	droppedChars: number;
 }
-
-const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
 
 function countBullets(text: string): number {
 	return text.split("\n").filter((l) => BULLET.test(l)).length;
