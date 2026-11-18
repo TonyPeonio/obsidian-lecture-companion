@@ -22,6 +22,12 @@ export interface GapFill {
 	line: string;
 	/** What replaces it: transcript paragraphs, "" when nothing was said there, or lines for what failed again. */
 	text: string;
+	/**
+	 * Link text of the recording the line stands under (see `findGaps`). Two recordings in one note
+	 * can each have a line with the same range, and the text belongs under the one it was said in.
+	 * Left out: the first line that reads the same takes the fill.
+	 */
+	audio?: string | null;
 }
 
 export interface GapFillResult {
@@ -61,7 +67,7 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 			// recording does not reach is another matter: that audio is not there.
 			if (Number.isFinite(gap.end)) result.noAudio++;
 			else {
-				result.fills.push({ line: gap.text, text: "" });
+				result.fills.push({ line: gap.text, audio: gap.audio, text: "" });
 				result.filled++;
 			}
 			continue;
@@ -86,7 +92,7 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 		const last = chunker.flush();
 		if (last) pipeline.enqueue(last);
 		await pipeline.drain();
-		result.fills.push({ line: gap.text, text: renderTranscript(segments, { gaps: failed, markQuestions: deps.markQuestions }) });
+		result.fills.push({ line: gap.text, audio: gap.audio, text: renderTranscript(segments, { gaps: failed, markQuestions: deps.markQuestions }) });
 		if (failed.length > 0) result.failedAgain++;
 		else result.filled++;
 	}
@@ -107,16 +113,23 @@ export function gapFillSummary(r: GapFillResult): string {
 /**
  * Puts the fills into a section (read again just before writing, so edits made in the meantime
  * are kept): each "not transcribed" line that is still there as it was is replaced by its text.
+ * Two recordings in one note can each have a line with the same range, and not every line gets a
+ * fill (a recording that cannot be read gives none): a fill goes to the line that reads the same
+ * and stands under the same recording, never to the first line that merely reads the same, or the
+ * words of one recording would be written into the transcript of the other.
  */
 export function applyGapFills(section: string, fills: GapFill[]): string {
-	// Two recordings in one note can each have a line with the same range: fills are used in order.
-	const byLine = new Map<string, string[]>();
-	for (const f of fills) byLine.set(f.line.trim(), [...(byLine.get(f.line.trim()) ?? []), f.text]);
+	const waiting = fills.map((f) => ({ key: f.line.trim(), audio: f.audio, text: f.text }));
+	const audioOfLine = new Map(findGaps(section).map((g) => [g.line, g.audio]));
 	const out: string[] = [];
-	for (const raw of section.split("\n")) {
-		const text = byLine.get(raw.trim())?.shift();
-		if (text === undefined) out.push(raw);
-		else if (text) out.push(text);
-	}
+	section.split("\n").forEach((raw, index) => {
+		const audio = audioOfLine.get(index);
+		const key = raw.trim();
+		// Only a "not transcribed" line is ever replaced; fills are used in order.
+		const at = audio === undefined ? -1 : waiting.findIndex((f) => f.key === key && (f.audio === undefined || f.audio === audio));
+		const fill = at < 0 ? undefined : waiting.splice(at, 1)[0];
+		if (!fill) out.push(raw);
+		else if (fill.text) out.push(fill.text);
+	});
 	return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
