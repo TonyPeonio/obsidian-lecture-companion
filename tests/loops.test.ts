@@ -58,6 +58,22 @@ describe("collapseLoops", () => {
 		expect(out.removed).toBe(34);
 	});
 
+	it("keeps the next sentence whole when it starts like the one that repeated", () => {
+		const cell = "The mitochondria is the powerhouse of the cell.";
+		const out = collapseLoops([seg(`${cell} ${cell} The mitochondria is the site of ATP synthesis.`)]);
+		expect(out.segments.map((s) => s.text)).toEqual([`${cell} The mitochondria is the site of ATP synthesis.`]);
+		expect(out.removed).toBe(8);
+		// Many copies, then a sentence that starts the same way: still one copy and the whole sentence.
+		const many = collapseLoops([seg(`${ECHO} ${ECHO} ${ECHO} ${ECHO} Professor, what happens if we stop early?`)]);
+		expect(many.segments.map((s) => s.text)).toEqual([`${ECHO} Professor, what happens if we stop early?`]);
+	});
+
+	it("removes a last copy that was cut short when the text ends in it", () => {
+		const out = collapseLoops([seg("a b c d e a b c d e a b c d e a b c")]);
+		expect(out.segments.map((s) => s.text)).toEqual(["a b c d e"]);
+		expect(out.removed).toBe(13);
+	});
+
 	it("returns the very same segments when nothing loops", () => {
 		const segments = [seg("Good question."), seg("Dijkstra's   algorithm is greedy.")];
 		const out = collapseLoops(segments);
@@ -167,6 +183,48 @@ describe("TranscriptionPipeline loop guard", () => {
 			[false, true],
 		]);
 		expect(calls[3]?.prompt?.endsWith("The Planck constant.")).toBe(true);
+	});
+
+	it("keeps a sentence that was said twice: the request without a prompt hears it twice as well", async () => {
+		const definition = "A wave function gives the probability amplitude of finding the particle.";
+		const said = `Write this down. ${definition} ${definition}`;
+		const { calls, pipeline } = run((c) => (c.n < 2 ? said : "Next slide."));
+		pipeline.enqueue({ pcm: pcm(12), startSec: 0, endSec: 12, silent: false });
+		pipeline.enqueue({ pcm: pcm(2), startSec: 12, endSec: 14, silent: false });
+		await pipeline.drain();
+		expect(calls[1]?.plain).toBe(true);
+		expect(pipeline.segments[0]?.text).toBe(said);
+		// Nothing looped, so the next chunk gets the end of the transcript as usual.
+		expect(calls[2]?.prompt?.endsWith(definition)).toBe(true);
+	});
+
+	it("keeps a short phrase said many times, and the spelling of the answer made with the glossary", async () => {
+		const repeat = "The repeat is CAG, CAG, CAG, CAG, CAG, CAG, CAG, CAG, CAG, CAG, and forty copies cause the disease.";
+		const codons = run(() => repeat);
+		codons.pipeline.enqueue({ pcm: pcm(10), startSec: 0, endSec: 10, silent: false });
+		await codons.pipeline.drain();
+		expect(codons.calls.length).toBe(2);
+		expect(codons.pipeline.segments.map((s) => s.text)).toEqual([repeat]);
+
+		const withGlossary = "Dijkstra's algorithm never looks at a vertex twice. Dijkstra's algorithm never looks at a vertex twice.";
+		const spelled = run((c) => (c.plain ? withGlossary.replace(/Dijkstra/g, "Dykstra") : withGlossary));
+		spelled.pipeline.enqueue({ pcm: pcm(8), startSec: 0, endSec: 8, silent: false });
+		await spelled.pipeline.drain();
+		expect(spelled.pipeline.segments.map((s) => s.text)).toEqual([withGlossary]);
+	});
+
+	it("still cuts a repetition that comes back with fewer copies, or with more words than fit in the chunk", async () => {
+		const sentence = "If light can behave like a particle, then a particle should behave like a wave.";
+		const fewer = run((c) => (c.plain ? `${sentence} ${sentence} ${sentence}` : `${sentence} ${sentence} ${sentence} ${sentence}`));
+		fewer.pipeline.enqueue({ pcm: pcm(20), startSec: 0, endSec: 20, silent: false });
+		await fewer.pipeline.drain();
+		expect(fewer.pipeline.segments.map((s) => s.text)).toEqual([sentence]);
+
+		// 60 words in five seconds, the same both times: nobody said that.
+		const fast = run(() => `${sentence} ${sentence} ${sentence} ${sentence}`);
+		fast.pipeline.enqueue({ pcm: pcm(5), startSec: 0, endSec: 5, silent: false });
+		await fast.pipeline.drain();
+		expect(fast.pipeline.segments.map((s) => s.text)).toEqual([sentence]);
 	});
 
 	it("keeps the first answer, less its loop, when the second request fails or comes back worse", async () => {

@@ -13,6 +13,12 @@ import type { TranscriptSegment } from "./pipeline";
 export const LOOP_MIN_WORDS = 8;
 /** Words at the start of an answer that are also in the prompt, in the same order, before it counts as an echo. */
 export const ECHO_MIN_WORDS = 5;
+/**
+ * More words per second than this were not spoken. The fastest chunk of four seconds or more in the
+ * benchmark (the lecture at 1.55 times the normal pace) has 5.0; the looped answers there had 5.0
+ * to 13.3, so this alone does not tell a loop from speech, it only rules out the impossible.
+ */
+export const MAX_SPOKEN_WORDS_PER_SEC = 6;
 
 /** Words as written (with their punctuation). Scripts written without spaces give one word per run. */
 export function splitWords(text: string): string[] {
@@ -66,9 +72,23 @@ export function findLoop(keys: string[], minRepeated = LOOP_MIN_WORDS): Loop | n
 }
 
 /**
- * Keeps the first copy of every looped phrase and removes the others. Segments keep their times;
- * one left without words is dropped. `removed` is the number of words taken out (0: nothing looped,
- * and the segments are returned as they came).
+ * Whether two answers hold the same repetition: a phrase of as many words, as many times. Asked
+ * twice for the same audio, once with nothing in front of it, Whisper giving the same repetition
+ * both times is what a lecturer who said the sentence twice looks like. The words themselves are
+ * not compared: the answer made with the glossary may spell a term differently.
+ */
+export function sameLoop(a: string, b: string): boolean {
+	const la = findLoop(keysOf(a));
+	const lb = findLoop(keysOf(b));
+	return la !== null && lb !== null && la.period === lb.period && la.end - la.start === lb.end - lb.start;
+}
+
+/**
+ * Keeps the first copy of every looped phrase and removes the others. A last copy that was cut
+ * short goes too when the text ends in it; when other words follow it, it is the start of the next
+ * sentence ("X. X. The cell is…" after "The cell is the unit of life." twice) and stays. Segments
+ * keep their times; one left without words is dropped. `removed` is the number of words taken out
+ * (0: nothing looped, and the segments are returned as they came).
  */
 export function collapseLoops(segments: TranscriptSegment[], minRepeated = LOOP_MIN_WORDS): { segments: TranscriptSegment[]; removed: number } {
 	const words: { seg: number; text: string }[] = [];
@@ -80,7 +100,8 @@ export function collapseLoops(segments: TranscriptSegment[], minRepeated = LOOP_
 	for (let pass = 0; pass < 50; pass++) {
 		const loop = findLoop(words.map((w) => wordKey(w.text)), minRepeated);
 		if (!loop) break;
-		const extra = loop.end - loop.start - loop.period;
+		const repeated = loop.end - loop.start - loop.period;
+		const extra = loop.end === words.length ? repeated : repeated - (repeated % loop.period);
 		words.splice(loop.start + loop.period, extra);
 		removed += extra;
 	}

@@ -1,5 +1,5 @@
 import type { AudioChunk } from "./chunker";
-import { collapseLoops, ECHO_MIN_WORDS, echoedWords, loopedWords, promptTail, sameStart, splitWords } from "./loops";
+import { collapseLoops, ECHO_MIN_WORDS, echoedWords, loopedWords, MAX_SPOKEN_WORDS_PER_SEC, promptTail, sameLoop, sameStart, splitWords } from "./loops";
 import { encodeWav } from "./wav";
 
 /**
@@ -200,7 +200,9 @@ export class TranscriptionPipeline {
 	 * An answer that loops, or that starts with words of the prompt, is asked for again with nothing
 	 * in front of the audio. The second answer is taken unless it loops more than the first, or it
 	 * starts with the same words (then they were really said, and the first answer, made with the
-	 * glossary, stands). What still loops is cut down to one copy.
+	 * glossary, stands). What still loops is cut down to one copy, with one exception: a repetition
+	 * that both answers hold alike, and that can be spoken in the time of the chunk, was said (a
+	 * definition read twice, "CAG, CAG, CAG…"), and it is kept as it is.
 	 */
 	private async guardLoops(first: TranscriptSegment[], wav: ArrayBuffer, chunk: AudioChunk, prompt: string | undefined): Promise<TranscriptSegment[]> {
 		const firstText = joinText(first);
@@ -209,16 +211,23 @@ export class TranscriptionPipeline {
 		const echo = echoed >= ECHO_MIN_WORDS ? echoed : 0;
 		if (looped === 0 && echo === 0) return first;
 		let segs = first;
-		try {
-			// Once stopped nothing more is sent: the first answer stands, less its loops.
-			const again = this.stopped ? first : normalizeSegments(await this.transcribe(wav, { plain: true }), chunk);
-			const againText = joinText(again);
-			const reallySaid = looped === 0 && sameStart(againText, firstText, echo);
-			// Nothing at all without a prompt, when the first answer had words of its own, is not better.
-			const lostAll = again.length === 0 && splitWords(firstText).length > looped + echo;
-			if (!reallySaid && !lostAll && loopedWords(again) <= looped + echo) segs = again;
-		} catch {
-			// The first answer stands, less its loops.
+		// Once stopped nothing more is sent: the first answer stands, less its loops.
+		if (!this.stopped) {
+			try {
+				const again = normalizeSegments(await this.transcribe(wav, { plain: true }), chunk);
+				const againText = joinText(again);
+				// Without a prompt there is nothing to repeat but the audio. In the benchmark none of the
+				// 13 answers asked for this way looped; a lecturer who repeats a sentence gives the same
+				// repetition both times.
+				const speakable = splitWords(againText).length <= MAX_SPOKEN_WORDS_PER_SEC * (chunk.endSec - chunk.startSec);
+				if (looped > 0 && speakable && sameLoop(firstText, againText)) return echo > 0 ? again : first;
+				const reallySaid = looped === 0 && sameStart(againText, firstText, echo);
+				// Nothing at all without a prompt, when the first answer had words of its own, is not better.
+				const lostAll = again.length === 0 && splitWords(firstText).length > looped + echo;
+				if (!reallySaid && !lostAll && loopedWords(again) <= looped + echo) segs = again;
+			} catch {
+				// The first answer stands, less its loops.
+			}
 		}
 		const cleaned = collapseLoops(segs);
 		if (cleaned.removed > 0) this.skipTail = true;
