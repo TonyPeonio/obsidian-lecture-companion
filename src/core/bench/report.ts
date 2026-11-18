@@ -323,7 +323,7 @@ export function renderMarkdown(file: BenchFile): string {
 	if (repeated.length) {
 		out.push("## Run-to-run variation");
 		out.push("");
-		out.push("The same settings on the same audio, run again. Whisper on a GPU is not exactly repeatable, and one repetition loop or one lost chunk moves the error rate by whole points: a difference between two configurations means something only when it is larger than the spread here.");
+		out.push("The same settings on the same audio, run again. A difference between two configurations means something only when it is larger than the spread here. A range of 0.00 points says the transcripts were identical, so nothing is run-to-run noise; even then one repetition loop or one skipped chunk is worth whole points, so look at the stretches before crediting a setting.");
 		out.push("");
 		out.push(markdownTable(
 			["Settings", "Runs", "WER per run", "WER range", "Term recall per run", "Words added in stretches per run", "Words missing in stretches per run", "Speed per run (x real time)"],
@@ -355,11 +355,12 @@ export function renderMarkdown(file: BenchFile): string {
 	out.push("");
 	out.push('A stretch is 8 or more words in a row missing (a chunk skipped as silent, dropped or cut off) or added (Whisper repeating itself or inventing a passage); stretches are counted on their own, not at boundaries or elsewhere. "Words broken in two" are written as two pieces in the note ("euk aryotes"); each one also counts as two errors in the WER.');
 	out.push("");
-	for (const c of file.configs) {
+	const firstRuns = file.configs.filter((c) => (c.config.run ?? 1) === 1);
+	for (const c of firstRuns) {
 		if (c.totals.brokenExamples.length) out.push(`Broken words, ${c.config.id}: ${c.totals.brokenExamples.map((e) => `"${e}"`).join(", ")}`);
 	}
 	out.push("");
-	for (const c of file.configs) {
+	for (const c of firstRuns) {
 		const ex = c.totals.boundaries?.examples ?? [];
 		if (!ex.length) continue;
 		out.push(`Examples at forced cuts, ${c.config.id} (reference => transcript before | after the cut):`);
@@ -376,7 +377,8 @@ export function renderMarkdown(file: BenchFile): string {
 		if (c.cpuBusyBeforePct !== undefined) out.push(`Just before the start the CPU was ${num(c.cpuBusyBeforePct, 0)}% busy${c.gpuBusyBeforePct === null || c.gpuBusyBeforePct === undefined ? "" : ` and the GPU ${num(c.gpuBusyBeforePct, 0)}% busy`} with other programs.`);
 		if (c.config.device === "cpu" && (c.cpuBusyBeforePct ?? 0) >= 25) out.push("**Other programs were using the CPU when this configuration started: its speed numbers are too low.**");
 		if ((c.gpuBusyBeforePct ?? 0) >= 20) out.push(`**The GPU was already ${num(c.gpuBusyBeforePct, 0)}% busy with another program when this configuration started: its speed numbers are too low.**`);
-		if (c.serverLog.length) out.push(`Server log: ${c.serverLog.map((l) => `\`${l}\``).join("; ")}`);
+		const log = c.serverLog.filter((l) => !l.includes("system_info"));
+		if (log.length) out.push(`Server log: ${log.map((l) => `\`${l}\``).join("; ")}`);
 		out.push("");
 		out.push(markdownTable(
 			["Recording", "Audio (s)", "WER", "sub / del / ins", "Term recall", "x real time", "Requests", "Chunks (pause / forced)", "Skipped / empty / failed", "Broken words", "Request ms p50 / p95 / max", "Live lag max (s)"],

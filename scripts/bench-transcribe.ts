@@ -8,6 +8,7 @@
 //   npm run bench:transcribe -- --tag=try --device=gpu,cpu --glossary=on,off --max-chunk=20,30 --pause=700 --items=natural
 //   npm run bench:transcribe -- --tag=baseline --repeat=3      (how much do identical runs differ?)
 //   npm run bench:transcribe -- --print bench/0.3.3-baseline-gpu.json
+//   npm run bench:transcribe -- --render bench/0.3.3-baseline-gpu.json   (rewrite the .md from the .json)
 //   npm run bench:transcribe -- --list
 //
 // Anything that reaches whisper uses the GPU (or all CPU cores): run it when the machine is free.
@@ -72,6 +73,8 @@ interface Options {
 	writeWavs: boolean;
 	list: boolean;
 	print: string[];
+	/** With --render: write the tables to the .md next to each result file instead of printing them. */
+	render: boolean;
 }
 
 function parseList<T>(value: string, map: (v: string) => T): T[] {
@@ -89,7 +92,7 @@ function parseArgs(argv: string[]): Options {
 		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], minChunk: 4, promptChars: 200, repeat: 1,
 		threads: defaultThreads(), extraArgs: [], language: "en", server: process.env.WHISPER_SERVER ?? "", models: process.env.WHISPER_MODEL ? [process.env.WHISPER_MODEL] : [],
 		modelsDirs: [path.join(DEFAULT_VAULT, ".obsidian", "plugins", "lecture-companion", "models"), path.join(ROOT, "models")],
-		items: [], recordings: DEFAULT_VAULT, cache: path.join(ROOT, ".bench-cache"), out: path.join(ROOT, "bench"), overwrite: false, writeWavs: false, list: false, print: [],
+		items: [], recordings: DEFAULT_VAULT, cache: path.join(ROOT, ".bench-cache"), out: path.join(ROOT, "bench"), overwrite: false, writeWavs: false, list: false, print: [], render: false,
 	};
 	let printing = false;
 	for (const arg of argv) {
@@ -106,8 +109,9 @@ function parseArgs(argv: string[]): Options {
 			if (!Number.isFinite(n)) fail(`--${key} needs a number`);
 			return n;
 		};
-		if (key === "print") {
+		if (key === "print" || key === "render") {
 			printing = true;
+			o.render = key === "render";
 			if (value) o.print.push(value);
 		} else if (key === "tag") o.tag = value.replace(/[^\w.-]+/g, "-");
 		else if (key === "device") o.devices = parseList(value, (v) => (v === "cpu" ? "cpu" : v === "gpu" ? "gpu" : fail(`--device is gpu or cpu, got ${v}`)));
@@ -583,6 +587,8 @@ async function runConfig(
 	);
 	const stop = (): void => manager.stop();
 	process.once("exit", stop);
+	const dir = path.join(runDir, cfg.id.replace(/[^\w.-]+/g, "_"));
+	mkdirSync(dir, { recursive: true });
 	try {
 		const cpuBusyBeforePct = await cpuUtilisation();
 		const gpuBusyBeforePct = await gpuUtilisation();
@@ -609,8 +615,6 @@ async function runConfig(
 
 		const sampler = new MemorySampler(() => manager.state.pid);
 		sampler.start();
-		const dir = path.join(runDir, cfg.id.replace(/[^\w.-]+/g, "_"));
-		mkdirSync(dir, { recursive: true });
 		const items: ItemResult[] = [];
 		for (const rec of recordings()) {
 			const { result, log } = await runItem(rec, cfg, manager, sampler);
@@ -623,7 +627,7 @@ async function runConfig(
 		const serverLog = serverOut
 			.join("")
 			.split(/\r?\n/)
-			.filter((l) => /use gpu|flash attn|loaded \w+ backend|total size|no GPU found|system_info/i.test(l))
+			.filter((l) => /use gpu|flash attn|loaded \w+ backend|total size|no GPU found/i.test(l))
 			.map((l) => tidyPath(l.trim()).replace(/\s+/g, " ").slice(0, 200))
 			.filter((l, i, all) => all.indexOf(l) === i)
 			.slice(0, 8);
@@ -635,6 +639,8 @@ async function runConfig(
 	} finally {
 		manager.stop();
 		process.removeListener("exit", stop);
+		// Everything whisper-server printed, next to the transcripts, for looking into crashes.
+		writeFileSync(path.join(dir, "whisper-server.log"), tidyPath(serverOut.join("")), "utf8");
 		// Give the process a moment to release its memory before the next configuration starts.
 		await new Promise((r) => setTimeout(r, 1500));
 	}
@@ -645,7 +651,11 @@ async function runConfig(
 async function main(): Promise<void> {
 	const o = parseArgs(process.argv.slice(2));
 	if (o.print.length) {
-		for (const file of o.print) console.log(renderMarkdown(JSON.parse(readFileSync(file, "utf8")) as BenchFile));
+		for (const file of o.print) {
+			const markdown = renderMarkdown(JSON.parse(readFileSync(file, "utf8")) as BenchFile);
+			if (o.render) writeFileSync(file.replace(/\.json$/, ".md"), markdown, "utf8");
+			else console.log(markdown);
+		}
 		return;
 	}
 	const manifest = JSON.parse(readFileSync(path.join(ROOT, "manifest.json"), "utf8")) as { id: string; version: string };

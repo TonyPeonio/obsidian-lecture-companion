@@ -22,6 +22,7 @@ npm run bench:transcribe -- --tag=cpu --device=cpu --items=natural,no-pause
 npm run bench:transcribe -- --tag=chunks --max-chunk=20,30 --pause=500,700 --glossary=on
 npm run bench:transcribe -- --list                    # the corpus: recordings, lengths, glossaries (no whisper)
 npm run bench:transcribe -- --print bench/0.3.3-baseline-gpu.json   # the tables again from a result file
+npm run bench:transcribe -- --render bench/0.3.3-baseline-gpu.json  # rewrite the .md next to it (after a change to the tables)
 ```
 
 A run needs a `whisper-server` binary and at least one `ggml-*.bin` model on disk. Nothing is
@@ -192,6 +193,9 @@ file and in the first lines of the tables).
 
 - Synthetic speech, two voices, American English, one microphone-free signal path. See the top.
 - The room noise is steady. Real rooms have speech-like noise (other students), which is harder.
-- Whisper on a GPU is not bit-for-bit repeatable between runs, and timings vary with what else
-  the machine is doing. Differences of a few words or a few percent in speed are noise.
+- Timings vary with what else the machine is doing; a few percent in speed is noise. On the
+  machine the baseline was taken on, identical runs gave identical transcripts (`--repeat=2`), but
+  that is not guaranteed on other hardware, and which chunk Whisper stumbles on is chaotic: change
+  the audio or the chunking slightly and a repetition loop appears or disappears. That is why the
+  error rate is also reported outside stretches.
 - The offline run does not exercise audio capture, the AudioWorklet, or Obsidian.
