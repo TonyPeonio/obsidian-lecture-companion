@@ -287,10 +287,11 @@ export class LectureSession {
 	private makePipeline(): TranscriptionPipeline {
 	const settings = this.plugin.settings;
 	return new TranscriptionPipeline(
-			async (wav, { prompt }) => {
+			async (wav, { prompt, plain }) => {
 				const baseUrl = await this.plugin.server.ensureRunning();
 				const result = await transcribeWav(this.plugin.http, baseUrl, wav, {
-					prompt: composeWhisperPrompt(settings.whisperVocabulary ? this.vocab : [], prompt),
+					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
+					prompt: composeWhisperPrompt(settings.whisperVocabulary && !plain ? this.vocab : [], prompt),
 					language: settings.language === "auto" ? undefined : settings.language,
 				});
 				this.plugin.server.touch();
