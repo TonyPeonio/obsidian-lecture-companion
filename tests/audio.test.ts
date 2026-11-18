@@ -77,6 +77,48 @@ describe("Chunker", () => {
 		expect(last?.silent).toBe(true);
 		expect(chunker.flush()).toBeNull();
 	});
+
+	/** A hiss of steady level: every frame has the same loudness. */
+	function hiss(seconds: number, level: number): Float32Array {
+		const out = new Float32Array(Math.round(seconds * RATE));
+		for (let i = 0; i < out.length; i++) out[i] = i % 2 === 0 ? level : -level;
+		return out;
+	}
+
+	it("transcribes a voice that never reaches the usual silence level, and still cuts it at its pauses", () => {
+		// Thirty decibels down: the level is about 0.0067, under the 0.01 that used to mean silence.
+		// Syllables with gaps between them, as a voice has: 0.3 s of sound, 0.1 s of nothing.
+		const quiet = (seconds: number) => {
+			const out = tone(seconds, 0.0095);
+			for (let i = 0; i < out.length; i++) if ((i / RATE) % 0.4 >= 0.3) out[i] = 0;
+			return out;
+		};
+		const chunker = new Chunker({ minChunkSec: 4, maxChunkSec: 20, silenceCutMs: 700 });
+		const chunks = feed(chunker, concatFloat32([quiet(6), silence(1), quiet(5), silence(1), quiet(5), silence(1)]));
+		expect(chunks.length).toBe(3);
+		for (const c of chunks) {
+			expect(c.silent).toBe(false);
+			expect(c.quiet).toBe(true);
+		}
+		// Cut at the pauses, not at the maximum length.
+		expect(chunks.map((c) => Math.round(c.endSec - c.startSec))).toEqual([7, 6, 6]);
+	});
+
+	it("still skips a steady hum, digital silence, and the pause after speech at an ordinary level", () => {
+		const hum = new Chunker({ minChunkSec: 4, maxChunkSec: 10, silenceCutMs: 700 });
+		expect(feed(hum, hiss(30, 0.004)).map((c) => c.silent)).toEqual([true, true, true]);
+		const nothing = new Chunker({ minChunkSec: 4, maxChunkSec: 10, silenceCutMs: 700 });
+		expect(feed(nothing, silence(20)).map((c) => c.silent)).toEqual([true, true]);
+		// Ordinary speech, then a room with a faint hiss: nothing changes from before.
+		const room = new Chunker({ minChunkSec: 4, maxChunkSec: 10, silenceCutMs: 700 });
+		const chunks = feed(room, concatFloat32([tone(6), hiss(30, 0.002)]));
+		expect(chunks.map((c) => [c.silent, c.quiet ?? false])).toEqual([
+			[false, false],
+			[true, false],
+			[true, false],
+		]);
+		expect(room.flush()?.silent).toBe(true);
+	});
 });
 
 describe("normalizeSegments", () => {
@@ -123,6 +165,18 @@ describe("normalizeSegments", () => {
 		expect(texts([" 今日は", "天気が"])).toEqual(["今日は", "天気が"]);
 		// A server that trims its segments gives no way to tell: every boundary stays a word boundary.
 		expect(texts(["the cat", "sat down"])).toEqual(["the cat", "sat down"]);
+	});
+
+	it("drops what Whisper itself doubts is speech, but only in a chunk let through as quiet", () => {
+		const res: TranscribeResult = {
+			text: "",
+			segments: [
+				{ start: 0, end: 3, text: " The eigenvalues are real.", noSpeech: 0.05 },
+				{ start: 3, end: 5, text: " Thank you.", noSpeech: 0.93 },
+			],
+		};
+		expect(normalizeSegments(res, { ...chunk, quiet: true }).map((s) => s.text)).toEqual(["The eigenvalues are real."]);
+		expect(normalizeSegments(res, chunk).map((s) => s.text)).toEqual(["The eigenvalues are real.", "Thank you."]);
 	});
 
 	it("falls back to plain text spanning the chunk", () => {

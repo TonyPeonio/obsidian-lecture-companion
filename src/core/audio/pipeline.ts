@@ -21,7 +21,12 @@ export interface TranscriptSegment {
 	start: number;
 	end: number;
 	text: string;
+	/** Whisper's own probability that the segment holds no speech, when the server reports it. */
+	noSpeech?: number;
 }
+
+/** In a chunk let through as quiet speech, a segment Whisper itself doubts this much is not kept. */
+export const QUIET_NO_SPEECH = 0.6;
 
 export interface TranscribeResult {
 	text: string;
@@ -197,7 +202,10 @@ export function normalizeSegments(result: TranscribeResult, chunk: AudioChunk): 
 	let before: string | null = null;
 	for (const s of raw) {
 		const text = s.text.trim();
-		if (!text || isNoiseMarker(text)) {
+		// Below the usual silence level a murmur and a fan are hard to tell apart, and Whisper writes
+		// "Thank you." over a fan: there its own doubt decides.
+		const doubted = chunk.quiet === true && typeof s.noSpeech === "number" && s.noSpeech > QUIET_NO_SPEECH;
+		if (!text || isNoiseMarker(text) || doubted) {
 			before = null;
 			continue;
 		}

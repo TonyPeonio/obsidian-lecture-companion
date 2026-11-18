@@ -66,7 +66,9 @@ export function parseWhisperResponse(text: string): TranscribeResult {
 		for (const raw of json.segments as Record<string, unknown>[]) {
 			const segText = typeof raw.text === "string" ? raw.text : "";
 			if (!segText.trim()) continue;
-			segments.push({ start: toNumber(raw.start), end: toNumber(raw.end), text: segText });
+			const seg: TranscriptSegment = { start: toNumber(raw.start), end: toNumber(raw.end), text: segText };
+			if (typeof raw.no_speech_prob === "number") seg.noSpeech = raw.no_speech_prob;
+			segments.push(seg);
 		}
 	}
 	const full = typeof json.text === "string" ? json.text : segments.map((s) => s.text).join("");

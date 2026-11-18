@@ -141,7 +141,11 @@ export class LectureSession {
 					const chunker = this.chunker;
 					const pipeline = this.pipeline;
 					if (!chunker || !pipeline) return;
-					for (const chunk of chunker.push(pcm)) pipeline.enqueue(chunk);
+					for (const chunk of chunker.push(pcm)) {
+						// A quiet voice never reaches the level below, and the recording must not be stopped for silence over it.
+						if (!chunk.silent && this.status === "recording") this.lastSpeechAt = Date.now();
+						pipeline.enqueue(chunk);
+					}
 					pipeline.setRecorded(chunker.recordedSec);
 				},
 				onLevel: (level) => {
