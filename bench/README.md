@@ -203,15 +203,80 @@ second answer, and the text shows which of the two was used).
 Only compare results with the same corpus version and normalisation version (both are in the
 file and in the first lines of the tables).
 
+## Results so far
+
+All on one machine (Ryzen 5 7600X, RTX 5070, whisper.cpp CUDA build, `large-v3-turbo`), corpus
+v1, default settings. The files are named 0.3.3 because that was the version in the manifest
+when they were measured; the last two measure the code released as 0.4.0. Whole corpus, glossary
+on / off:
+
+| File (`bench/0.3.3-<tag>.md`) | Code | WER | WER outside stretches | Term recall | Error rate at forced cuts | Words added in stretches |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline-gpu | 0.3.3 as released, run twice | 11.36% / 8.32% | 4.84% / 3.53% | 89.7% / 88.7% | 21.8% / 21.6% | 452 in 20 / 140 in 4 |
+| after-join | + a word split across two segments is joined | 10.42% / 6.67% | 4.05% / 2.28% | 93.1% / 92.3% | 21.8% / 20.5% | 430 in 17 / 80 in 2 |
+| cuts | after-join + quiet voices + forced cuts moved to a gap | 3.85% / 1.40% | 2.11% / 1.40% | 96.6% / 96.7% | 2.1% / 2.9% | 268 in 10 / 0 in 0 |
+| prompt-guard | after-join + quiet voices + second request without a prompt | 2.55% / 2.74% | 2.09% / 2.17% | 97.5% / 96.0% | 20.6% / 19.7% | 47 in 4 / 42 in 4 |
+| merged | all of the above together | 1.26% / 1.43% | 1.21% / 1.37% | 97.4% / 96.8% | 2.1% / 3.4% | 8 in 1 / 8 in 1 |
+| final | the same transcription code, run again an hour later | 1.26% / 1.43% | 1.21% / 1.37% | 97.4% / 96.8% | 2.1% / 3.4% | 8 in 1 / 8 in 1 |
+
+- baseline-gpu and after-join skip the lecture recorded 30 dB down as silence: its 552 missing
+  words are 3.58 points of their WER. With quiet voices transcribed that recording has a WER of
+  0.54% (quiet, glossary on; the same in merged and final, on and off).
+- Partial runs, not comparable with the totals above: joinfix (7 recordings, the split-word fix),
+  quiet (11 recordings), prompt-e1 and prompt-e3-words40 (11 recordings, the loop guard and a
+  40-word glossary), cuts-seek (13 recordings, `--seek-back=5,10`: looking back 10 s was not
+  better than 5 s). prompt-review is prompt-guard after its review, with the same figures.
+- Speed over the corpus: 33.2 times real time with the glossary and 34.1 without, in merged and
+  in final. The speeds in baseline-gpu were taken while another job used the GPU.
+
+**How far two runs of the same code differ.** merged and final ran the same transcription code
+on the same audio (the corpus hashes and the whisper-server binary are the same in both files),
+an hour apart, each as a fresh process with a freshly started server:
+
+| | merged | final |
+| --- | --- | --- |
+| Wrong words (substituted / missing / extra), glossary on | 93 / 65 / 37 | 93 / 65 / 37 |
+| Wrong words, glossary off | 103 / 74 / 43 | 103 / 74 / 43 |
+| Requests, second requests, chunks, forced cuts, skipped chunks, per recording | | the same in all 27 recordings, on and off |
+| Speed over the corpus (x real time), on / off | 33.25 / 34.14 | 33.24 / 34.12 |
+| Speed of a single recording, final against merged | | -2.7% to +3.8% on, -1.1% to +0.4% off |
+| Speed by kind of recording, final against merged | | within 0.8% |
+| Request time, median per recording, final against merged | | -3.7% to +2.5% on, -1.2% to +1.3% off |
+| Live lag, maximum per recording | | within 0.03 s |
+| Long lecture: seconds, on / off | 78.7 / 75.1 | 78.6 / 75.2 |
+| Long lecture: peak memory of the benchmark process, MB | 599 / 607 | 597 / 603 |
+| Long lecture: peak memory of whisper-server, MB | 472 / 434 | 470 / 435 |
+| Long lecture: GPU memory in use on the whole card, MB | 3204 / 3170 | 3185 / 3151 |
+
+Every figure in the two result files that does not depend on the clock is equal (per recording,
+by kind and in the totals), and the chunk-by-chunk transcripts in `.bench-cache/runs/` are the
+same text in all 54 files: they differ only in the seconds each chunk took. The baseline's two
+repeats inside one run were identical too. So on this machine the run-to-run noise in every
+accuracy figure is zero, and in speed it is under 0.1% for the corpus and up to about 4% for one
+recording of two to five minutes. Before the glossary configuration of final started, the CPU
+was 61% busy with other programs (2% in merged); that configuration is the one with the larger
+spread in speed.
+
+What a zero does not say: that a small difference between two versions means the better one is
+better on other audio. Whisper gives the same answer to the same request here, but a change to
+the chunking or the prompt changes the requests, and which chunk Whisper stumbles on then is
+chaotic. merged is 4 wrong words worse than cuts with the glossary off (220 against 216 of
+15,420) although no second request was sent in the recordings concerned: single words differ in
+single chunks. Differences of that size are repeatable on this corpus and mean nothing beyond
+it.
+
 ## Limits
 
 - Synthetic speech, two voices, American English, one microphone-free signal path. See the top.
 - The room noise is steady. Real rooms have speech-like noise (other students), which is harder.
-- Timings vary with what else the machine is doing; a few percent in speed is noise. On the
-  machine the baseline was taken on, identical runs gave identical transcripts (`--repeat=2`), but
-  that is not guaranteed on other hardware, and which chunk Whisper stumbles on is chaotic: change
+- The user's own recordings (8 files, 7.3 minutes) have no reference transcript: speed and chunk
+  counts only.
+- Timings vary with what else the machine is doing; a few percent in speed is noise (see above).
+  Identical runs gave identical transcripts on this machine; that is not guaranteed on other
+  hardware or another whisper.cpp build, and which chunk Whisper stumbles on is chaotic: change
   the audio or the chunking slightly and a repetition loop appears or disappears. That is why the
   error rate is also reported outside stretches.
+- One or two runs per configuration, one model, one GPU. There is no result file for the CPU.
 - The offline run does not exercise audio capture, the AudioWorklet, or Obsidian.
 
 # Long-lecture summary check
@@ -240,8 +305,16 @@ a model that varies from run to run.
 | lc-summary-thirds-45k | 4 parts of at most 45,000 characters, model merges the notes | 5 | 91.2 | 41/49 | 28, 2, 19 | 7 |
 | lc-summary-tail-45k | same | 5 | 104.9 | 52/53 | 21, 15, 17 | 17 |
 | lc-summary-thirds-joined | 4 parts, notes joined in code, model writes the sentence and the questions | 5 | 69.2 | 117/121 | 48, 31, 42 | 22 (18 supported) |
-| lc-summary-tail-joined | same (what the plugin does now) | 5 | 58.3 | 110/112 | 49, 33, 30 | 30 |
-| single call, in the six runs | transcript cut at 1:54:38 or 1:55:27, about 33,000 characters unread | 1 | 15.5 to 24.4 | 34 to 42 citations, all supported except 2 of 41 in one run | thirds layout: 18 to 26, 2 to 10, 9 to 15; tail layout: 23 to 30, 9 to 11, 0 | 0 |
+| lc-summary-tail-joined | same (what the plugin does) | 5 | 58.3 | 110/112 | 49, 33, 30 | 30 |
+| merged-summary | same, thirds layout, on the merged code | 5 | 64.5 | 87/94 | 20, 23, 51 | 31 (26 supported) |
+| single call, in the seven runs | transcript cut at 1:54:38 or 1:55:27, about 33,000 characters unread | 1 | 15.5 to 24.4 | 34 to 42 citations, all supported except 2 of 41 in one run | thirds layout: 18 to 26, 2 to 10, 9 to 15; tail layout: 23 to 30, 9 to 11, 0 | 0 |
+
+Each file is `bench/0.3.3-<tag>.md`. lc-summary-thirds-joined and merged-summary are the same
+transcript, layout and way of summarizing (the review between them changed how notes are joined
+only for answers these runs do not contain: run through the changed code, the saved notes of
+the earlier run give its summary word for word). They gave 117 of 121 citations supported
+(96.7%) in 69.2 s and 87 of 94 (92.6%) in 64.5 s. Two runs of the same thing differ by that
+much, so 27 citations or 4 points of support between two rows of this table say nothing.
 
 What the runs showed, and what the code does about it:
 

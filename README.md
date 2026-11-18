@@ -38,22 +38,22 @@ summaries through [Ollama](https://ollama.com).
   so new lectures and slide pulls use it.
 - **Summaries that cite timestamps.** Key points, definitions, formulas, announcements and
   review questions, each pointing back to `[mm:ss]` in the transcript. A lecture too long for
-  the model's context window is read in parts (the panel says which part) and the notes on the
-  parts are merged into the same sections, timestamps kept; if something still could not be
-  given to the model, the summary ends with *Left out of this summary* saying what and how much.
+  one call to the model is read in parts and nothing is cut without a word (see
+  [Long lectures](#long-lectures)).
 - **Flashcards (opt-in).** Turn on **Flashcards for Spaced Repetition** under Settings →
   Summaries and each summary is followed by one more model call that answers its review
   questions from the transcript. The answers are written to a `## Flashcards` section as
   `Question::Answer` lines under a `#flashcards` tag, the single-line format of the
   [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) plugin, so the
   note reviews itself. Re-summarizing replaces the section; questions the transcript does not
-  answer get no card. This call is not read in parts yet: for a lecture longer than the context
-  window it sees only the start of the transcript, so questions about the rest get no card.
+  answer get no card. This call is not read in parts: for a lecture too long for one call it
+  sees only the start of the transcript, so questions about the rest get no card.
 - **Course vocabulary for Whisper.** Before each chunk, Whisper is told the words of the course:
   the course name and code, its teachers (from Canvas), distinctive terms from this lecture's
   slides (or the last lecture's), terms defined in recent summaries, and any words you add in
-  settings. Names and jargon ("Kullback-Leibler", your professor's name) come out spelled right
-  far more often.
+  settings, so that names and jargon ("Kullback-Leibler", your professor's name) are spelled
+  right more often. On the benchmark's synthetic lectures the gain is small: 97.4% of the
+  technical terms are written correctly with it and 96.8% without (see [Measured](#measured)).
 - **Clickable timestamps.** In a lecture note, click a transcript marker `**[12:34]**` or a
   summary citation `[12:34]` and the recording plays from that moment (reading view and live
   preview; Alt-click to put the cursor there instead). The embedded player is used when it is on
@@ -139,9 +139,12 @@ the command **Setup checklist** or from Settings → Help.
   and attachments it creates. Bulk changes (moving course notes, renaming a course) copy the
   affected notes into a backup folder first; nothing is ever sent anywhere without a click
   (problem reports, the survey and the issue page are all opened by you).
-- **Published numbers.** `npm run check-summaries` measures how faithful summaries are (does
-  every `[mm:ss]` a summary cites point at a transcript paragraph that says it?) and fails below
-  90%; the unit tests gate every release, and end-to-end tests in a real Obsidian run in GitHub Actions on every push.
+- **Published numbers.** `npm run bench:transcribe` measures word error rate, technical-term
+  recall and what happens at chunk boundaries on a synthetic lecture corpus; the result files
+  are in `bench/` and the figures are under [Measured](#measured). `npm run check-summaries`
+  measures how faithful summaries are (does every `[mm:ss]` a summary cites point at a
+  transcript paragraph that says it?) and fails below 90%. The unit tests gate every release,
+  and end-to-end tests in a real Obsidian run in GitHub Actions on every push.
 
 **Compared with other transcription plugins** (as far as their own documentation describes them;
 check their pages for the current state): plugins such as *Whisper*, *Scribe* and *Obsidian
@@ -295,9 +298,9 @@ works anywhere the desktop capture is not available, and the plugin names the fi
    (10–30 s for large models); the status pill turns green when Whisper is ready.
 2. Watch the transcript grow. The bar underneath shows *transcribed 12:34 of 12:50* and how
    many seconds behind it is. Pause and resume as needed.
-3. Press **stop**. The plugin finishes the last chunk, saves the audio (Opus, about 20 MB per
-   hour) and the transcript into the lecture note, then streams a summary from Ollama into the
-   Summary section. For the next class, press **new recording** (or just type the other
+3. Press **stop**. The plugin finishes the last chunk, closes the audio file (Opus, about 20 MB
+   per hour, written while you record), writes the transcript into the lecture note, then
+   streams a summary from Ollama into the Summary section. For the next class, press **new recording** (or just type the other
    course and press record): the panel clears and the previous lecture stays in its note.
 4. Before the summary, the plugin **matches slides to the lecture**: it ranks every deck in the
    Canvas course (from the Files area, Modules, and links on the course's Pages, such as a
@@ -312,7 +315,7 @@ works anywhere the desktop capture is not available, and the plugin names the fi
    which is handy when splitting an old note into many lectures. *Off* never matches.
    - **Choose slides for this lecture note** re-runs the picker on any lecture note and
      replaces its Slides section (then run *Summarize this lecture note*).
-   - **Pull today's Canvas slides** / the **download** button fetch files changed in the
+   - **Pull today's course slides** / the **download** button fetch files changed in the
      look-back window without a transcript; the picker then ranks by deck-likeness only.
      *Pull slides automatically once a day* does this at startup.
    - **PowerPoint decks become PDFs** when PowerPoint (Windows) or LibreOffice is installed,
@@ -386,13 +389,13 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Transcribe an audio file | Pick a recording you already have (webm, m4a, mp3, wav, ogg, mp4…); it goes through the same transcript → slides → summary steps |
 | Pause or resume recording | |
 | Stop recording and write the note | |
-| Pull today's Canvas slides | Fetches today's new PDF/PPTX files from every active course |
-| Pull Canvas slides for a date… | Same, for a date you choose |
+| Pull today's course slides | Fetches today's new PDF/PPTX files from every active course |
+| Pull course slides for a date… | Same, for a date you choose |
 | Rename a course | Renames the course folder and course note, updates `course:` in its notes, renames recordings named after the course (`<course> <date> <time>.webm`) and repoints their embeds, keeps links working, and saves the new name for the Canvas course |
 | Repair links that still point at a course's old folder name | In notes inside course and meeting folders, points broken links to `<old folder>/<name>` at the note's own course folder when `<name>` exists there (backed up first). Runs once by itself after updating to 0.3.2 |
 | Mark this moment as important / as confusing | While recording: adds `**[m:ss]** ⭐ Important` or `❓ Confusing` to the transcript (give them hotkeys in Settings → Hotkeys) |
 | Catch me up | While recording: summarizes the last few minutes in the panel |
-| Transcribe the missing parts of this note's transcript again | Replaces each `⚠ Not transcribed (m:ss–m:ss)` line (a failed request, or a recording that was cut off) with the transcript of that stretch of the recording embedded above it. Needs the saved audio (*Keep the audio*) |
+| Transcribe the missing parts of this note's transcript again | Replaces each `⚠ Not transcribed (…)` line with the transcript of that stretch of the recording embedded above it (see [If something goes wrong while recording](#if-something-goes-wrong-while-recording)) |
 | Link transcript paragraphs to slides in this note | Adds `[[deck.pdf#page=N\|slide N]]` links to the open note's transcript where the slide changes (replaces earlier links) |
 | Make a review note | Pick a course and a date range; writes `Review <from>–<to>.md` in the course folder |
 | Ask about this lecture (Local Vault Agent) | Opens Local Vault Agent's chat about the open lecture note (needs that plugin) |
@@ -409,30 +412,108 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 ### How transcription works
 
 The audio source (microphone, the computer's output through Chromium's desktop capture, or the
-two mixed in a GainNode) is captured at 16 kHz mono by an AudioWorklet. A chunker cuts the stream at
-pauses of about 0.7 s (never before 4 s, never after 20 s by default) and sends each chunk as
-a WAV file to `whisper-server`'s `/inference` endpoint, passing a prompt: the course vocabulary
-(`Glossary: …`, at most 80 words) followed by the last 200 characters of the transcript so far,
-so terms are spelled right and sentences stay coherent across chunks. Whisper reads at most 224
-prompt tokens and drops the start of a longer prompt, which is why the vocabulary is capped and
-comes first. Segments come back with
-timestamps and are stitched onto the recording's timeline. Whisper's non-speech markers
-(`[BLANK_AUDIO]`, `(music)`) are dropped. The transcript is written to the note every minute
-while recording, so a crash loses at most a minute of text.
+two mixed in a GainNode) is captured at 16 kHz mono by an AudioWorklet. A chunker cuts the stream
+into chunks of 4 to 20 seconds and each chunk is sent as a WAV file to `whisper-server`'s
+`/inference` endpoint. Segments come back with timestamps and are stitched onto the recording's
+timeline; Whisper's non-speech markers (`[BLANK_AUDIO]`, `(music)`) are dropped.
 
-The audio copy (*Keep the audio*) is written to its file every 5 seconds while the lecture runs,
-under its final name in the attachment folder, and is embedded in the note from the first second.
-If Obsidian quits or crashes in the middle of a lecture, the file is simply there. At the next
-start the plugin notices the recording was cut off, adds a line to the transcript that says from
-where on nothing was transcribed (`**[52:10]** ⚠ Not transcribed (52:10–end)`) and tells you in
-one notice. The same kind of line marks a chunk whose request to Whisper failed twice
-(`**[12:30]** ⚠ Not transcribed (12:30–12:50)`). The command **Transcribe the missing parts of
-this note's transcript again** replaces every such line with the transcript of that stretch of
-the saved recording. Disabling or updating the plugin during a recording stops and saves it.
+- **Where a chunk ends.** At a pause of 0.7 s (Settings → Recording → *Pause length that ends a
+  chunk (ms)*, default 700). When the lecturer does not pause before the chunk is 20 s long
+  (*Maximum chunk length (seconds)*, default 20), the cut goes to the longest gap between two
+  words in the last 5 seconds, and the audio after the gap starts the next chunk. A steady sound
+  has no such gap and is cut at the maximum itself.
+- **Quiet voices.** A voice that stays under the fixed silence level (a distant lecturer, system
+  audio turned down) is judged against the last 20 seconds of the recording itself and is
+  transcribed; a steady hum is still skipped as silence.
+- **The prompt.** Each request carries the course vocabulary (`Glossary: …`, at most 80 words;
+  *Course vocabulary*, on by default) followed by the last 200 characters of the transcript so
+  far, from a whole word on. Whisper reads at most 224 prompt tokens and drops the start of a
+  longer prompt, which is why the vocabulary is capped and comes first.
+- **Answers that loop.** When an answer repeats eight or more words in a row, or starts with
+  five words of the prompt instead of the audio, the chunk is sent a second time with no prompt
+  at all, and the second answer is used unless it loops more or starts with the same words. A
+  sentence that both answers repeat alike was said twice and is kept twice.
+- **Words split by Whisper.** A segment that begins inside a word ("hemoglo", then "bin") is
+  glued to the one before it instead of being joined with a space.
+
+What these do on the benchmark is under [Measured](#measured).
 
 `whisper-server` is started as `whisper-server -m <model> -t <threads> --host 127.0.0.1
 --port <free port> -l <language>` and stopped after ten idle minutes (configurable). If you set
 a **remote whisper-server URL**, no process is started and that server is used instead.
+
+### If something goes wrong while recording
+
+- **The transcript** is written to the note every minute while recording.
+- **The audio copy** (Settings → Recording → *Keep the audio*, on by default) is appended to its
+  file every 5 seconds, under its final name in the attachment folder, and is embedded in the
+  note from the first second. It is not held in memory until Stop.
+- **Obsidian crashes or quits during a lecture.** At the next start the plugin finds the
+  recording that was never closed, adds a line to the transcript that says from where on
+  nothing was transcribed (`**[52:10]** ⚠ Not transcribed (52:10–end)`) and says so in one
+  notice. Disabling or updating the plugin during a recording stops and saves it.
+- **A request to Whisper fails twice.** The chunk is not dropped silently: the transcript gets
+  `**[12:30]** ⚠ Not transcribed (12:30–12:50)`, one line for several chunks in a row.
+  Summaries, translations and slide links ignore these lines.
+- **Transcribe the missing parts of this note's transcript again** (command) replaces every
+  such line with the transcript of that stretch of the recording embedded above it. It needs the
+  saved audio: with *Keep the audio* off the lines are still written, but there is nothing to
+  transcribe from. A stretch is sent in whole seconds, widened outwards, so up to a second of
+  audio on either side is sent again and a word at an edge can appear twice. A stretch that
+  fails again stays marked.
+
+None of this has been tried in a real Obsidian yet; it is covered by unit tests against a fake
+recorder, file and vault. `release-notes/0.4.0.md` lists what to try by hand.
+
+### Long lectures
+
+One call to the chat model carries about 102,000 characters of slide text and transcript at the
+default *Context window (num_ctx)* of 32768 tokens; in the benchmark transcript that is the
+first 1 h 55 min of speech. A lecture that fits is summarized in one call. A longer one is split
+at paragraph boundaries into parts of at most 45,000 characters (about 50 minutes of speech).
+Each part is turned into notes that cite `[mm:ss]`, the cited bullets of all parts are joined
+under the usual sections exactly as they were written (a repeated bullet or term once), and one
+last call writes only the one-sentence summary and the review questions. The panel says which
+part is being read. Whatever could not be given to the model (slides no part had room for, a
+part the model returned nothing for) is listed with its size under *Left out of this summary*.
+
+Such a summary is longer than one of a short lecture: each part is asked for 5 to 10 key
+points. Flashcards are still written by one call that sees only the start of a transcript that
+does not fit.
+
+### Measured
+
+`npm run bench:transcribe` runs the plugin's own chunker, prompt and request code against a real
+whisper-server on 19 synthetic recordings (100.6 minutes, 15,420 words: three lecture scripts
+spoken by Windows' speech synthesiser at several rates, without pauses, with room noise, and
+quiet). Synthetic speech is cleaner than a lecture hall, so these error rates are for comparing
+versions and are not accuracy on real lectures. Model `large-v3-turbo`, NVIDIA RTX 5070, default
+settings; each pair is course vocabulary on / off.
+
+| | 0.3.3 (`bench/0.3.3-baseline-gpu.md`) | 0.4.0 (`bench/0.3.3-final.md`) |
+|---|---|---|
+| Word error rate | 11.36% / 8.32% | 1.26% / 1.43% |
+| Technical terms written correctly | 89.7% / 88.7% | 97.4% / 96.8% |
+| Error rate of the words around a cut at the maximum chunk length | 21.8% / 21.6% | 2.1% / 3.4% |
+| Words Whisper added in runs of 8 or more (loops) | 452 in 20 runs / 140 in 4 | 8 in 1 / 8 in 1 |
+| Words written in two pieces ("euk aryotes") | 63 / 64 | 3 / 3 |
+| The lecture recorded 30 dB down, 552 words | all skipped as silence | 0.54% word error rate |
+
+The result files carry 0.3.3 in their names because that was the version in the manifest when
+they were measured. The 552 skipped words of the quiet lecture are 3.58 points of both 0.3.3
+word error rates. The same transcription code run twice, an hour apart (`bench/0.3.3-merged.md`
+and `bench/0.3.3-final.md`), wrote the same transcript for every recording, so every accuracy
+figure is the same in both; the speed of a single recording differed by up to 3.8% and the
+speed over the whole corpus by less than 0.1% (33.2 / 34.1 times real time). There are one or
+two runs per version, and the eight real recordings in the test vault have no reference text,
+so nothing here measures real speech. `bench/README.md` has the method, what each change did on
+its own, and the limits.
+
+Long lectures (`bench/0.3.3-merged-summary.md`, qwen3.5:9b, one run): a 2 h 30 min transcript
+built from the benchmark's transcripts was summarized in 5 calls and 64.5 s; 87 of 94 citations
+were supported by the transcript at the cited time, and 31 of them (26 supported) point past
+1:55:27, where the single call of 0.3.3 stopped reading. That single call took 23.1 s and cited
+40 places, all supported, none past 1:55:27.
 
 ### Limits of the question detection
 
@@ -485,7 +566,9 @@ the button is hidden and the command says the plugin is needed.
   (**Test** shows them) and, only if the server needs one, an API key. Set the context length when
   you load the model in that server; *Context window* applies to Ollama only.
 - **Summary language / Translate transcripts to** — empty summary language keeps the lecture's.
-
+- **Context window (num_ctx)** (Summaries and chat model) — tokens the model may read, default
+  32768. A lecture that does not fit one call is summarized in parts, see
+  [Long lectures](#long-lectures).
 - **Threads** — 0 uses one thread per physical core, which is what whisper.cpp runs fastest
   with; adding hyper-threads makes it slower. If the transcript keeps falling behind on a CPU
   build, switch to `large-v3-turbo-q8_0` (about 1.5× faster, nearly the same accuracy) or
@@ -549,6 +632,8 @@ the button is hidden and the command says the plugin is needed.
 | Record button does nothing / *"Could not start: Permission denied"* | Obsidian was refused microphone access. Windows: Settings → Privacy & security → Microphone → allow desktop apps. macOS: System Settings → Privacy & Security → Microphone → Obsidian. |
 | Transcript falls further and further behind | The CPU cannot keep up with the model. Use `large-v3-turbo-q8_0` or `small`, make sure *Threads* is 0 (all cores), and close other heavy programs. The bar turns orange when the lag passes a minute. |
 | Transcript is empty while the audio level moves | Wrong microphone selected (Settings → Recording → Microphone), or the language setting does not match the lecture (`auto` detects it). |
+| A line `⚠ Not transcribed (12:30–12:50)` in the transcript | Whisper did not answer for that stretch, or the recording was cut off. Open the note and run **Transcribe the missing parts of this note's transcript again** (needs *Keep the audio*). |
+| Notice *"The audio copy could not be written to …"* | Something else holds the recording's file (a sync client, a virus scanner). The audio waits in memory and is written when the file can be reached again; if it still cannot at Stop, the plugin tries for about two seconds more and then says how much is missing. |
 | *"This computer's audio"* fails with *"macOS does not let apps record…"* | Chromium cannot capture system audio on macOS. Install [BlackHole](https://existential.audio/blackhole/) (free), make a Multi-Output Device with it and your speakers, pick BlackHole under *Microphone* and set the source back to *Microphone*. |
 | *"This computer's audio"* fails with *"…does not expose the desktop capturer"* or *"no audio track"* | Pick a loopback device under *Microphone* instead: Windows *Stereo Mix* (enable it under Sound → Recording devices) or VB-Cable; Linux the PulseAudio/PipeWire *Monitor of …* device. |
 | Zoom or Teams audio is transcribed but your own voice is not | The source is *This computer's audio*, which hears only what the computer plays. Choose *Both* to add the microphone. |
@@ -630,8 +715,8 @@ npm test        # unit tests (vitest): chunker, pipeline, whisper client/server 
 npm run build   # type-check + Obsidian review lint + production bundle
 npm run e2e:obsidian   # end-to-end tests in a real Obsidian (downloaded into .obsidian-cache): course rename, course-note migration, clickable timestamps, sample, import
 npm run check-summaries -- <vault folder>   # faithfulness: does every [mm:ss] a summary cites point at a transcript paragraph within 20 s that shares a content word? Prints precision per note; fails below 90%
-npm run bench:transcribe -- --tag=<name>    # transcription benchmark against a real whisper-server: word error rate, term recall, speed, chunk boundaries (see bench/README.md)
-npm run bench:summary                       # long-lecture summary against Ollama: a 2.5-hour transcript built from the benchmark's transcripts, summarized in parts and by the old single call; citations supported, citations per third of the lecture, calls, seconds (needs a transcription benchmark run in .bench-cache; see scripts/summary-long.ts)
+npm run bench:transcribe -- --tag=<name>    # transcription benchmark against a real whisper-server: word error rate, term recall, speed, chunk boundaries (uses the GPU or every core for minutes; see bench/README.md)
+npm run bench:summary                       # long-lecture summary check against Ollama, in parts and by the old single call (needs a transcription benchmark run in .bench-cache; see bench/README.md)
 ```
 
 `src/core/` has no Obsidian or Node imports; process control, HTTP, file system and pdf.js are
