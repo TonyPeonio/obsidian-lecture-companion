@@ -59,6 +59,11 @@ export interface PipelineCallbacks {
 	onSegments?(segments: TranscriptSegment[]): void;
 	onProgress?(progress: PipelineProgress): void;
 	onError?(error: Error, chunk: AudioChunk): void;
+	/**
+	 * A chunk with speech in it was not transcribed: its request failed after the retries, or the
+	 * pipeline was abandoned with the chunk still waiting. The times are on the recording's timeline.
+	 */
+	onGap?(gap: { start: number; end: number }, chunk: AudioChunk): void;
 }
 
 export interface PipelineOptions {
@@ -90,6 +95,9 @@ export class TranscriptionPipeline {
 	private stopped = false;
 	/** The last answer looped: the next chunk is sent without the end of the transcript. */
 	private skipTail = false;
+	private abandoned = false;
+	/** The chunk whose request is in flight. */
+	private current: AudioChunk | undefined;
 	private idleWaiters: (() => void)[] = [];
 	private readonly opts: PipelineOptions;
 
@@ -116,7 +124,10 @@ export class TranscriptionPipeline {
 	}
 
 	enqueue(chunk: AudioChunk): void {
-		if (this.stopped) return;
+		if (this.stopped) {
+			if (this.abandoned && !chunk.silent) this.cb.onGap?.({ start: chunk.startSec, end: chunk.endSec }, chunk);
+			return;
+		}
 		this.queue.push(chunk);
 		this.recordedSec = Math.max(this.recordedSec, chunk.endSec);
 		this.emitProgress();
@@ -149,6 +160,21 @@ export class TranscriptionPipeline {
 		this.emitProgress();
 	}
 
+	/**
+	 * Stops for good, when there is no time left to wait (the plugin is being unloaded): every chunk
+	 * that is waiting, the one in flight and any that still arrives is reported through `onGap`, so
+	 * the transcript can say what is missing. The answer to the request in flight is not used.
+	 */
+	abandon(): void {
+		if (this.abandoned) return;
+		this.abandoned = true;
+		this.stopped = true;
+		const lost = [...(this.current ? [this.current] : []), ...this.queue].filter((c) => !c.silent);
+		this.queue = [];
+		for (const chunk of lost) this.cb.onGap?.({ start: chunk.startSec, end: chunk.endSec }, chunk);
+		this.emitProgress();
+	}
+
 	private async pump(): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;
@@ -174,23 +200,34 @@ export class TranscriptionPipeline {
 			this.skipTail = false;
 			const prompt = tail.length > 0 ? tail : undefined;
 			let attempt = 0;
+			this.current = chunk;
 			for (;;) {
 				try {
 					const result = await this.transcribe(wav, { prompt });
+					if (this.abandoned) break;
 					let segs = normalizeSegments(result, chunk);
-					if (this.opts.loopGuard) segs = await this.guardLoops(segs, wav, chunk, prompt);
+					if (this.opts.loopGuard) {
+						segs = await this.guardLoops(segs, wav, chunk, prompt);
+						// Abandoned while the second, prompt-free request was in flight: the chunk has been
+						// reported as a gap, so neither answer is used.
+						if (this.abandoned) break;
+					}
 					if (segs.length > 0) {
 						this.segments.push(...segs);
 						this.cb.onSegments?.(segs);
 					}
 					break;
 				} catch (err) {
+					// Abandoned: the chunk has been reported as a gap already.
+					if (this.abandoned) break;
 					if (attempt++ >= this.opts.retries || this.stopped) {
 						this.cb.onError?.(err instanceof Error ? err : new Error(String(err)), chunk);
+						this.cb.onGap?.({ start: chunk.startSec, end: chunk.endSec }, chunk);
 						break;
 					}
 				}
 			}
+			this.current = undefined;
 		}
 		this.transcribedSec = Math.max(this.transcribedSec, chunk.endSec);
 		this.emitProgress();

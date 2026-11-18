@@ -1,12 +1,12 @@
 import { Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
-import { LcNotice as Notice } from "./report-modal";
+import { LcNotice as Notice, logError } from "./report-modal";
 import { describePull, pullSlides } from "./canvas-pull";
 import { conventionsBlock, upsertConventions } from "./core/agent-bridge";
 import { CanvasClient, resolveCourse, type CanvasCourse } from "./core/canvas";
 import type { HttpRequest } from "./core/http";
 import { alignTranscriptToSlides } from "./core/align";
 import { buildReviewNote, buildReviewOverviewMessages, lecturesInRange, reviewNotePath } from "./core/review";
-import { buildVocabulary, definedTerms, extraVocabulary } from "./core/vocab";
+import { buildVocabulary, composeWhisperPrompt, definedTerms, extraVocabulary } from "./core/vocab";
 import { stripThinkTags } from "./core/summarize";
 import { LectureIndex, createApi, type LectureCompanionApi } from "./api";
 import { ClassReminders } from "./reminders";
@@ -27,7 +27,11 @@ import { t } from "./i18n";
 import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
 import { buildTranslateMessages, cleanTranslation, translatedHeading, translationChunks } from "./core/translate";
-import { parseTranscript } from "./core/transcript";
+import { hasGaps, parseTranscript } from "./core/transcript";
+import { CLOSING_GRACE_MS, recoverInterrupted, recoveryNotice } from "./core/recording";
+import { applyGapFills, fillGaps, gapFillSummary, type GapFillResult } from "./core/retranscribe";
+import { transcribeWav } from "./core/whisper/client";
+import { decodeAudioFile, TARGET_RATE } from "./recorder";
 import { SAMPLE_COURSE, SAMPLE_DECK, sampleLectureNote, samplePdf } from "./core/sample";
 import { locateWhisperServer } from "./core/whisper/locate";
 import { findModel, modelPath, VAD_MODEL } from "./core/whisper/models";
@@ -411,6 +415,28 @@ export default class LectureCompanionPlugin extends Plugin {
 				return true;
 			},
 		});
+		this.addCommand({
+			id: "retranscribe-missing",
+			name: t("cmd.retranscribeMissing"),
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!(file instanceof TFile) || file.extension !== "md" || this.session.isBusy) return false;
+				if (!checking) {
+					const notice = new Notice("Looking for parts that were not transcribed…", 0);
+					this.retranscribeMissing(this.targetForExistingNote(file.path), (m) => notice.setMessage(m)).then(
+						(result) => {
+							notice.hide();
+							new Notice(gapFillSummary(result), 10_000);
+						},
+						(err: Error) => {
+							notice.hide();
+							new Notice(`Transcribing the missing parts failed: ${err.message}`, 10_000);
+						},
+					);
+				}
+				return true;
+			},
+		});
 		this.addCommand({ id: "start-whisper-server", name: t("cmd.startServer"), callback: () => void this.startServer().catch((e: Error) => new Notice(e.message, 8000)) });
 		this.addCommand({ id: "stop-whisper-server", name: t("cmd.stopServer"), callback: () => this.server.stop() });
 		this.addCommand({ id: "agent-conventions", name: t("cmd.agentConventions"), callback: () => void this.syncAgentConventions(true) });
@@ -420,6 +446,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			// which would otherwise create the new course note first and leave the old one behind.
 			const migrated = this.settings.courseNotesInFolders ? Promise.resolve() : this.migrateCourseNotes();
 			const moved = this.settings.courseLinksRepaired ? migrated : migrated.then(() => this.repairCourseLinksOnce());
+			void this.recoverInterruptedRecording();
 			void this.syncAgentConventions(false);
 			if (this.lms().configured) {
 				void this.refreshCourses().catch(() => undefined);
@@ -1174,6 +1201,79 @@ export default class LectureCompanionPlugin extends Plugin {
 		const type = Object.entries(res.headers).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "";
 		if (!isMediaResponse(type, url)) throw new Error(t("notice.urlNotMedia", { type: type || "an unknown type" }));
 		return { name: mediaFileName(url, type), bytes: res.arrayBuffer };
+	}
+
+	/**
+	 * A recording that was cut off (Obsidian quit or crashed while it ran): its audio is on disk
+	 * already; the note gets the embed if it is missing and a line for what was not transcribed,
+	 * and the user is told once. `force`: a new recording is about to take the journal's slot, so
+	 * what is in it is finished now (see `recoverInterrupted`).
+	 */
+	async recoverInterruptedRecording(force = false): Promise<void> {
+		try {
+			const result = await recoverInterrupted(
+				this.vault.journal(),
+				{
+					fileSize: (path) => this.vault.fileSize(path),
+					readSection: (target, heading) => this.vault.readSection(target, heading),
+					writeSection: (target, heading, body) => this.vault.writeSection(target, heading, body, "replace"),
+					removeFile: (path) => this.vault.removeFile(path),
+					// The look that was put off below can come after the next recording has been started.
+					recordingNow: () => this.session.ownsJournal,
+				},
+				Date.now(),
+				{ force },
+			);
+			if (result === "closing") {
+				// The version of the plugin that was just unloaded is still saving it: look again later.
+				const timer = window.setTimeout(() => void this.recoverInterruptedRecording(), CLOSING_GRACE_MS + 1000);
+				this.register(() => window.clearTimeout(timer));
+				return;
+			}
+			const message = result ? recoveryNotice(result, t("cmd.retranscribeMissing")) : "";
+			if (message) new Notice(message, 20_000);
+		} catch (err) {
+			logError(`Looking for a recording that was cut off failed: ${(err as Error).message}`);
+		}
+	}
+
+	/**
+	 * "Transcribe the missing parts again": every "not transcribed" line of the note's transcript
+	 * is replaced by the transcript of that stretch of the recording embedded above it.
+	 */
+	async retranscribeMissing(target: NoteTarget, onStatus?: (m: string) => void): Promise<GapFillResult> {
+		const section = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
+		if (!hasGaps(section)) throw new Error(t("notice.noGaps"));
+		await this.startServer();
+		const settings = this.settings;
+		const vocab = settings.whisperVocabulary ? await this.courseVocabulary(await this.seriesOfNote(target.path), target).catch(() => []) : [];
+		const result = await fillGaps(section, {
+			sampleRate: TARGET_RATE,
+			chunker: { maxChunkSec: Math.max(5, settings.chunkSeconds), silenceCutMs: Math.max(200, settings.silenceCutMs) },
+			markQuestions: settings.detectQuestions,
+			loadAudio: async (link) => {
+				const file = this.app.metadataCache.getFirstLinkpathDest(link, target.path);
+				if (!file) return null;
+				onStatus?.(`Reading ${file.name}…`);
+				return decodeAudioFile(await this.app.vault.readBinary(file));
+			},
+			transcribe: async (wav, { prompt }) => {
+				const baseUrl = await this.server.ensureRunning();
+				const res = await transcribeWav(this.http, baseUrl, wav, {
+					prompt: composeWhisperPrompt(vocab, prompt),
+					language: settings.language === "auto" ? undefined : settings.language,
+				});
+				this.server.touch();
+				return res;
+			},
+			onProgress: (index, total) => onStatus?.(`Transcribing missing part ${index + 1} of ${total}…`),
+		});
+		if (result.fills.length > 0) {
+			// Read again: the note may have been edited while Whisper worked.
+			const now = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
+			await this.vault.writeSection(target, SECTION_TRANSCRIPT, applyGapFills(now, result.fills), "replace");
+		}
+		return result;
 	}
 
 	/** "Translate the transcript": the transcript in another language, same timestamps, under its own heading. */

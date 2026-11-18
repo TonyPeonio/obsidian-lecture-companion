@@ -85,6 +85,68 @@ export function markOfLine(line: string): MarkKind | null {
 	return m[1]?.startsWith("⭐") ? "important" : "confusing";
 }
 
+// ------------------------------------------------------------------------ gaps
+
+/** A stretch of the recording that was not transcribed (the request failed, or the recording was cut off). */
+export interface TranscriptGap {
+	start: number;
+	/** Infinity: up to the end of the recording. */
+	end: number;
+}
+
+export const GAP_LABEL = "⚠ Not transcribed";
+
+/**
+ * `**[12:30]** ⚠ Not transcribed (12:30–12:50)`: a transcript line like any other (its timestamp
+ * is clickable and plays the recording there), with the range in whole seconds, widened outwards.
+ */
+export function gapLine(gap: TranscriptGap): string {
+	const start = formatTimestamp(gap.start);
+	const end = Number.isFinite(gap.end) ? formatTimestamp(Math.ceil(Math.max(gap.end, gap.start))) : "end";
+	return `**[${start}]** ${GAP_LABEL} (${start}–${end})`;
+}
+
+/** The range of a line written by `gapLine`, else null. */
+export function gapOfLine(line: string): TranscriptGap | null {
+	const m = /^\*\*\[([\d:]+)\]\*\*\s+⚠ Not transcribed \(([\d:]+)[–-]([\d:]+|end)\)\s*$/u.exec(line.trim());
+	if (!m) return null;
+	const start = parseTimestamp(m[2] ?? "");
+	const end = m[3] === "end" ? Infinity : parseTimestamp(m[3] ?? "");
+	if (start === null || end === null || end < start) return null;
+	return { start, end };
+}
+
+export interface FoundGap extends TranscriptGap {
+	/** Index of the line in the section body. */
+	line: number;
+	/** The line as written. */
+	text: string;
+	/** Link text of the recording it belongs to: the nearest audio embed above it (null: none). */
+	audio: string | null;
+}
+
+/** The "not transcribed" lines of a Transcript section, each with the recording embedded above it. */
+export function findGaps(section: string): FoundGap[] {
+	const out: FoundGap[] = [];
+	let audio: string | null = null;
+	section.split("\n").forEach((raw, line) => {
+		const embed = /^!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]$/.exec(raw.trim());
+		if (embed) {
+			const link = (embed[1] ?? "").trim();
+			if (AUDIO_EXT.test(link)) audio = link;
+			return;
+		}
+		const gap = gapOfLine(raw);
+		if (gap) out.push({ ...gap, line, text: raw, audio });
+	});
+	return out;
+}
+
+/** True when a transcript holds "not transcribed" lines. */
+export function hasGaps(transcript: string): boolean {
+	return transcript.split("\n").some((l) => gapOfLine(l) !== null);
+}
+
 // ------------------------------------------------------------------ paragraphs
 
 export interface Paragraph {
@@ -139,6 +201,8 @@ export const QUESTION_PREFIX = "**Q:**";
 
 export interface RenderOptions {
 	marks?: TranscriptMark[];
+	/** Stretches that were not transcribed; each becomes a line where the text is missing. */
+	gaps?: TranscriptGap[];
 	/** Prefix questions from class with `**Q:**` (see `isQuestionTurn`). */
 	markQuestions?: boolean;
 	gapSec?: number;
@@ -148,22 +212,49 @@ export interface RenderOptions {
 /**
  * Transcript markdown with marks and questions: paragraphs as `**[m:ss]** text`, a question
  * from class as `**[m:ss]** **Q:** text`, and each mark on its own line after the paragraph
- * that was being spoken when it was set (`**[m:ss]** ⭐ Important`).
+ * that was being spoken when it was set (`**[m:ss]** ⭐ Important`). A stretch that was not
+ * transcribed is a line of its own where its text would have been (`**[m:ss]** ⚠ Not transcribed
+ * (m:ss–m:ss)`); stretches with no paragraph between them are one line.
  */
 export function renderTranscript(segments: TranscriptSegment[], opts: RenderOptions = {}): string {
 	const gapSec = opts.gapSec ?? 2.5;
 	const paragraphs = groupParagraphs(segments, gapSec, opts.maxChars ?? 700);
 	const marks = [...(opts.marks ?? [])].sort((a, b) => a.at - b.at);
-	const blocks: string[] = [];
+	// `at` is the paragraph's start, or the mark's time; `para` tells them apart.
+	const blocks: { text: string; at: number; para: boolean }[] = [];
 	let mi = 0;
+	const pushMark = (mark: TranscriptMark | undefined): void => {
+		if (mark) blocks.push({ text: markLine(mark), at: mark.at, para: false });
+	};
 	paragraphs.forEach((p, i) => {
 		// Marks set before this paragraph started belong after the previous one.
-		while (mi < marks.length && (marks[mi]?.at ?? 0) < p.start && blocks.length > 0) blocks.push(markLine(marks[mi++]));
+		while (mi < marks.length && (marks[mi]?.at ?? 0) < p.start && blocks.length > 0) pushMark(marks[mi++]);
 		const q = opts.markQuestions && isQuestionTurn(p, paragraphs[i + 1], gapSec);
-		blocks.push(`**[${formatTimestamp(p.start)}]** ${q ? `${QUESTION_PREFIX} ` : ""}${p.text}`);
+		blocks.push({ text: `**[${formatTimestamp(p.start)}]** ${q ? `${QUESTION_PREFIX} ` : ""}${p.text}`, at: p.start, para: true });
 	});
-	while (mi < marks.length) blocks.push(markLine(marks[mi++]));
-	return blocks.join("\n\n");
+	while (mi < marks.length) pushMark(marks[mi++]);
+
+	// Each gap goes in front of the first paragraph that starts after it began; gaps that land in
+	// the same place (ten chunks in a row failed while the server was down) are one line.
+	const merged = new Map<number, TranscriptGap>();
+	for (const gap of [...(opts.gaps ?? [])].sort((a, b) => a.start - b.start)) {
+		let at = blocks.findIndex((b) => b.para && b.at >= gap.start);
+		if (at < 0) {
+			at = blocks.length;
+			while (at > 0 && blocks[at - 1]?.para === false && (blocks[at - 1]?.at ?? 0) >= gap.start) at--;
+		}
+		const have = merged.get(at);
+		if (have) have.end = Math.max(have.end, gap.end);
+		else merged.set(at, { start: gap.start, end: gap.end });
+	}
+	const out: string[] = [];
+	for (let i = 0; i <= blocks.length; i++) {
+		const gap = merged.get(i);
+		if (gap) out.push(gapLine(gap));
+		const block = blocks[i];
+		if (block) out.push(block.text);
+	}
+	return out.join("\n\n");
 }
 
 /** A slide link added by transcript ↔ slide alignment at the end of a paragraph. */
@@ -176,6 +267,8 @@ export interface ParsedParagraph {
 	mark?: MarkKind;
 	/** The paragraph was marked as a question from class. */
 	question?: boolean;
+	/** Set on "not transcribed" lines (see `gapLine`): the stretch that is missing. */
+	gap?: TranscriptGap;
 	/** Index of the line in the section body. */
 	line: number;
 }
@@ -194,7 +287,12 @@ export function parseTranscript(section: string): ParsedParagraph[] {
 		const seconds = m ? parseTimestamp(m[1] ?? "") : null;
 		if (!m || seconds === null) {
 			const last = out[out.length - 1];
-			if (last && !last.mark && !t.startsWith("#")) last.text = `${last.text} ${t.replace(SLIDE_LINK_TAIL, "")}`.trim();
+			if (last && !last.mark && !last.gap && !t.startsWith("#")) last.text = `${last.text} ${t.replace(SLIDE_LINK_TAIL, "")}`.trim();
+			return;
+		}
+		const gap = gapOfLine(t);
+		if (gap) {
+			out.push({ start: seconds, text: (m[2] ?? "").trim(), gap, line });
 			return;
 		}
 		const mark = markOfLine(t);

@@ -7,18 +7,26 @@ import { TranscriptionPipeline, type PipelineProgress, type TranscriptSegment } 
 import { generateFlashcards, renderFlashcards, SECTION_FLASHCARDS, type FlashcardInput } from "./core/flashcards";
 import { extractTodos, safeFileName, sectionBody, SECTION_MY_NOTES, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
-import { recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptMark } from "./core/transcript";
+import { AudioCopyWriter } from "./core/recording";
+import { gapOfLine, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { composeWhisperPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { transcribeWav } from "./core/whisper/client";
 import type LectureCompanionPlugin from "./main";
 import { explainCaptureError, parseAudioSource } from "./core/audio/sources";
-import { desktopPlatform, MicRecorder, TARGET_RATE } from "./recorder";
+import { desktopPlatform, MicRecorder, TARGET_RATE, type LectureRecorder } from "./recorder";
 import type { NoteTarget } from "./vault";
 
 export type SessionStatus = "idle" | "starting" | "recording" | "paused" | "transcribing" | "finishing" | "matching" | "summarizing" | "done" | "error";
 
 const EMPTY_PROGRESS: PipelineProgress = { recordedSec: 0, transcribedSec: 0, queued: 0, busy: false };
+
+/**
+ * At Stop, a file that cannot be appended to is tried this often, this far apart (2.25 s in all):
+ * long enough for a sync client or a virus scanner to let go of it, short enough not to be felt.
+ */
+const AUDIO_CLOSE_TRIES = 10;
+const AUDIO_CLOSE_PAUSE_MS = 250;
 
 export class LectureSession {
 	status: SessionStatus = "idle";
@@ -34,13 +42,18 @@ export class LectureSession {
 	readonly segments: TranscriptSegment[] = [];
 	/** ⭐/❓ marks set during this recording (seconds on the recording timeline). */
 	readonly marks: TranscriptMark[] = [];
+	/** Stretches with speech that were not transcribed (a request failed, or the plugin was unloaded first). */
+	readonly gaps: TranscriptGap[] = [];
 	/** Course vocabulary put in front of every whisper prompt (see core/vocab). */
 	vocab: string[] = [];
 
 	/** Why the last recording stopped on its own, if it did. */
 	autoStopReason?: string;
 
-	private recorder = new MicRecorder();
+	/** Appends the audio copy to its file while the recording runs. */
+	private writer?: AudioCopyWriter;
+	/** The journal's entry is this session's own: written at Start and not cleared yet. */
+	private journalOpen = false;
 	private chunker?: Chunker;
 	private pipeline?: TranscriptionPipeline;
 	private flushTimer?: number;
@@ -57,7 +70,10 @@ export class LectureSession {
 	private segmentListeners = new Set<(segments: TranscriptSegment[]) => void>();
 	private summaryListeners = new Set<(delta: string) => void>();
 
-	constructor(private plugin: LectureCompanionPlugin) {}
+	constructor(
+		private plugin: LectureCompanionPlugin,
+		private recorder: LectureRecorder = new MicRecorder(),
+	) {}
 
 	subscribe(fn: () => void): () => void {
 		this.listeners.add(fn);
@@ -94,6 +110,14 @@ export class LectureSession {
 		return this.isLive || this.status === "summarizing";
 	}
 
+	/**
+	 * True from Start until this recording has been closed (audio closed, transcript written): the
+	 * journal entry is then this recording's, which is open, and not that of one that was cut off.
+	 */
+	get ownsJournal(): boolean {
+		return this.journalOpen;
+	}
+
 	/** Clears a finished or failed session so a new one can start. */
 	reset(): void {
 		if (this.isBusy) return;
@@ -108,6 +132,8 @@ export class LectureSession {
 		this.priorTranscript = "";
 		this.segments.length = 0;
 		this.marks.length = 0;
+		this.gaps.length = 0;
+		this.writer = undefined;
 		this.vocab = [];
 		this.chunker = undefined;
 		this.pipeline = undefined;
@@ -128,6 +154,12 @@ export class LectureSession {
 			await this.plugin.startServer();
 			await this.plugin.learnCourseAlias(name);
 			this.target = await this.plugin.ensureLectureNote(name, date);
+			// The journal has one slot. An entry that is still in it is a recording whose saving on
+			// unload never finished (Obsidian was quit and started again within the grace period):
+			// it is finished now, because this recording's entry is about to take its place. Before
+			// the note is read: the cut-off recording is often in this very note.
+			this.journalOpen = false;
+			await this.plugin.recoverInterruptedRecording(true);
 			// A second recording of the same lecture appends instead of wiping the first.
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
 			const settings = this.plugin.settings;
@@ -138,7 +170,13 @@ export class LectureSession {
 				maxChunkSec: Math.max(5, settings.chunkSeconds),
 				silenceCutMs: Math.max(200, settings.silenceCutMs),
 			});
-			await this.recorder.start({ source: parseAudioSource(settings.audioSource), deviceId: settings.inputDeviceId, keepAudio: settings.keepAudio, platform: desktopPlatform() }, {
+			// The audio copy goes to its file while the lecture runs, under its final name, and the
+			// journal says a recording is open: a crash leaves the file and the note as they are.
+			const format = settings.keepAudio ? this.recorder.audioFormat() : null;
+			if (format) await this.openAudioCopy(format.extension);
+			this.writeJournal();
+			await this.recorder.start({ source: parseAudioSource(settings.audioSource), deviceId: settings.inputDeviceId, keepAudio: format !== null, platform: desktopPlatform() }, {
+				onAudio: (slice) => this.writer?.push(slice.arrayBuffer()),
 				onFrame: (pcm) => {
 					const chunker = this.chunker;
 					const pipeline = this.pipeline;
@@ -169,8 +207,11 @@ export class LectureSession {
 			this.lastTick = Date.now();
 			this.lastSpeechAt = Date.now();
 			this.watchdogTimer = window.setInterval(() => this.watchdog(), 5_000);
+			// The recording is embedded in the note from the first second, not from the first transcript.
+			if (this.audioPath) await this.writeTranscript().catch(() => undefined);
 		} catch (err) {
-			await this.recorder.stop().catch(() => null);
+			await this.recorder.stop().catch(() => undefined);
+			await this.discardAudioCopy();
 			this.clearTimers();
 			this.status = "error";
 			this.error = explainCaptureError(err, parseAudioSource(this.plugin.settings.audioSource), desktopPlatform());
@@ -262,17 +303,13 @@ export class LectureSession {
 		this.clearTimers();
 		this.emit();
 		try {
-			const audio = await this.recorder.stop();
+			await this.recorder.stop();
+			// The audio first: it cannot be made again, the transcript can. There is time here to wait
+			// for a file that is held for a moment (on unload there is not).
+			await this.closeAudioCopy(true);
 			const last = this.chunker?.flush();
 			if (last && this.pipeline) this.pipeline.enqueue(last);
 			await this.pipeline?.drain();
-			if (audio && this.target) {
-				const stamp = new Date().toTimeString().slice(0, 5).replace(":", "");
-				const name = `${safeFileName(this.course)} ${this.date} ${stamp}.${audio.extension}`;
-				const path = await this.plugin.vault.attachmentPath(name, this.target.path);
-				await this.plugin.vault.createBinary(path, await audio.blob.arrayBuffer());
-				this.audioPath = path;
-			}
 			await this.finish();
 		} catch (err) {
 			this.status = "error";
@@ -310,6 +347,10 @@ export class LectureSession {
 					logError(this.error);
 					this.emit();
 				},
+				// The transcript says where text is missing; the saved audio can be transcribed again there.
+				onGap: (gap) => {
+					this.gaps.push(gap);
+				},
 			},
 			{ sampleRate: TARGET_RATE },
 		);
@@ -318,6 +359,8 @@ export class LectureSession {
 	/** Writes the transcript, matches slides and (optionally) summarizes; ends in "done". */
 	private async finish(): Promise<void> {
 		await this.writeTranscript();
+		// Audio closed, transcript written: the recording is no longer open.
+		this.closeJournal();
 		this.level = 0;
 		if (this.segments.length > 0 && this.target) {
 			this.status = "matching";
@@ -518,30 +561,154 @@ export class LectureSession {
 		}
 	}
 
-	/** Called by the plugin on unload. */
+	/**
+	 * Called by the plugin on unload. A recording that is running is stopped and saved, not thrown
+	 * away: the last slice of audio goes to the file, and the transcript is written with a line for
+	 * every chunk that was still waiting for Whisper (there is no time to wait for it; the server is
+	 * being stopped too). Disabling the plugin lets all of this finish. When Obsidian itself quits
+	 * it may not, and then the next start finds the journal entry and finishes the job.
+	 */
 	async dispose(): Promise<void> {
 		this.clearTimers();
-		this.pipeline?.stop();
 		this.cancelSummary();
-		if (this.recorder.active) {
-			await this.recorder.stop().catch(() => null);
-			if (this.segments.length > 0) await this.writeTranscript().catch(() => undefined);
+		// Said before the first await: a plugin update loads the new version while this one still
+		// saves. That holds for a recording that was stopped and is still being transcribed too.
+		const open = this.journalOpen ? this.plugin.vault.journal().read() : null;
+		if (open) this.plugin.vault.journal().write({ ...open, closingAt: Date.now() });
+		if (this.status === "recording" || this.status === "paused") {
+			this.stopping = true;
+			this.status = "finishing";
+			try {
+				await this.recorder.stop().catch(() => undefined);
+				await this.closeAudioCopy().catch(() => undefined);
+				this.pipeline?.abandon();
+				const last = this.chunker?.flush();
+				if (last) this.pipeline?.enqueue(last);
+				await this.writeTranscript();
+				this.closeJournal();
+				this.status = "done";
+			} catch (err) {
+				this.status = "error";
+				this.error = (err as Error).message;
+				logError(`The recording could not be saved on unload: ${this.error}`);
+			} finally {
+				this.stopping = false;
+			}
+			return;
 		}
+		// Stopping already, or transcribing a file: what is still waiting is marked as missing, and
+		// the run that is in progress writes the note.
+		this.pipeline?.abandon();
+		if (this.recorder.active) await this.recorder.stop().catch(() => undefined);
+	}
+
+	/** Creates the audio file under its final name and the writer that appends to it. */
+	private async openAudioCopy(extension: string): Promise<void> {
+		if (!this.target) return;
+		const stamp = new Date().toTimeString().slice(0, 5).replace(":", "");
+		const name = `${safeFileName(this.course)} ${this.date} ${stamp}.${extension}`;
+		const path = await this.plugin.vault.attachmentPath(name, this.target.path);
+		// Created through the vault, so the embed in the note resolves at once. If this fails, the
+		// first append creates the file, and if that fails too the writer keeps the audio in memory.
+		await this.plugin.vault.createBinary(path, new ArrayBuffer(0)).catch((err: Error) => logError(`The audio file could not be created: ${err.message}`));
+		this.audioPath = path;
+		this.writer = new AudioCopyWriter(this.plugin.vault.audioSink(path), (err) => {
+			new Notice(`The audio copy could not be written to ${path}: ${err.message}. It is kept in memory and written as soon as the file can be reached again.`, 10_000);
+		});
+	}
+
+	/** Writes what is still waiting to the audio file. Says so when some of it could not be written. */
+	private async closeAudioCopy(patient = false): Promise<void> {
+		const writer = this.writer;
+		const path = this.audioPath;
+		this.writer = undefined;
+		if (!writer || !path) return;
+		const result = patient
+			? await writer.close(AUDIO_CLOSE_TRIES, () => new Promise((resolve) => window.setTimeout(resolve, AUDIO_CLOSE_PAUSE_MS)))
+			: await writer.close();
+		if (result.unwritten.length === 0) {
+			if (result.written === 0) await this.dropEmptyAudio(path);
+			return;
+		}
+		const missing = result.unwritten.reduce((n, b) => n + b.byteLength, 0);
+		if (result.written === 0) {
+			// Nothing reached the file, so the whole recording is still in memory: one write, as before 0.3.4.
+			const all = new Uint8Array(missing);
+			let at = 0;
+			for (const part of result.unwritten) {
+				all.set(new Uint8Array(part), at);
+				at += part.byteLength;
+			}
+			try {
+				await this.plugin.vault.createBinary(path, all.buffer);
+				return;
+			} catch (err) {
+				new Notice(`The audio copy could not be saved: ${(err as Error).message}`, 10_000);
+				await this.dropEmptyAudio(path);
+				return;
+			}
+		}
+		new Notice(`The end of the audio copy could not be written (${Math.ceil(missing / 1024)} KB are missing): ${result.error?.message ?? "the file could not be reached"}. The file holds the recording up to there.`, 10_000);
+	}
+
+	/** A recording that never started leaves no file, no embed and no journal entry. */
+	private async discardAudioCopy(): Promise<void> {
+		const writer = this.writer;
+		const path = this.audioPath;
+		this.writer = undefined;
+		const written = writer ? (await writer.close(1)).written : 0;
+		if (path && written === 0) await this.dropEmptyAudio(path);
+		this.closeJournal();
+	}
+
+	/** Clears the journal entry, if it is this session's: another recording's entry is not this one's to clear. */
+	private closeJournal(): void {
+		if (!this.journalOpen) return;
+		this.journalOpen = false;
+		this.plugin.vault.journal().write(null);
+	}
+
+	private async dropEmptyAudio(path: string): Promise<void> {
+		await this.plugin.vault.removeFile(path).catch(() => undefined);
+		if (this.audioPath === path) this.audioPath = undefined;
+	}
+
+	/** The journal entry of the recording that is running (see core/recording). */
+	private writeJournal(): void {
+		if (!this.target) return;
+		this.plugin.vault.journal().write({
+			audioPath: this.audioPath ?? "",
+			notePath: this.target.path,
+			...(this.target.parentHeading ? { parentHeading: this.target.parentHeading } : {}),
+			course: this.course,
+			date: this.date,
+			transcribedSec: this.pipeline?.progress.transcribedSec ?? 0,
+		});
+		this.journalOpen = true;
 	}
 
 	private async flushPartial(): Promise<void> {
-		if (this.segments.length === 0 || !this.target) return;
+		if ((this.segments.length === 0 && this.gaps.length === 0) || !this.target) return;
 		await this.writeTranscript().catch(() => undefined);
 	}
 
 	private async writeTranscript(): Promise<void> {
 		if (!this.target) return;
+		const live = this.status === "recording" || this.status === "paused";
+		// What the note is about to hold: after a crash, everything from here on is "not transcribed".
+		const transcribedSec = this.pipeline?.progress.transcribedSec ?? 0;
 		const lines: string[] = [];
 		if (this.priorTranscript) lines.push(this.priorTranscript, "");
 		if (this.audioPath) lines.push(`![[${this.audioPath.split("/").pop() ?? this.audioPath}]]`, "");
-		if (this.segments.length > 0 || this.marks.length > 0) lines.push(renderTranscript(this.segments, { marks: this.marks, markQuestions: this.plugin.settings.detectQuestions }));
+		if (this.segments.length > 0 || this.marks.length > 0 || this.gaps.length > 0) {
+			lines.push(renderTranscript(this.segments, { marks: this.marks, gaps: this.gaps, markQuestions: this.plugin.settings.detectQuestions }));
+		} else if (live && this.audioPath) lines.push("_Recording…_");
 		else if (!this.priorTranscript) lines.push("_Nothing was transcribed._");
 		await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, lines.join("\n"), "replace");
+		if (live && this.journalOpen) {
+			const entry = this.plugin.vault.journal().read();
+			if (entry) this.plugin.vault.journal().write({ ...entry, transcribedSec });
+		}
 	}
 
 	private clearTimers(): void {
@@ -569,6 +736,8 @@ export function cleanTranscript(section: string, keepEmbeds: boolean): string {
 			const t = line.trim();
 			if (/^_[^_]*_$/.test(t)) return false;
 			if (!keepEmbeds && /^!\[\[[^\]]*\]\]$/.test(t)) return false;
+			// "Not transcribed" lines are for the reader; a model would summarize them as lecture content.
+			if (!keepEmbeds && gapOfLine(t)) return false;
 			return true;
 		})
 		// Slide links added by alignment are navigation, not lecture content.
