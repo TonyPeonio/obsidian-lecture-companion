@@ -201,8 +201,8 @@ const LEAD = "(?:(?:at|around|from|timestamp|time|t)\\s*[:=]?\\s*)?";
 const IN_BRACKETS = new RegExp(`[\\[【]\\s*${LEAD}(${TIME}(?:\\s*(?:,|;|-|–|—|to|and|&)\\s*${TIME})*)\\s*[\\]】]`, "gi");
 /** A time, or a range of two, in round or curly brackets. */
 const IN_PARENS = new RegExp(`[(（{]\\s*${LEAD}(${TIME})(?:\\s*(?:-|–|—|to)\\s*${TIME})?\\s*[)）}]`, "gi");
-/** A bare time that ends a line: "… — 12:40", "… at 12:40." */
-const BARE_END = new RegExp(`(?:\\s*[-–—,;]\\s*|\\s+(?:at|@)\\s+|\\s+)(${TIME})(\\.?)\\s*$`, "i");
+/** A bare time, or a range of two (the start is taken, as in brackets), that ends a line: "… — 12:40", "… at 12:40.", "… 12:40-13:05" */
+const BARE_END = new RegExp(`(?:\\s*[-–—,;]\\s*|\\s+(?:at|@)\\s+|\\s+)(${TIME})(?:\\s*(?:-|–|—|to)\\s*${TIME})?(\\.?)\\s*$`, "i");
 
 function secondsOf(time: string): number {
 	const n = time.split(":").map(Number);
@@ -260,11 +260,48 @@ export interface NotesJudgement {
 	cited: number;
 }
 
+const indentOf = (line: string): number => /^\s*/.exec(line)?.[0].length ?? 0;
+
+/**
+ * Counts the bullets of a part's notes and those that cite a time. A bullet is a list line that
+ * is not indented under another one; the lines indented under it (the rest of a wrapped bullet,
+ * bullets nested under it) belong to it, so a timestamp on any of them cites the bullet and a
+ * nested bullet without one of its own does not count as uncited: in the summary those lines
+ * stay with their bullet (`mergePartNotes`).
+ */
 export function judgeNotes(notes: string): NotesJudgement {
-	const lines = notes.split("\n").filter((l) => l.trim() && !/^\s*#{1,6}\s/.test(l) && !FENCE.test(l));
-	const bullets = lines.filter((l) => BULLET.test(l));
-	const items = bullets.length > 0 ? bullets : lines;
-	return { items: items.length, cited: items.filter((l) => CITATION.test(l)).length };
+	const lines = notes.split("\n").filter((l) => l.trim() && !FENCE.test(l));
+	const isHeading = (l: string): boolean => /^\s*#{1,6}\s/.test(l);
+	if (!lines.some((l) => BULLET.test(l))) {
+		const text = lines.filter((l) => !isHeading(l));
+		return { items: text.length, cited: text.filter((l) => CITATION.test(l)).length };
+	}
+	let items = 0;
+	let cited = 0;
+	/** Indentation of the bullet the next indented lines belong to; -1 when there is none. */
+	let top = -1;
+	let uncited = false;
+	for (const line of lines) {
+		if (isHeading(line)) {
+			top = -1;
+			continue;
+		}
+		const indent = indentOf(line);
+		if (BULLET.test(line) && (top < 0 || indent <= top)) {
+			items++;
+			top = indent;
+			uncited = !CITATION.test(line);
+			if (!uncited) cited++;
+		} else if (top >= 0 && indent > top) {
+			if (uncited && CITATION.test(line)) {
+				cited++;
+				uncited = false;
+			}
+		} else {
+			top = -1; // a line of prose between the bullets
+		}
+	}
+	return { items, cited };
 }
 
 /**
@@ -323,6 +360,8 @@ const TERMS_SECTION = "Terms and definitions";
  * first definition in lecture order is kept, where the term was introduced, and the later ones
  * are left out. One exception: when the kept definition cites no time and a later one does, the
  * later one takes its place, so the definition in the summary can be looked up in the transcript.
+ * A bullet nested under another one (indented deeper) goes with that bullet, kept or left out,
+ * and is not compared with anything.
  * A part whose notes hold no list line and nothing under a known heading (the model answered in
  * prose) is not dropped: its lines go under the first section as they are, or that stretch of
  * the lecture would be missing from the summary without a word.
@@ -342,6 +381,8 @@ export function mergePartNotes(notes: string[], sections: readonly string[]): st
 		let keeping = false;
 		/** The bullet that indented lines below it continue. */
 		let bullet: Entry | null = null;
+		/** Indentation of the last bullet that is not nested under another one (kept or left out); -1 when there is none. */
+		let top = -1;
 		/** What this part adds, as [section, line]; `read` counts its lines taken as notes (kept, or left out as repeats). */
 		const own: [string, Entry][] = [];
 		const loose: [string, Entry][] = [];
@@ -356,10 +397,16 @@ export function mergePartNotes(notes: string[], sections: readonly string[]): st
 				current = named ?? null;
 				keeping = false;
 				bullet = null;
+				top = -1;
 				continue;
 			}
 			loose.push([main, { text: line }]);
-			if (BULLET.test(line)) {
+			// A bullet nested under another one is part of that bullet, like any indented line below:
+			// it goes where its bullet goes and is left out with it, and it is never read as a term
+			// of its own ("  - Example: …" under two different terms is not one term defined twice).
+			const nested = top >= 0 && indentOf(line) > top;
+			if (BULLET.test(line) && !nested) {
+				top = indentOf(line);
 				read++;
 				const term = current === TERMS_SECTION ? termKey(line) : null;
 				const defined = term ? terms.get(term) : undefined;
@@ -392,6 +439,7 @@ export function mergePartNotes(notes: string[], sections: readonly string[]): st
 				continue;
 			}
 			bullet = null;
+			top = -1;
 			if (current === null) {
 				keeping = false; // prose outside the known sections
 			} else {

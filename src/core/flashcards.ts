@@ -223,7 +223,15 @@ export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig,
 	const answered = new Set(cards.map((c) => c.question));
 	const open = questions.filter((q) => !answered.has(cardText(q)));
 	if (open.length === 0) return cards;
-	const more = pairFlashcards(open, parseFlashcardAnswers(await ask(buildNotesFlashcardMessages(input, notes, open, cfg.numCtx))));
+	let reply: string;
+	try {
+		reply = await ask(buildNotesFlashcardMessages(input, notes, open, cfg.numCtx));
+	} catch (err) {
+		// Stop ends it. Any other failure of the second call must not cost the cards the first call made.
+		if (signal?.aborted || (err instanceof Error && err.name === "AbortError") || cards.length === 0) throw err;
+		return cards;
+	}
+	const more = pairFlashcards(open, parseFlashcardAnswers(reply));
 	// Back in the order of the questions.
 	const byQuestion = new Map([...cards, ...more].map((c) => [c.question, c]));
 	return questions.flatMap((q) => {

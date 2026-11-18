@@ -438,7 +438,9 @@ const PREVIOUS_NOTES_CHARS = 1500;
 export function buildPartRetryMessages(input: SummaryInput, part: PlannedPart, index: number, count: number, previous: string, numCtx: number): ChatMessage[] {
 	const first = buildPartMessages(input, part, index, count);
 	const [system, user] = first;
-	if (part.fromSec === null || !previous.trim() || !system || !user) return first;
+	const j = judgeNotes(previous);
+	// Headings with nothing under them are an empty answer too: there is no bullet to count.
+	if (part.fromSec === null || j.items === 0 || !system || !user) return first;
 	const room = Math.min(PREVIOUS_NOTES_CHARS, Math.floor(contextBudgetChars(numCtx) / 20));
 	const shown: string[] = [];
 	let length = 0;
@@ -448,7 +450,6 @@ export function buildPartRetryMessages(input: SummaryInput, part: PlannedPart, i
 		length += line.length + 1;
 	}
 	const cut = shown.length < previous.trim().split("\n").length;
-	const j = judgeNotes(previous);
 	return [
 		system,
 		user,
@@ -496,15 +497,18 @@ export interface SummaryProgress {
 	/** The stretch of the lecture the part covers (first and last paragraph marker). */
 	fromSec: number | null;
 	toSec: number | null;
-	/** The part is being read a second time: its first notes came back with too few timestamps. */
+	/** The part is being read a second time: its first notes came back empty or with too few timestamps. */
 	again?: boolean;
+	/** With `again`: the first answer held no notes at all (else it had too few timestamps). */
+	empty?: boolean;
 }
 
-/** "Reading part 2 of 3 (48:12 to 1:36:02)" / "Reading part 2 of 3 again (…): the first notes had too few timestamps" / "Merging the notes on 3 parts into one summary". */
+/** "Reading part 2 of 3 (48:12 to 1:36:02)" / "Reading part 2 of 3 again (…): the first notes had too few timestamps" / "… again (…): the first answer was empty" / "Merging the notes on 3 parts into one summary". */
 export function progressLabel(p: SummaryProgress): string {
 	if (p.step === "merge") return `Merging the notes on ${p.parts} parts into one summary`;
 	const range = rangeLabel(p);
-	return `Reading part ${p.part} of ${p.parts}${p.again ? " again" : ""}${range ? ` (${range})` : ""}${p.again ? ": the first notes had too few timestamps" : ""}`;
+	const why = p.again ? (p.empty ? ": the first answer was empty" : ": the first notes had too few timestamps") : "";
+	return `Reading part ${p.part} of ${p.parts}${p.again ? " again" : ""}${range ? ` (${range})` : ""}${why}`;
 }
 
 export interface SummaryResult {
@@ -533,6 +537,9 @@ export interface SummaryResult {
  * model is shown its answer and told what is missing); the better of the two answers is kept (`betterNotes`), and when that one still
  * falls short the summary says so at its end. A part of a transcript without paragraph markers
  * has nothing to cite and is asked again only when it came back empty.
+ * A part is asked for at most twice, so a summary in N parts makes at most 2N + 1 calls. When the
+ * second request fails for another reason than Stop, the first answer is kept and the summary
+ * goes on; Stop (the signal) rejects with the client's AbortError at whichever request is running.
  */
 export async function summarizeLectureDetailed(
 	client: ChatClient,
@@ -571,21 +578,35 @@ export async function summarizeLectureDetailed(
 		const part = plan.parts[i];
 		if (!part) continue;
 		const progress = { step: "part" as const, part: i + 1, parts: count, fromSec: part.fromSec, toSec: part.toSec };
-		const ask = async (messages: ChatMessage[]): Promise<string> => normalizeCitations(stripOuterFence(await chat(messages, false)), part.text);
+		const ask = async (messages: ChatMessage[]): Promise<string> => {
+			const text = normalizeCitations(stripOuterFence(await chat(messages, false)), part.text);
+			// Headings with nothing under them are no notes: nothing of them would reach the summary.
+			return judgeNotes(text).items === 0 ? "" : text;
+		};
 		// A part without paragraph markers has no timestamp to cite: only an empty answer is short of anything.
 		const short = (text: string): boolean => (part.fromSec === null ? !text : notesLackCitations(judgeNotes(text)));
 		onProgress?.(progress);
 		let notes = await ask(buildPartMessages(input, part, i, count));
+		/** Why the second request gave no answer, when it failed. */
+		let failed = "";
 		if (short(notes)) {
 			askedAgain.push(i + 1);
-			onProgress?.({ ...progress, again: true });
-			notes = betterNotes(notes, await ask(buildPartRetryMessages(input, part, i, count, notes, cfg.numCtx)));
+			onProgress?.({ ...progress, again: true, empty: !notes });
+			try {
+				notes = betterNotes(notes, await ask(buildPartRetryMessages(input, part, i, count, notes, cfg.numCtx)));
+			} catch (err) {
+				// Stop ends the summary here. Any other failure of the second request must not cost the
+				// first answer, which is in hand: it is kept, and the summary says what happened.
+				if (signal?.aborted || (err instanceof Error && err.name === "AbortError") || !notes) throw err;
+				failed = err instanceof Error ? err.message : String(err);
+			}
 		}
 		if (!notes) {
 			omissions.push(`The model returned no notes for ${partHeading(i, count, part)}, so that stretch is missing from the summary.`);
 		} else if (short(notes)) {
 			const j = judgeNotes(notes);
-			omissions.push(`Timestamps: ${j.items - j.cited} of the ${j.items} ${j.items === 1 ? "line" : "lines"} of notes on ${partHeading(i, count, part)} cite no time, also after asking the model a second time; they are in the summary as the model wrote them.`);
+			const second = failed ? `and the second request for this part failed (${failed})` : "also after asking the model a second time";
+			omissions.push(`Timestamps: ${j.items - j.cited} of the ${j.items} ${j.items === 1 ? "line" : "lines"} of notes on ${partHeading(i, count, part)} cite no time, ${second}; they are in the summary as the model wrote them.`);
 		}
 		partNotes.push(notes);
 	}

@@ -405,8 +405,19 @@ committed; the sum2 rows are the code as committed.
 
 Range of the three runs of the committed code: 6 to 7 calls, 71 to 91.9 s, 126 to 137 bullets
 of which 0 to 1 without a timestamp, 96.0% to 97.1% of the citations supported (121/126 to
-133/137), every third of the lecture cited (49 to 57, 27 to 28, 48 to 53 citations), no term
-defined more than once. What this does and does not show:
+133/137), every third of the lecture cited (49 to 57, 27 to 28, 48 to 53 citations, of which
+47 to 57, 24 to 26 and 45 to 52 supported), no term defined more than once. What this does and
+does not show:
+
+- "Defined more than once" is counted with the key the join uses (`termKey`), so it cannot see
+  what the join misses. In sum2-b "eigenfunctions" [1:42:08] and "eigenfunction" [2:17:55] are
+  two bullets, and so are "wave function" [1:40:39] and "wave function (psi)" [2:05:32]. In the
+  same summary the key points of part 4 end with [2:28:37] followed by [2:25:42]: the order
+  inside a part is the model's.
+- These runs were made on commit 65088ce. The review commit after it (bullets with indented
+  lines under them, headings with nothing under them, a second request that fails, a bare range
+  at the end of a bullet) was not run against the model: the three saved summaries hold no
+  indented line and no empty section, but the first answers that were replaced were not saved.
 
 - The first answer for part 2 fell short in all three runs (and in sum2-rule-a and -c and in
   merged-summary: 6 of the 8 runs of this layout), for part 1 in one. This part of this

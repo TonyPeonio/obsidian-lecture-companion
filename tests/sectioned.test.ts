@@ -477,7 +477,9 @@ describe("notes on a part that come back short of timestamps", () => {
 	const againOf = (req: ChatRequest | undefined): boolean => (req?.messages.length ?? 0) > 2;
 
 	it("counts the bullets that cite a time and asks again under three quarters", () => {
-		expect(judgeNotes("### Key points\n- a [0:10]\n- b\n  continued [0:20]\n1. c [1:02:03]\n\nclosing remark")).toEqual({ items: 3, cited: 2 });
+		// A timestamp on the indented second line of a bullet cites that bullet (tests/sectioned-review.test.ts).
+		expect(judgeNotes("### Key points\n- a [0:10]\n- b\n  continued [0:20]\n1. c [1:02:03]\n\nclosing remark")).toEqual({ items: 3, cited: 3 });
+		expect(judgeNotes("### Key points\n- a [0:10]\n- b\n  continued\n1. c [1:02:03]\n\nclosing remark [0:30]")).toEqual({ items: 3, cited: 2 });
 		// Without a list the lines are counted, so prose with timestamps is not taken for uncited notes.
 		expect(judgeNotes("### Key points\nHeaps were derived [1:02:20].\nHomework is due Friday.")).toEqual({ items: 2, cited: 1 });
 		expect(judgeNotes("")).toEqual({ items: 0, cited: 0 });

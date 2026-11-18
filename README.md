@@ -478,7 +478,10 @@ Each part is asked for notes that cite `[mm:ss]`, and the notes are checked as t
 A timestamp written in another form (several in one pair of brackets, a range, round brackets,
 a bare time at the end of a bullet) is rewritten to `[mm:ss]`. When fewer than three quarters
 of a part's bullets cite a time, the model is shown its answer, told how many bullets lack a
-timestamp and asked for that part once more, and the better of the two answers is kept. The
+timestamp and asked for that part once more, and the better of the two answers is kept. A part
+is asked for at most twice, so a summary in N parts makes at most 2N + 1 calls; if the second
+request fails, the first answer is kept. The lines indented under a bullet (the rest of a
+wrapped bullet, bullets nested under it) count with that bullet and stay with it. The
 bullets of all parts are then joined under the usual sections exactly as they were written; a
 bullet that repeats an earlier one word for word is written once, and so is a term that several
 parts define (the first definition is kept, unless it has no timestamp and a later one has).
@@ -539,10 +542,13 @@ Long lectures (`npm run bench:summary`, qwen3.5:9b): a 2 h 30 min transcript bui
 benchmark's transcripts, summarized in parts three times with this code
 (`bench/0.4.0-sum2-a.md`, `-b`, `-c`). The ranges over the three runs: 6 to 7 calls and 71 to
 91.9 s; 126 to 137 bullets (review questions aside), of which 0 to 1 have no timestamp; 121 of
-126 to 133 of 137 citations supported by the transcript at the cited time (96.0% to 97.1%),
-49 to 57 of them in the first third of the lecture, 27 to 28 in the second and 48 to 53 in the
-last; 21 to 24 past 1:55:27, where the single call of 0.3.3 stopped reading; no term defined
-twice among 30 to 35. In every run the notes on the second part first came back with too few
+126 to 133 of 137 citations supported by the transcript at the cited time (96.0% to 97.1%);
+49 to 57 citations in the first third of the lecture, 27 to 28 in the second and 48 to 53 in
+the last (47 to 57, 24 to 26 and 45 to 52 of them supported); 21 to 24 citations (18 to 23
+supported) past 1:55:27, where the single call of 0.3.3 stopped reading; no term defined twice
+among 30 to 35 by the comparison the join itself makes (in `-b`, "eigenfunctions" and
+"eigenfunction" are still two bullets, and so are "wave function" and "wave function (psi)").
+In every run the notes on the second part first came back with too few
 timestamps and were asked for again (in one run those on the first part too), and the second
 answer had them. That single call took 23.1 s in an earlier run and cited 40 places, all
 supported, none past 1:55:27 (`bench/0.3.3-merged-summary.md`).
