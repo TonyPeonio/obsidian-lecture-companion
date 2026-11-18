@@ -430,6 +430,15 @@ does not show:
   for the three runs that did not ask.
 - The stretch 3:10 to 37:47 is uncited in every run: the first part is cited only in its first
   three minutes, as before (see below). Asking again does not look at where the citations fall.
+  Looked at afterwards in the saved files, no model run: the measurement counts correctly. The
+  transcript (`.bench-cache/summary-long/sum2-a/transcript.md`) has 56 paragraph markers in
+  that stretch, 4:03 to 37:07, and every citation in `part-1.md` of sum2-a, -b and -c (37, 39
+  and 30 of them) is one of the first five markers, 0:00, 0:48, 1:34, 2:21 and 3:10; the next
+  time any run cites is 37:47, the first paragraph of part 2. The 56 paragraphs are nine more
+  readings of the same cs lecture (they begin at 4:03, 6:44, 10:08, 14:11, 18:16, 22:56, 26:59,
+  29:40 and 33:04; a tenth begins at 37:07), so the model noted the repeated lecture once, where
+  it first heard it. What it does with 34 minutes of new material in one part cannot be read
+  from this transcript; no prompt was changed for it.
 - Three runs are the sample. Citation counts between two rows differ by as much as between two
   runs of the same row.
 

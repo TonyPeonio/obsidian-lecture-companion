@@ -454,7 +454,8 @@ a **remote whisper-server URL**, no process is started and that server is used i
 - **Obsidian crashes or quits during a lecture.** At the next start the plugin finds the
   recording that was never closed, adds a line to the transcript that says from where on
   nothing was transcribed (`**[52:10]** ⚠ Not transcribed (52:10–end)`) and says so in one
-  notice. Disabling or updating the plugin during a recording stops and saves it.
+  notice. Disabling or updating the plugin during a recording stops and saves it; after that
+  nothing more is started, no summary either.
 - **A request to Whisper fails twice.** The chunk is not dropped silently: the transcript gets
   `**[12:30]** ⚠ Not transcribed (12:30–12:50)`, one line for several chunks in a row.
   Summaries, translations and slide links ignore these lines.
@@ -463,7 +464,10 @@ a **remote whisper-server URL**, no process is started and that server is used i
   saved audio: with *Keep the audio* off the lines are still written, but there is nothing to
   transcribe from. A stretch is sent in whole seconds, widened outwards, so up to a second of
   audio on either side is sent again and a word at an edge can appear twice. A stretch that
-  fails again stays marked.
+  fails again stays marked, and so does one that is too quiet to be sent: a line is removed
+  without text only when Whisper heard the audio and found nothing said in it. A second
+  recording in the same note made without *Keep the audio* has no audio to fill its lines from;
+  they are left as they are.
 
 None of this has been tried in a real Obsidian yet; it is covered by unit tests against a fake
 recorder, file and vault. `release-notes/0.4.0.md` lists what to try by hand.
