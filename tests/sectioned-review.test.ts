@@ -3,11 +3,11 @@
 // "model" here is a function; nothing in this file was seen from a real model.
 
 import { describe, expect, it } from "vitest";
-import { generateFlashcards } from "../src/core/flashcards";
+import { generateFlashcards, thinNotes } from "../src/core/flashcards";
 import { formatTimestamp } from "../src/core/notes";
 import type { ChatClient, ChatRequest } from "../src/core/ollama";
-import { betterNotes, judgeNotes, mergePartNotes, normalizeCitations, notesLackCitations, termKey } from "../src/core/sectioned";
-import { buildPartMessages, buildPartRetryMessages, planSummary, progressLabel, summarizeLectureDetailed, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
+import { betterNotes, judgeNotes, mergePartNotes, normalizeCitations, notesLackCitations, termKey, trimNotesToBudget } from "../src/core/sectioned";
+import { buildPartMessages, buildPartRetryMessages, planSummary, progressLabel, summarizeLectureDetailed, tooShortToSummarize, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
 
 /** A transcript with one paragraph every 20 seconds, about 290 characters each. */
 function lecture(hours: number): string {
@@ -204,6 +204,98 @@ describe("bullets nested under a bullet, and bullets wrapped onto a second line"
 		// The same nested bullet under two different key points stays under both.
 		const points = "### Key points\n- Dijkstra [0:20]\n  - see the textbook\n- Bellman-Ford [1:40]\n  - see the textbook";
 		expect(mergePartNotes([points], SECTIONS)).toBe(points);
+	});
+});
+
+describe("notes with nested bullets that do not fit: a bullet goes or stays with the lines indented under it", () => {
+	/** `- parent NN [t]` with `children` bullets nested under each. */
+	const nestedNotes = (parents: number, children: number): string =>
+		["### Key points", ...Array.from({ length: parents }, (_, i) => [`- parent ${String(i).padStart(2, "0")} of the lecture [${formatTimestamp(i * 60)}]`, ...Array.from({ length: children }, (_, k) => `  - detail ${k} of parent ${String(i).padStart(2, "0")}`)]).flat(), "### Terms and definitions", "- **T** — d [0:10]"].join("\n");
+
+	/** Every nested line of `text` stands under its own parent, and every parent has all of its nested lines. */
+	function intact(text: string, children: number): void {
+		const lines = text.split("\n");
+		lines.forEach((line, at) => {
+			const detail = /^ {2}- detail (\d) of parent (\d\d)$/.exec(line);
+			if (detail) {
+				// The lines above it, up to its parent, are the details before it.
+				expect(lines[at - 1 - Number(detail[1])]).toMatch(new RegExp(`^- parent ${detail[2]} `));
+				return;
+			}
+			const parent = /^- parent (\d\d) /.exec(line);
+			if (parent) for (let k = 0; k < children; k++) expect(lines[at + 1 + k]).toBe(`  - detail ${k} of parent ${parent[1]}`);
+		});
+	}
+
+	it("trimNotesToBudget drops a bullet with everything nested under it, not its last nested bullets alone", () => {
+		const text = nestedNotes(4, 3);
+		// Room for all but 30 characters: one nested bullet would do, and its parent would be left with two of three.
+		const trimmed = trimNotesToBudget([text], text.length - 30);
+		const kept = trimmed.notes[0] ?? "";
+		expect(kept.length).toBeLessThanOrEqual(text.length - 30);
+		intact(kept, 3);
+		expect(kept).toContain("- parent 02 of the lecture [2:00]\n  - detail 0 of parent 02\n  - detail 1 of parent 02\n  - detail 2 of parent 02");
+		expect(kept).not.toContain("parent 03");
+		expect(kept).toContain("- **T** — d [0:10]");
+		// Counted as list lines, as before: the bullet and its three.
+		expect(trimmed).toMatchObject({ totalBullets: 17, droppedBullets: 4, droppedChars: 0 });
+		// Without nested bullets nothing changes: a wrapped line goes with its bullet, the others stay.
+		const flat = "### Key points\n- a [0:10]\n- b [0:20]\n  wrapped onto a second line\n### Terms and definitions\n- **T** — d [0:10]";
+		expect(trimNotesToBudget([flat], flat.length - 10).notes[0]).toBe("### Key points\n- a [0:10]\n### Terms and definitions\n- **T** — d [0:10]");
+	});
+
+	it("thinNotes leaves out a bullet with everything nested under it: no nested line lands under another bullet", () => {
+		const text = nestedNotes(40, 1);
+		const thin = thinNotes(text, text.length / 2);
+		expect(thin.length).toBeLessThanOrEqual(text.length / 2);
+		intact(thin, 1);
+		const kept = [...thin.matchAll(/^- parent (\d\d)/gm)].map((m) => Number(m[1]));
+		// Still at even intervals over the whole lecture.
+		expect(kept.length).toBeGreaterThan(12);
+		expect(kept[0]).toBeLessThan(5);
+		expect(kept[kept.length - 1]).toBeGreaterThan(35);
+		expect(thin).toContain("### Terms and definitions");
+		// A bullet that is kept keeps the line it was wrapped onto.
+		const wrapped = `### Key points\n${Array.from({ length: 20 }, (_, i) => `- point ${String(i).padStart(2, "0")} of the lecture\n  wrapped line of ${String(i).padStart(2, "0")}`).join("\n")}`;
+		const thinned = thinNotes(wrapped, wrapped.length / 2).split("\n");
+		thinned.forEach((line, at) => {
+			const point = /^- point (\d\d)/.exec(line);
+			if (point) expect(thinned[at + 1]).toBe(`  wrapped line of ${point[1]}`);
+		});
+		expect(thinned.filter((l) => l.startsWith("  wrapped")).length).toBe(thinned.filter((l) => l.startsWith("- point")).length);
+	});
+
+	it("a long meeting: nested bullets stay under their bullet in every section, action items included", async () => {
+		const notes = (req: ChatRequest): string =>
+			`### Discussion\n- topic of part ${partNo(req)} [${firstMarker(req)}]\n  - a detail of it\n### Action items\n- [ ] **Ana** — send the minutes of part ${partNo(req)} [${firstMarker(req)}]\n  - by Friday`;
+		const closing = "### In one sentence\nA long meeting.\n### Overview\nIt went on for three hours.";
+		const { client, requests } = fakeClient((req) => (partNo(req) === 0 ? closing : notes(req)));
+		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, kind: "meeting", transcript: lecture(3) });
+		expect(requests.map(partNo)).toEqual([1, 2, 3, 4, 0]);
+		expect(result).toMatchObject({ calls: 5, parts: 4, askedAgain: [], omissions: [] });
+		const sections = result.text.split("\n\n");
+		expect(sections.slice(0, 2)).toEqual(["### In one sentence\nA long meeting.", "### Overview\nIt went on for three hours."]);
+		expect(sections[2]?.split("\n").filter((l) => !l.startsWith("- topic"))).toEqual(["### Discussion", "  - a detail of it", "  - a detail of it", "  - a detail of it", "  - a detail of it"]);
+		expect(sections[2]?.split("\n").filter((_, i) => i % 2 === 1).map((l) => l.slice(0, 19))).toEqual([1, 2, 3, 4].map((n) => `- topic of part ${n} [`));
+		expect(sections[3]?.split("\n").map((l) => l.replace(/ \[[\d:]+\]$/, ""))).toEqual(["### Action items", ...[1, 2, 3, 4].flatMap((n) => [`- [ ] **Ana** — send the minutes of part ${n}`, "  - by Friday"])]);
+		// The last call read the notes as they are: they fit.
+		expect(userOf(requests[4])).toContain("- [ ] **Ana** — send the minutes of part 4 [");
+	});
+
+	it("a lecture shorter than one minute is read in one call, and its notes are neither trimmed nor thinned", async () => {
+		const short = ["**[0:00]** ", "**[0:20]** ", "**[0:40]** "].map((m, i) => `${m}Paragraph ${i}. ${"The lecturer explains the topic in some detail. ".repeat(5)}`.trim()).join("\n\n");
+		const answer = "### In one sentence\nA short lecture.\n\n### Key points\n- the topic [0:20]\n  - in some detail [0:40]";
+		const { client, requests } = fakeClient(() => answer);
+		expect(planSummary({ ...BASE, transcript: short }, 2048).mode).toBe("single");
+		const result = await summarizeLectureDetailed(client, { ...CFG, numCtx: 2048 }, { ...BASE, transcript: short });
+		expect(requests).toHaveLength(1);
+		expect(result).toMatchObject({ text: answer, calls: 1, parts: 1, omissions: [], askedAgain: [] });
+		expect(judgeNotes(answer.split("\n\n")[1] ?? "")).toEqual({ items: 1, cited: 1 });
+		expect(trimNotesToBudget([answer], 4000).notes).toEqual([answer]);
+		expect(thinNotes(answer, 4000)).toBe(answer);
+		// Under 45 seconds it is not summarized at all, and the user is told why.
+		expect(tooShortToSummarize(short)).toBeNull();
+		expect(tooShortToSummarize(short.split("\n\n").slice(0, 2).join("\n\n"))).toMatch(/^Transcript too short to summarize/);
 	});
 });
 

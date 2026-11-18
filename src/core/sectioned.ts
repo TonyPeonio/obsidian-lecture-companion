@@ -260,7 +260,8 @@ export interface NotesJudgement {
 	cited: number;
 }
 
-const indentOf = (line: string): number => /^\s*/.exec(line)?.[0].length ?? 0;
+/** How far a line is indented, in characters. */
+export const indentOf = (line: string): number => /^\s*/.exec(line)?.[0].length ?? 0;
 
 /**
  * Counts the bullets of a part's notes and those that cite a time. A bullet is a list line that
@@ -509,11 +510,15 @@ export function trimNotesToBudget(notes: string[], maxChars: number): TrimmedNot
 		const length = (): number => lines.reduce((n, l) => n + l.length + 1, -1);
 		while (length() > share) {
 			// The section (run of lines after a heading) with the most bullets gives up its last one.
+			// A bullet nested under another one (indented deeper, as in `judgeNotes` and
+			// `mergePartNotes`) is part of that bullet: it is not counted and not taken out on its own.
 			let best = -1;
 			let bestCount = 0;
 			let last = -1;
 			let count = 0;
 			let lastOfBest = -1;
+			/** Indentation of the last bullet that is not nested under another one; -1 when there is none. */
+			let top = -1;
 			for (let i = 0; i <= lines.length; i++) {
 				const line = lines[i];
 				if (line === undefined || /^\s*#{1,6}\s/.test(line)) {
@@ -524,17 +529,24 @@ export function trimNotesToBudget(notes: string[], maxChars: number): TrimmedNot
 					}
 					count = 0;
 					last = -1;
+					top = -1;
 					continue;
 				}
 				if (BULLET.test(line)) {
+					if (top >= 0 && indentOf(line) > top) continue;
+					top = indentOf(line);
 					count++;
 					last = i;
+				} else if (/^\S/.test(line)) {
+					top = -1; // a line of prose between the bullets
 				}
 			}
 			if (best < 0 || lastOfBest < 0) break;
-			// A bullet's continuation lines (indented text under it) go with it.
+			// What is indented under the bullet goes with it: the lines it was wrapped onto and the
+			// bullets nested under it, so none of them is left under the bullet before.
+			const own = indentOf(lines[lastOfBest] ?? "");
 			let end = lastOfBest + 1;
-			while (end < lines.length && /^\s+\S/.test(lines[end] ?? "") && !BULLET.test(lines[end] ?? "")) end++;
+			while (end < lines.length && /^\s+\S/.test(lines[end] ?? "") && (!BULLET.test(lines[end] ?? "") || indentOf(lines[end] ?? "") > own)) end++;
 			lines.splice(lastOfBest, end - lastOfBest);
 		}
 		lines = dropEmptyHeadings(lines);

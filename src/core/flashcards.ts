@@ -7,7 +7,7 @@
 import { extractCitations } from "./faithfulness";
 import { sectionBody } from "./notes";
 import type { ChatClient, ChatMessage } from "./ollama";
-import { contextBudgetChars, timeRange } from "./sectioned";
+import { contextBudgetChars, indentOf, timeRange } from "./sectioned";
 import { fitToContext, stripThinkTags, type SummaryConfig } from "./summarize";
 
 export const SECTION_FLASHCARDS = "Flashcards";
@@ -94,20 +94,32 @@ export function summaryNotes(summary: string): string {
 const LIST_LINE = /^\s*(?:[-*+]|\d+[.)])\s+/;
 
 /**
- * Makes notes fit `maxChars` by leaving out bullets at even intervals (and the indented lines
- * under any bullet), so every section and every stretch of the lecture keeps some: the bullets
- * of a section are in lecture order, and cutting its end would again drop the end of the lecture.
+ * Makes notes fit `maxChars` by leaving out bullets at even intervals, so every section and every
+ * stretch of the lecture keeps some: the bullets of a section are in lecture order, and cutting
+ * its end would again drop the end of the lecture. A bullet is left out or kept together with
+ * what is indented under it (the lines it was wrapped onto, the bullets nested under it): counted
+ * on its own, a nested bullet could stay when its bullet went and would then read as a detail of
+ * the bullet before.
  */
 export function thinNotes(notes: string, maxChars: number): string {
 	if (notes.length <= maxChars) return notes;
 	const lines = notes.split("\n");
 	for (let keep = 0.9; keep > 0.02; keep *= 0.9) {
 		let i = 0;
+		/** Indentation of the bullet the indented lines below belong to (-1: none), and whether it is kept. */
+		let top = -1;
+		let kept = true;
 		const text = lines
 			.filter((l) => {
-				if (!LIST_LINE.test(l)) return !/^\s+\S/.test(l);
+				if (top >= 0 && l.trim() && indentOf(l) > top) return kept;
+				if (!LIST_LINE.test(l)) {
+					if (l.trim()) top = -1;
+					return !/^\s+\S/.test(l);
+				}
 				i++;
-				return Math.floor(i * keep) > Math.floor((i - 1) * keep);
+				top = indentOf(l);
+				kept = Math.floor(i * keep) > Math.floor((i - 1) * keep);
+				return kept;
 			})
 			.join("\n");
 		if (text.length <= maxChars) return text;
