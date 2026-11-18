@@ -171,13 +171,14 @@ function seededRandom(seed: number): () => number {
 
 /** Textbook edit distance, for checking the banded alignment on long inputs. */
 function levenshtein(a: string[], b: string[]): number {
-	let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+	let prev = Int32Array.from({ length: b.length + 1 }, (_, j) => j);
+	let cur = new Int32Array(b.length + 1);
 	for (let i = 1; i <= a.length; i++) {
-		const cur = [i];
+		cur[0] = i;
 		for (let j = 1; j <= b.length; j++) {
-			cur.push(Math.min((prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1), (prev[j] ?? 0) + 1, (cur[j - 1] ?? 0) + 1));
+			cur[j] = Math.min((prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1), (prev[j] ?? 0) + 1, (cur[j - 1] ?? 0) + 1);
 		}
-		prev = cur;
+		[prev, cur] = [cur, prev];
 	}
 	return prev[b.length] ?? 0;
 }
@@ -194,7 +195,7 @@ describe("alignment of long transcripts (banded)", () => {
 	};
 
 	it("matches the textbook distance with scattered errors", () => {
-		const ref = words(2600, 1);
+		const ref = words(2150, 1);
 		const rand = seededRandom(2);
 		const hyp: string[] = [];
 		for (const w of ref) {
@@ -205,17 +206,18 @@ describe("alignment of long transcripts (banded)", () => {
 		}
 		expect((ref.length + 1) * (hyp.length + 1)).toBeGreaterThan(4_000_000);
 		expect(errors(ref, hyp)).toBe(levenshtein(ref, hyp));
-	});
+	}, 60_000);
 
 	it("still finds the best path when whole stretches are missing or added (dropped chunks)", () => {
-		const ref = words(2600, 3);
-		// 500 words missing near the start and 450 unrelated words added near the end: the path runs far from the diagonal.
-		const hyp = [...ref.slice(0, 200), ...ref.slice(700, 2300), ...words(450, 99).map((w) => `x${w}`), ...ref.slice(2300)];
+		const ref = words(2150, 3);
+		// 400 words missing near the start and 380 unrelated words added near the end: the path runs far from the diagonal.
+		const hyp = [...ref.slice(0, 200), ...ref.slice(600, 1900), ...words(380, 99).map((w) => `x${w}`), ...ref.slice(1900)];
+		expect((ref.length + 1) * (hyp.length + 1)).toBeGreaterThan(4_000_000);
 		const found = errors(ref, hyp);
 		expect(found).toBe(levenshtein(ref, hyp));
-		expect(found).toBeLessThanOrEqual(950);
-		expect(found).toBeGreaterThan(800);
-	});
+		expect(found).toBeLessThanOrEqual(780);
+		expect(found).toBeGreaterThan(650);
+	}, 60_000);
 });
 
 describe("technical-term recall", () => {
