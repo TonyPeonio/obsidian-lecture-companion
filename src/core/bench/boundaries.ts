@@ -16,6 +16,19 @@ export function classifyCut(durationSec: number, maxChunkSec: number, isLast: bo
 	return durationSec >= maxChunkSec - 1e-6 ? "forced" : "pause";
 }
 
+/**
+ * How a chunk ended, as the chunker itself says. A chunk that reached the maximum length with no
+ * pause is a forced cut wherever the chunker then put the cut: it moves it back to a gap between
+ * words, so such a chunk is shorter than the maximum and its length no longer tells. A chunk that
+ * does not say is judged by its length.
+ */
+export function cutKindOf(chunk: { startSec: number; endSec: number; cut?: "pause" | "limit" | "end" }, maxChunkSec: number, isLast: boolean): CutKind {
+	if (isLast) return "end";
+	if (chunk.cut === "limit") return "forced";
+	if (chunk.cut === "pause") return "pause";
+	return classifyCut(chunk.endSec - chunk.startSec, maxChunkSec, false);
+}
+
 export interface BoundaryStats {
 	/** Boundaries of this kind that have transcript text on both sides. */
 	boundaries: number;

@@ -78,6 +78,59 @@ describe("Chunker", () => {
 		expect(chunker.flush()).toBeNull();
 	});
 
+	it("moves a forced cut back to the longest gap between words in the last five seconds, and carries the rest over", () => {
+		const chunker = new Chunker({ minChunkSec: 4, maxChunkSec: 20, silenceCutMs: 700 });
+		// Gaps at 12.0 s (0.5 s, too early), 17.0 s (0.3 s) and 18.8 s (0.15 s); none is a pause of 0.7 s.
+		const pcm = concatFloat32([tone(12), silence(0.5), tone(4.5), silence(0.3), tone(1.5), silence(0.15), tone(6)]);
+		const chunks = feed(chunker, pcm);
+		expect(chunks.length).toBe(1);
+		expect(chunks[0]?.cut).toBe("limit");
+		expect(chunks[0]?.silent).toBe(false);
+		// The middle of the 0.3 s gap, not the limit at 20 s and not the shorter gap nearer to it.
+		expect(chunks[0]?.endSec).toBeCloseTo(17.15, 2);
+		expect(chunks[0]?.pcm.length).toBe(Math.round((chunks[0]?.endSec ?? 0) * RATE));
+		// What followed the gap is the beginning of the next chunk.
+		expect(chunker.bufferedSec).toBeCloseTo(pcm.length / RATE - 17.15, 2);
+		const rest = chunker.flush();
+		expect(rest?.startSec).toBe(chunks[0]?.endSec);
+		expect(rest?.endSec).toBeCloseTo(pcm.length / RATE, 6);
+		expect(rest?.cut).toBe("end");
+		expect(Array.from(rest?.pcm.subarray(0, 4000) ?? [])).toEqual(Array.from(pcm.subarray(chunks[0]?.pcm.length ?? 0, (chunks[0]?.pcm.length ?? 0) + 4000)));
+	});
+
+	it("finds the gap in a noisy room, where no frame is under the silence level", () => {
+		const chunker = new Chunker({ minChunkSec: 4, maxChunkSec: 20, silenceCutMs: 700 });
+		const pcm = concatFloat32([tone(16.4), silence(1.2), tone(8)]);
+		// A hiss 16 dB under the voice, everywhere: the pause at 16.4 to 17.6 s is not silence to the chunker.
+		let seed = 7;
+		for (let i = 0; i < pcm.length; i++) {
+			seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+			pcm[i] = (pcm[i] ?? 0) + 0.06 * (seed / 0x40000000 - 1);
+		}
+		const chunks = feed(chunker, pcm);
+		expect(chunks.map((c) => c.cut)).toEqual(["limit"]);
+		expect(chunks[0]?.endSec).toBeGreaterThan(16.6);
+		expect(chunks[0]?.endSec).toBeLessThan(17.4);
+	});
+
+	it("leaves a forced cut at the maximum when the last seconds have no gap, and when the buffer is silence", () => {
+		const steady = new Chunker({ minChunkSec: 4, maxChunkSec: 10, silenceCutMs: 700 });
+		expect(feed(steady, tone(25)).map((c) => [c.startSec, c.endSec, c.cut])).toEqual([
+			[0, 10, "limit"],
+			[10, 20, "limit"],
+		]);
+		// Silence, then a voice two seconds before the maximum: the silence goes (skipped), the voice stays whole.
+		const late = new Chunker({ minChunkSec: 4, maxChunkSec: 10, silenceCutMs: 700 });
+		const chunks = feed(late, concatFloat32([silence(8), tone(6), silence(1)]));
+		expect(chunks.map((c) => [c.silent, c.cut])).toEqual([
+			[true, "limit"],
+			[false, "pause"],
+		]);
+		expect(chunks[0]?.endSec).toBeGreaterThanOrEqual(5);
+		expect(chunks[0]?.endSec).toBeLessThan(8);
+		expect(chunks[1]?.endSec).toBeCloseTo(14.7, 1);
+	});
+
 	/** A hiss of steady level: every frame has the same loudness. */
 	function hiss(seconds: number, level: number): Float32Array {
 		const out = new Float32Array(Math.round(seconds * RATE));
@@ -102,6 +155,23 @@ describe("Chunker", () => {
 		}
 		// Cut at the pauses, not at the maximum length.
 		expect(chunks.map((c) => Math.round(c.endSec - c.startSec))).toEqual([7, 6, 6]);
+		expect(chunks.map((c) => c.cut)).toEqual(["pause", "pause", "pause"]);
+
+		// The same voice without a pause: cut by the maximum length, between two syllables, and still quiet speech.
+		const runOn = new Chunker({ minChunkSec: 4, maxChunkSec: 20, silenceCutMs: 700 });
+		const forced = feed(runOn, quiet(50));
+		expect(forced.map((c) => [c.silent, c.quiet, c.cut])).toEqual([
+			[false, true, "limit"],
+			[false, true, "limit"],
+		]);
+		for (const c of forced) {
+			expect(c.endSec - c.startSec).toBeLessThanOrEqual(20);
+			expect(c.endSec - c.startSec).toBeGreaterThan(15);
+			// Inside the 0.1 s of nothing that follows every 0.3 s of sound.
+			expect((c.endSec + 1e-6) % 0.4).toBeGreaterThan(0.3 - 0.005);
+		}
+		const tail = runOn.flush();
+		expect([tail?.silent, tail?.quiet, tail?.cut]).toEqual([false, true, "end"]);
 	});
 
 	it("still skips a steady hum, digital silence, and the pause after speech at an ordinary level", () => {

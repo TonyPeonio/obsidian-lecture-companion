@@ -17,6 +17,8 @@ export interface BenchConfig {
 	minChunkSec: number;
 	maxChunkSec: number;
 	silenceCutMs: number;
+	/** How far back from the maximum length a forced cut may be moved to reach a gap between words; absent in results from before that existed (the cut was at the maximum). */
+	seekBackSec?: number;
 	/** Send the course glossary in Whisper's prompt (the "Course vocabulary" setting). */
 	glossary: boolean;
 	/** Characters of the previous transcript sent as prompt. */
@@ -42,7 +44,7 @@ export interface ChunkCounts {
 	total: number;
 	/** Cut at a pause. */
 	pauseCuts: number;
-	/** Cut by force at the maximum length. */
+	/** Cut by force: the maximum length was reached with no pause (the cut itself may have been moved back to a gap between words). */
 	forcedCuts: number;
 	/** Not sent because the chunker judged them silent. */
 	silentSkipped: number;
@@ -371,7 +373,7 @@ export function renderMarkdown(file: BenchFile): string {
 	for (const c of file.configs) {
 		out.push(`## ${c.config.id}`);
 		out.push("");
-		out.push(`Model ${c.config.model}, ${c.config.device}, ${c.config.threads} threads, chunks ${c.config.minChunkSec}-${c.config.maxChunkSec} s, pause ${c.config.silenceCutMs} ms, glossary ${c.config.glossary ? "on" : "off"}, VAD ${c.config.vad ? "on" : "off"}, extra arguments: ${c.config.extraArgs.join(" ") || "none"}. Server ready in ${num(c.serverStartSec)} s, first request ${num(c.warmupSec)} s.`);
+		out.push(`Model ${c.config.model}, ${c.config.device}, ${c.config.threads} threads, chunks ${c.config.minChunkSec}-${c.config.maxChunkSec} s, pause ${c.config.silenceCutMs} ms,${c.config.seekBackSec !== undefined ? ` forced cuts moved back up to ${c.config.seekBackSec} s,` : ""} glossary ${c.config.glossary ? "on" : "off"}, VAD ${c.config.vad ? "on" : "off"}, extra arguments: ${c.config.extraArgs.join(" ") || "none"}. Server ready in ${num(c.serverStartSec)} s, first request ${num(c.warmupSec)} s.`);
 		if (c.warmupError) out.push(`**The first request (two seconds of a tone, no speech) failed: ${c.warmupError}**`);
 		if ((c.serverRestarts ?? 0) > 0) out.push(`**whisper-server exited and had to be started again ${String(c.serverRestarts)} times during this configuration.**`);
 		if (c.cpuBusyBeforePct !== undefined) out.push(`Just before the start the CPU was ${num(c.cpuBusyBeforePct, 0)}% busy${c.gpuBusyBeforePct === null || c.gpuBusyBeforePct === undefined ? "" : ` and the GPU ${num(c.gpuBusyBeforePct, 0)}% busy`} with other programs.`);

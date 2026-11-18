@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeBoundaries, classifyCut, type CutKind, findBrokenWords, quantile, simulateLiveLag, sumBoundaryReports } from "../src/core/bench/boundaries";
+import { analyzeBoundaries, classifyCut, cutKindOf, type CutKind, findBrokenWords, quantile, simulateLiveLag, sumBoundaryReports } from "../src/core/bench/boundaries";
 import { alignWords } from "../src/core/bench/wer";
 
 const REF = "a b c d e f g h i j k l m n o p q r s t".split(" ");
@@ -28,6 +28,15 @@ describe("how a chunk ended", () => {
 		expect(classifyCut(20.1, 20, false)).toBe("forced");
 		expect(classifyCut(7.3, 20, false)).toBe("pause");
 		expect(classifyCut(20, 20, true)).toBe("end");
+	});
+
+	it("is what the chunker says: a forced cut moved back to a gap is shorter than the maximum and still forced", () => {
+		expect(cutKindOf({ startSec: 0, endSec: 17.2, cut: "limit" }, 20, false)).toBe("forced");
+		expect(cutKindOf({ startSec: 0, endSec: 17.2, cut: "pause" }, 20, false)).toBe("pause");
+		expect(cutKindOf({ startSec: 0, endSec: 17.2, cut: "limit" }, 20, true)).toBe("end");
+		// A chunk that does not say is judged by its length, as before.
+		expect(cutKindOf({ startSec: 3, endSec: 23 }, 20, false)).toBe("forced");
+		expect(cutKindOf({ startSec: 3, endSec: 20.2 }, 20, false)).toBe("pause");
 	});
 });
 
