@@ -37,8 +37,16 @@ export interface GapFillResult {
 	filled: number;
 	/** Lines where a request failed again; what did work is written, the rest stays marked. */
 	failedAgain: number;
-	/** Lines left alone because their recording is missing, cannot be decoded, or ends before them. */
+	/**
+	 * Lines left alone because their recording is missing, cannot be decoded, or ends before them
+	 * (also a "from here to the end" line that begins where the recording has already ended).
+	 */
 	noAudio: number;
+	/**
+	 * Lines whose recording ends inside them: what the recording holds is written, and the rest of
+	 * the stretch keeps a line of its own, because nothing says what was said there.
+	 */
+	shortAudio: number;
 	/**
 	 * Lines left alone because nothing of their audio was sent to Whisper: all of it is under the
 	 * level of speech, also judged against the 20 seconds before it. Whether something was said
@@ -51,7 +59,7 @@ export interface GapFillResult {
 /** Transcribes the stretches a Transcript section marks as not transcribed. Does not change the section: see `applyGapFills`. */
 export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapFillResult> {
 	const gaps = findGaps(section);
-	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, unsent: 0, fills: [] };
+	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, shortAudio: 0, unsent: 0, fills: [] };
 	const audio = new Map<string, Float32Array | null>();
 	const rate = deps.sampleRate;
 	for (const [index, gap] of gaps.entries()) {
@@ -69,15 +77,20 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 		const from = Math.floor(gap.start * rate);
 		const to = Number.isFinite(gap.end) ? Math.min(pcm.length, Math.ceil(gap.end * rate)) : pcm.length;
 		if (from >= to) {
-			// "From here to the end" with nothing after it: nothing is missing. A closed range the
-			// recording does not reach is another matter: that audio is not there.
-			if (Number.isFinite(gap.end)) result.noAudio++;
-			else {
-				result.fills.push({ line: gap.text, audio: gap.audio, text: "" });
-				result.filled++;
-			}
+			// The recording does not reach the line: that audio is not there. This holds for "from
+			// here to the end" too. The file is shorter than the transcript only when its last slices
+			// were never written, and then the lecture went on where the file stops: the line is the
+			// only thing that says so, and nothing was heard that could take its place. It stays.
+			result.noAudio++;
 			continue;
 		}
+		// The recording ends inside the stretch (its last slices were never written): what it holds is
+		// transcribed, and the rest keeps a line. A line gives its end in whole seconds, rounded up, and
+		// a decoded file can be a little shorter than what was recorded, so under two seconds is not
+		// counted as missing. The line for the rest begins at the next whole second after the audio,
+		// so that it is not sent again as a stretch of its own the next time.
+		const audioEnd = pcm.length / rate;
+		const rest: TranscriptGap | null = Number.isFinite(gap.end) && gap.end - audioEnd >= SHORT_AUDIO_SEC ? { start: Math.ceil(audioEnd), end: gap.end } : null;
 		const offset = from / rate;
 		/** Cuts the stretch and sends it; `sent` counts the chunks that went to Whisper (silence is skipped unsent). */
 		const transcribeStretch = async (withHistory: boolean): Promise<{ segments: TranscriptSegment[]; failed: TranscriptGap[]; sent: number }> => {
@@ -119,8 +132,9 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 			result.unsent++;
 			continue;
 		}
-		result.fills.push({ line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: run.failed, markQuestions: deps.markQuestions }) });
+		result.fills.push({ line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: rest ? [...run.failed, rest] : run.failed, markQuestions: deps.markQuestions }) });
 		if (run.failed.length > 0) result.failedAgain++;
+		else if (rest) result.shortAudio++;
 		else result.filled++;
 	}
 	return result;
@@ -128,6 +142,8 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 
 /** Seconds of the recording before a stretch that its level is judged against, as while recording (the chunker's own window). */
 const HISTORY_SEC = 20;
+/** A recording that ends this many seconds or more before the end of a line does not hold the end of that stretch. */
+const SHORT_AUDIO_SEC = 2;
 
 /** One sentence for the notice after `fillGaps`. */
 export function gapFillSummary(r: GapFillResult): string {
@@ -136,6 +152,7 @@ export function gapFillSummary(r: GapFillResult): string {
 	const n = (count: number): string => `${count} part${count === 1 ? "" : "s"}`;
 	if (r.filled > 0) parts.push(`${n(r.filled)} transcribed from the recording`);
 	if (r.failedAgain > 0) parts.push(`${n(r.failedAgain)} failed again and ${r.failedAgain === 1 ? "is" : "are"} still marked`);
+	if (r.shortAudio > 0) parts.push(`${n(r.shortAudio)} transcribed as far as the recording goes, the rest ${r.shortAudio === 1 ? "is" : "are"} still marked (the recording ends before the part does)`);
 	if (r.noAudio > 0) parts.push(`${n(r.noAudio)} left as ${r.noAudio === 1 ? "it is" : "they are"} (the recording is missing, cannot be read, or ends before)`);
 	if (r.unsent > 0) parts.push(`${n(r.unsent)} left as ${r.unsent === 1 ? "it is" : "they are"} (the recording is too quiet there to tell speech from silence, so nothing was sent; delete the line if nothing was said)`);
 	return `Missing parts: ${parts.join("; ")}.`;

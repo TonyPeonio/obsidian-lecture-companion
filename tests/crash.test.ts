@@ -340,7 +340,7 @@ describe("fillGaps", () => {
 				return answer(`Chunk at call ${calls}.`);
 			},
 		});
-		expect(result).toMatchObject({ found: 4, filled: 1, failedAgain: 1, noAudio: 2 });
+		expect(result).toMatchObject({ found: 4, filled: 0, failedAgain: 1, noAudio: 3 });
 		const after = applyGapFills(section, result.fills);
 		expect(after.split("\n\n")).toEqual([
 			lost, // no recording above it
@@ -349,9 +349,46 @@ describe("fillGaps", () => {
 			"**[0:10]** ⚠ Not transcribed (0:10–0:20)",
 			"**[0:20]** Chunk at call 4.",
 			"**[8:20]** ⚠ Not transcribed (8:20–8:40)", // the 30 s recording does not reach it
-			// "10:00 to the end" of a recording that ends before 10:00: nothing is missing, the line goes
+			// "10:00 to the end" of a recording that ends before 10:00: nothing was heard that could
+			// take the line's place, so it stays too (it used to be removed and counted as transcribed).
+			"**[10:00]** ⚠ Not transcribed (10:00–end)",
 		]);
-		expect(gapFillSummary(result)).toBe("Missing parts: 1 part transcribed from the recording; 1 part failed again and is still marked; 2 parts left as they are (the recording is missing, cannot be read, or ends before).");
+		expect(gapFillSummary(result)).toBe("Missing parts: 1 part failed again and is still marked; 3 parts left as they are (the recording is missing, cannot be read, or ends before).");
+	});
+
+	it("keeps a line for the rest of a stretch when the recording ends inside it", async () => {
+		// 0:17–0:40 was not transcribed, and the audio file holds 24.4 s: its last slices were never written.
+		const section = ["![[rec.webm]]", "", "**[0:00]** Before.", "", gapLine({ start: 17, end: 40 }), "", "**[0:40]** After."].join("\n");
+		const sent: number[] = [];
+		const deps = {
+			sampleRate: RATE,
+			loadAudio: async () => tone(24.4),
+			transcribe: async (wav: ArrayBuffer) => {
+				sent.push(Math.round(((wav.byteLength - 44) / 2 / RATE) * 10) / 10);
+				return answer("What the file still holds.");
+			},
+		};
+		const result = await fillGaps(section, deps);
+		expect(sent).toEqual([7.4]);
+		expect(result).toMatchObject({ found: 1, filled: 0, failedAgain: 0, noAudio: 0, shortAudio: 1, unsent: 0 });
+		const after = applyGapFills(section, result.fills);
+		// The 15.6 s the file does not hold are still marked, from the next whole second on.
+		expect(after.split("\n\n")).toEqual(["![[rec.webm]]", "**[0:00]** Before.", "**[0:17]** What the file still holds.", "**[0:25]** ⚠ Not transcribed (0:25–0:40)", "**[0:40]** After."]);
+		expect(gapFillSummary(result)).toBe("Missing parts: 1 part transcribed as far as the recording goes, the rest is still marked (the recording ends before the part does).");
+		// Run again, the line for the rest is left as it is and nothing is sent a second time.
+		const again = await fillGaps(after, deps);
+		expect(sent).toEqual([7.4]);
+		expect(again).toMatchObject({ found: 1, filled: 0, noAudio: 1, shortAudio: 0 });
+		expect(applyGapFills(after, again.fills)).toBe(after);
+	});
+
+	it("does not call a stretch cut short for the second a line's end is rounded up by", async () => {
+		// Recorded to 29.3 s, so the line says 0:30; the decoded file is another half second shorter.
+		const section = ["![[rec.webm]]", "", gapLine({ start: 17.2, end: 29.3 })].join("\n");
+		expect(section).toContain("(0:17–0:30)");
+		const result = await fillGaps(section, { sampleRate: RATE, loadAudio: async () => tone(28.8), transcribe: async () => answer("The last words.") });
+		expect(result).toMatchObject({ found: 1, filled: 1, shortAudio: 0, noAudio: 0 });
+		expect(applyGapFills(section, result.fills).split("\n\n")).toEqual(["![[rec.webm]]", "**[0:17]** The last words."]);
 	});
 
 	it("keeps edits made to the note while Whisper worked", () => {
