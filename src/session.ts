@@ -503,7 +503,7 @@ export class LectureSession {
 			const text = result.text;
 			this.summaryProgress = "";
 			this.summary = text;
-			if (text && result.omissions.length > 0) new Notice("Part of the material is not in the summary; the end of the summary says what was left out and why.", 10000);
+			if (text && result.omissions.length > 0) new Notice("Part of the material, or the timestamps of a stretch, are not in the summary; the end of the summary says what is missing and why.", 10000);
 			await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text || "_The model returned an empty summary._", "replace");
 			// The course note lists each day with a one-sentence summary next to its link.
 			const noteDate = /(\d{4}-\d{2}-\d{2})\.md$/.exec(target.path)?.[1];

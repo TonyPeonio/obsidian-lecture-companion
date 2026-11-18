@@ -184,62 +184,227 @@ export function stripOuterFence(text: string): string {
 	return inner.join("\n").trim();
 }
 
+// ------------------------------------------------------------ judging the notes on a part
+
+/** A citation in the form the note view and the citation checker read: [m:ss], [mm:ss] or [h:mm:ss]. */
+const CITATION = /\[\d{1,2}:\d{2}(?::\d{2})?\]/;
+
+/** Whether a line of notes carries a citation in the form the plugin reads. */
+export function hasCitation(line: string): boolean {
+	return CITATION.test(line);
+}
+
+const TIME = "\\d{1,3}:\\d{2}(?::\\d{2})?";
+/** Words a model puts before the time inside the brackets: "[at 12:40]", "[timestamp: 12:40]", "[t=12:40]". */
+const LEAD = "(?:(?:at|around|from|timestamp|time|t)\\s*[:=]?\\s*)?";
+/** One or more times in square or full-width brackets: a range, a list, a leading word, minutes over 99. */
+const IN_BRACKETS = new RegExp(`[\\[【]\\s*${LEAD}(${TIME}(?:\\s*(?:,|;|-|–|—|to|and|&)\\s*${TIME})*)\\s*[\\]】]`, "gi");
+/** A time, or a range of two, in round or curly brackets. */
+const IN_PARENS = new RegExp(`[(（{]\\s*${LEAD}(${TIME})(?:\\s*(?:-|–|—|to)\\s*${TIME})?\\s*[)）}]`, "gi");
+/** A bare time that ends a line: "… — 12:40", "… at 12:40." */
+const BARE_END = new RegExp(`(?:\\s*[-–—,;]\\s*|\\s+(?:at|@)\\s+|\\s+)(${TIME})(\\.?)\\s*$`, "i");
+
+function secondsOf(time: string): number {
+	const n = time.split(":").map(Number);
+	return n.length === 3 ? (n[0] ?? 0) * 3600 + (n[1] ?? 0) * 60 + (n[2] ?? 0) : (n[0] ?? 0) * 60 + (n[1] ?? 0);
+}
+
+/**
+ * Rewrites timestamps a model wrote in another form into the form the plugin reads, so they are
+ * cited instead of lost. Read whatever the time is: several times or a range in one pair of
+ * square brackets ("[12:40, 13:05]" becomes "[12:40] [13:05]"; of a range "[12:40-13:05]" the
+ * start is kept), a word before the time ("[at 12:40]"), full-width brackets, minutes past 99
+ * ("[100:05]" becomes "[1:40:05]"). Read only when the time is a paragraph marker of `partText`,
+ * because the same characters can be a clock time or a ratio from the lecture: a time in round or
+ * curly brackets ("(12:40)") and a bare time that ends a bullet ("… — 12:40"). A timestamp
+ * already in the expected form is left exactly as it is.
+ */
+export function normalizeCitations(notes: string, partText = ""): string {
+	const markers = new Set<number>();
+	for (const line of partText.split("\n")) {
+		const sec = markerSeconds(line);
+		if (sec !== null) markers.add(sec);
+	}
+	const cite = (time: string): string => `[${formatTimestamp(secondsOf(time))}]`;
+	return notes
+		.split("\n")
+		.map((raw) => {
+			let line = raw.replace(IN_BRACKETS, (whole: string, inner: string) => {
+				if (/^\[\d{1,2}:\d{2}(?::\d{2})?\]$/.test(whole)) return whole;
+				const out: string[] = [];
+				let range = false;
+				for (const token of inner.split(new RegExp(`(${TIME})`))) {
+					if (/^\d+:\d/.test(token)) {
+						if (!range) out.push(cite(token));
+						range = false;
+					} else {
+						range = /-|–|—|to/i.test(token);
+					}
+				}
+				return out.join(" ");
+			});
+			if (markers.size === 0) return line;
+			line = line.replace(IN_PARENS, (whole: string, time: string) => (markers.has(secondsOf(time)) ? cite(time) : whole));
+			if (BULLET.test(line) && !CITATION.test(line)) {
+				const m = BARE_END.exec(line);
+				if (m?.[1] && markers.has(secondsOf(m[1]))) line = `${line.slice(0, m.index).trimEnd()} ${cite(m[1])}${m[2] ?? ""}`;
+			}
+			return line;
+		})
+		.join("\n");
+}
+
+/** How well the notes on a part are cited: its bullets (its lines, when the model wrote no list) and how many carry a timestamp. */
+export interface NotesJudgement {
+	items: number;
+	cited: number;
+}
+
+export function judgeNotes(notes: string): NotesJudgement {
+	const lines = notes.split("\n").filter((l) => l.trim() && !/^\s*#{1,6}\s/.test(l) && !FENCE.test(l));
+	const bullets = lines.filter((l) => BULLET.test(l));
+	const items = bullets.length > 0 ? bullets : lines;
+	return { items: items.length, cited: items.filter((l) => CITATION.test(l)).length };
+}
+
+/**
+ * Notes are asked for once more when fewer than this share of their bullets carry a timestamp.
+ * Basis, qwen3.5:9b on the 2.5-hour benchmark transcript (the eight saved answers of
+ * bench/0.3.3-lc-summary-thirds-joined and bench/0.3.3-merged-summary): six cite every bullet,
+ * one cites none of 39 (0%), one leaves its 11 definitions uncited (20 of 31, 65%); a limit of
+ * three quarters asks again for those two and for none of the six.
+ */
+export const MIN_CITED_SHARE = 0.75;
+
+/** Whether the notes on a part should be asked for again: nothing came back, or too few of the bullets cite a time. */
+export function notesLackCitations(j: NotesJudgement): boolean {
+	return j.items === 0 || j.cited < j.items * MIN_CITED_SHARE;
+}
+
+/**
+ * Of two answers for the same part, the one to keep: an answer with text over an empty one, then
+ * the one with more cited bullets, then the one with fewer uncited bullets; the first when they
+ * are equal.
+ */
+export function betterNotes(first: string, second: string): string {
+	if (!second.trim()) return first;
+	if (!first.trim()) return second;
+	const a = judgeNotes(first);
+	const b = judgeNotes(second);
+	if (b.cited !== a.cited) return b.cited > a.cited ? second : first;
+	return b.items - b.cited < a.items - a.cited ? second : first;
+}
+
+const wordKey = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * The term a "Terms and definitions" bullet defines, as a key that ignores case, emphasis and
+ * punctuation ("**Non-homologous end-joining** — …" and "non-homologous end joining — …" give the
+ * same key): the bold text the bullet starts with, else the text before the first dash or colon.
+ * null for a bullet that is not written as a definition.
+ */
+export function termKey(line: string): string | null {
+	if (!BULLET.test(line)) return null;
+	const text = line.replace(BULLET, "");
+	const term = /^\*\*(.+?)\*\*/.exec(text)?.[1] ?? /^(.{1,80}?)\s+[—–-]\s+\S/.exec(text)?.[1] ?? /^([^:]{1,80}?):\s+\S/.exec(text)?.[1];
+	return (term && wordKey(term)) || null;
+}
+
+const TERMS_SECTION = "Terms and definitions";
+
 /**
  * Joins the notes on all parts into the body of the summary without rewriting anything: under
  * each of `sections`, in that order, the lines every part wrote under that heading, parts in
  * lecture order. A timestamp is therefore exactly what the part's notes cited. Bullets under a
  * heading that is not in `sections`, or before any heading, go under the first section; other
  * text there (an introduction, a closing remark) is dropped. A bullet that repeats an earlier
- * one word for word, or defines a term (`**term** — …`) that is already defined, is left out.
+ * one word for word is left out.
+ * A term defined in more than one part (`termKey`: bold or not, any case) comes out once: the
+ * first definition in lecture order is kept, where the term was introduced, and the later ones
+ * are left out. One exception: when the kept definition cites no time and a later one does, the
+ * later one takes its place, so the definition in the summary can be looked up in the transcript.
  * A part whose notes hold no list line and nothing under a known heading (the model answered in
  * prose) is not dropped: its lines go under the first section as they are, or that stretch of
  * the lecture would be missing from the summary without a word.
  * Sections nobody wrote are omitted; "" when there is nothing.
  */
 export function mergePartNotes(notes: string[], sections: readonly string[]): string {
-	const key = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-	const names = new Map(sections.map((s) => [key(s), s]));
-	const lines = new Map<string, string[]>(sections.map((s) => [s, []]));
+	interface Entry {
+		text: string;
+	}
+	const names = new Map(sections.map((s) => [wordKey(s), s]));
+	const lines = new Map<string, Entry[]>(sections.map((s) => [s, []]));
 	const main = sections[0] ?? "";
 	const seen = new Set<string>();
+	const terms = new Map<string, { entry: Entry; cited: boolean }>();
 	for (const text of notes) {
 		let current: string | null = null;
 		let keeping = false;
+		/** The bullet that indented lines below it continue. */
+		let bullet: Entry | null = null;
 		/** What this part adds, as [section, line]; `read` counts its lines taken as notes (kept, or left out as repeats). */
-		const own: [string, string][] = [];
-		const loose: [string, string][] = [];
+		const own: [string, Entry][] = [];
+		const loose: [string, Entry][] = [];
 		let read = 0;
 		for (const raw of text.split("\n")) {
 			const line = raw.trimEnd();
 			if (!line.trim()) continue;
 			const heading = /^\s*#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
 			// "**Key points**" or "Key points:" on a line of its own is a heading too.
-			const named = heading ? names.get(key(heading[1] ?? "")) : BULLET.test(line) ? undefined : names.get(key(line));
+			const named = heading ? names.get(wordKey(heading[1] ?? "")) : BULLET.test(line) ? undefined : names.get(wordKey(line));
 			if (heading || named) {
 				current = named ?? null;
 				keeping = false;
+				bullet = null;
 				continue;
 			}
-			loose.push([main, line]);
+			loose.push([main, { text: line }]);
 			if (BULLET.test(line)) {
-				const term = /^\s*[-*+]\s+\*\*(.+?)\*\*/.exec(line)?.[1];
-				const id = term && current === "Terms and definitions" ? `term ${key(term)}` : key(line);
+				read++;
+				const term = current === TERMS_SECTION ? termKey(line) : null;
+				const defined = term ? terms.get(term) : undefined;
+				if (term && defined) {
+					keeping = false;
+					bullet = null;
+					if (!defined.cited && CITATION.test(line)) {
+						// The cited definition replaces the uncited one, in its place.
+						defined.entry.text = line;
+						defined.cited = true;
+						bullet = defined.entry;
+					}
+					continue;
+				}
+				const id = term ? `term ${term}` : wordKey(line);
 				keeping = !seen.has(id);
 				seen.add(id);
-				read++;
-			} else if (current === null && !/^\s/.test(line)) {
+				bullet = null;
+				if (keeping) {
+					bullet = { text: line };
+					own.push([current ?? main, bullet]);
+					if (term) terms.set(term, { entry: bullet, cited: CITATION.test(line) });
+				}
+				continue;
+			}
+			if (/^\s/.test(line)) {
+				// An indented line belongs to the bullet above it and goes where that bullet goes.
+				if (bullet) bullet.text += `\n${line}`;
+				else if (keeping) own.push([current ?? main, { text: line }]);
+				continue;
+			}
+			bullet = null;
+			if (current === null) {
 				keeping = false; // prose outside the known sections
-			} else if (current !== null && !/^\s/.test(line)) {
+			} else {
 				keeping = true; // a plain line under a known section (a formula on its own line)
 				read++;
+				own.push([current, { text: line }]);
 			}
-			if (keeping) own.push([current ?? main, line]);
 		}
-		for (const [section, line] of read === 0 ? loose : own) lines.get(section)?.push(line);
+		for (const [section, entry] of read === 0 ? loose : own) lines.get(section)?.push(entry);
 	}
 	return sections
 		.filter((s) => (lines.get(s)?.length ?? 0) > 0)
-		.map((s) => `### ${s}\n${(lines.get(s) ?? []).join("\n")}`)
+		.map((s) => `### ${s}\n${(lines.get(s) ?? []).map((e) => e.text).join("\n")}`)
 		.join("\n\n");
 }
 

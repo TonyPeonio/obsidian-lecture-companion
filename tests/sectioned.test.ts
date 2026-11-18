@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { checkSummary } from "../src/core/faithfulness";
 import { formatTimestamp } from "../src/core/notes";
 import type { ChatClient, ChatRequest } from "../src/core/ollama";
-import { contextBudgetChars, LEFT_OUT_HEADING, leftOutNote, mergePartNotes, PART_TARGET_CHARS, rangeLabel, splitLongParagraph, splitTranscript, stripOuterFence, trimNotesToBudget, withThousands } from "../src/core/sectioned";
-import { assembleSummary, buildMergeMessages, buildPartMessages, buildSummaryMessages, planSummary, progressLabel, summarizeLecture, summarizeLectureDetailed, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
+import { betterNotes, contextBudgetChars, judgeNotes, LEFT_OUT_HEADING, leftOutNote, mergePartNotes, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, splitLongParagraph, splitTranscript, stripOuterFence, termKey, trimNotesToBudget, withThousands } from "../src/core/sectioned";
+import { assembleSummary, buildMergeMessages, buildPartMessages, buildPartRetryMessages, buildSummaryMessages, partReminder, planSummary, progressLabel, summarizeLecture, summarizeLectureDetailed, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
 
 /** A transcript with one paragraph every `everySec` seconds, about 290 characters each (15 characters per second at 20 s). */
 function lecture(hours: number, everySec = 20): string {
@@ -32,6 +32,8 @@ const CFG = { model: "qwen3.5:9b", numCtx: 32768, temperature: 0.2, think: false
 const BASE: SummaryInput = { course: "CS101", date: "2026-11-18", transcript: "" };
 const userOf = (req: ChatRequest | undefined): string => req?.messages[1]?.content ?? "";
 const systemOf = (req: ChatRequest | undefined): string => req?.messages[0]?.content ?? "";
+/** Which part a request asks notes for (from 1); 0 for the last call, which reads the notes. */
+const partNo = (req: ChatRequest | undefined): number => Number(/this is part (\d+) of/.exec(systemOf(req))?.[1] ?? 0);
 /** The transcript a part call carried: everything after its "## Transcript, part …" heading. */
 const transcriptIn = (req: ChatRequest | undefined): string => userOf(req).split(/\n## Transcript, part [^\n]*\n\n/)[1] ?? "";
 
@@ -322,8 +324,11 @@ describe("sectioned summary", () => {
 
 	it("says so in the summary when a part came back empty; notes too long for the last call are trimmed for that call only", async () => {
 		const transcript = lecture(3);
-		const { client } = fakeClient((_req, nth) => (nth === 2 ? "<think>nothing</think>" : nth <= 4 ? `### Key points\n- point of call ${nth} [0:00]` : written));
+		// Part 2 comes back empty both times it is asked for (the second time since 0.4.0); the fake answers by part, not by call.
+		const { client, requests } = fakeClient((req) => (partNo(req) === 2 ? "<think>nothing</think>" : partNo(req) ? `### Key points\n- point of call ${partNo(req)} [0:00]` : written));
 		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript });
+		expect(requests.map(partNo)).toEqual([1, 2, 2, 3, 4, 0]);
+		expect(result.askedAgain).toEqual([2]);
 		expect(result.omissions).toHaveLength(1);
 		expect(result.omissions[0]).toMatch(/^The model returned no notes for part 2 of 4 \(\d\d:\d\d to 1:\d\d:\d\d\), so that stretch is missing from the summary\.$/);
 		expect(result.text).toBe(`### In one sentence\nA long lecture.\n\n### Key points\n- point of call 1 [0:00]\n- point of call 3 [0:00]\n- point of call 4 [0:00]\n\n### Questions to review\n1. What?\n\n${LEFT_OUT_HEADING}\n- ${result.omissions[0] ?? ""}`);
@@ -350,7 +355,9 @@ describe("sectioned summary", () => {
 		const { client, requests } = fakeClient(() => "");
 		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) });
 		expect(result.text).toBe("");
-		expect(requests).toHaveLength(4);
+		// Every part is asked for twice, then nothing is left to merge.
+		expect(requests).toHaveLength(8);
+		expect(result.askedAgain).toEqual([1, 2, 3, 4]);
 		expect(result.omissions).toHaveLength(4);
 	});
 
@@ -453,6 +460,180 @@ describe("sectioned summary", () => {
 		expect(last.length).toBeLessThanOrEqual(budget);
 		// The summary itself still has both bullets of every part.
 		expect(result.text.split("\n").filter((l) => l.startsWith("- ")).length).toBe(2 * result.parts);
+	});
+});
+
+// What qwen3.5:9b did on the 2.5-hour benchmark transcript (bench/0.3.3-merged-summary.json): part 2
+// came back with the right sections and 39 bullets, none with a timestamp in any form; part 1 left
+// its 11 definitions uncited; part 3 wrote its definitions without bold, so they were not
+// recognised as the terms part 2 had already defined.
+describe("notes on a part that come back short of timestamps", () => {
+	const written = "### In one sentence\nA long lecture.\n### Questions to review\n1. What?";
+	/** The first paragraph marker of the part a request carries, without brackets: "45:20". */
+	const firstMarker = (req: ChatRequest): string => /\*\*\[([\d:]+)\]\*\*/.exec(transcriptIn(req))?.[1] ?? "";
+	const cited = (req: ChatRequest): string => `### Key points\n- point of part ${partNo(req)} [${firstMarker(req)}]`;
+	const uncited = "### Key points\n- Dijkstra's algorithm finds shortest paths.\n- Relaxing an edge lowers an estimate.\n### Terms and definitions\n- **Relaxation** — lowering an estimate.";
+	/** A second request for a part that answered something: the model's first answer and a correction follow the first request. */
+	const againOf = (req: ChatRequest | undefined): boolean => (req?.messages.length ?? 0) > 2;
+
+	it("counts the bullets that cite a time and asks again under three quarters", () => {
+		expect(judgeNotes("### Key points\n- a [0:10]\n- b\n  continued [0:20]\n1. c [1:02:03]\n\nclosing remark")).toEqual({ items: 3, cited: 2 });
+		// Without a list the lines are counted, so prose with timestamps is not taken for uncited notes.
+		expect(judgeNotes("### Key points\nHeaps were derived [1:02:20].\nHomework is due Friday.")).toEqual({ items: 2, cited: 1 });
+		expect(judgeNotes("")).toEqual({ items: 0, cited: 0 });
+		// The checkbox of an action item is not a timestamp.
+		expect(judgeNotes("- [ ] **Ana** — book the room")).toEqual({ items: 1, cited: 0 });
+		expect(notesLackCitations({ items: 0, cited: 0 })).toBe(true);
+		expect(notesLackCitations({ items: 39, cited: 0 })).toBe(true);
+		expect(notesLackCitations({ items: 31, cited: 20 })).toBe(true);
+		expect(notesLackCitations({ items: 4, cited: 3 })).toBe(false);
+		expect(notesLackCitations({ items: 43, cited: 43 })).toBe(false);
+	});
+
+	it("keeps the answer with more cited bullets, then the one with fewer uncited, then the first", () => {
+		const a = "- a [0:10]\n- b";
+		expect(betterNotes(a, "- a [0:10]\n- b [0:20]")).toBe("- a [0:10]\n- b [0:20]");
+		expect(betterNotes(a, "- a\n- b\n- c")).toBe(a);
+		expect(betterNotes(a, "- a [0:10]")).toBe("- a [0:10]");
+		expect(betterNotes(a, "- x [0:10]\n- y")).toBe(a);
+		expect(betterNotes("", "- a")).toBe("- a");
+		expect(betterNotes(a, "")).toBe(a);
+	});
+
+	it("reads a timestamp written in another form instead of losing it", () => {
+		const part = "**[12:40]** Heaps.\n\n**[13:05]** Sift-down.\n\n**[1:20:55]** Codons.";
+		// Square brackets: whatever the time is.
+		expect(normalizeCitations("- a [12:40, 13:05]\n- b [12:40-13:05]\n- c [12:40 – 13:05; 1:20:55]\n- d [at 12:40]\n- e [timestamp: 13:05]\n- f 【13:05】\n- g [100:05]\n- h [12:40 to 13:05]", part)).toBe(
+			"- a [12:40] [13:05]\n- b [12:40]\n- c [12:40] [1:20:55]\n- d [12:40]\n- e [13:05]\n- f [13:05]\n- g [1:40:05]\n- h [12:40]",
+		);
+		// Round brackets and a bare time at the end of a bullet: only when it is a paragraph marker of the part.
+		expect(normalizeCitations("- a (12:40)\n- b (at 13:05).\n- c — 1:20:55\n- d at 12:40.\n- e, 13:05\n- f 12:40", part)).toBe("- a [12:40]\n- b [13:05].\n- c [1:20:55]\n- d [12:40].\n- e [13:05]\n- f [12:40]");
+		const clock = "- the lab starts at 14:30\n- a ratio of (3:10) in the mix\n- office hours (9:00-10:30)\nProse that ends in 12:40";
+		expect(normalizeCitations(clock, part)).toBe(clock);
+		// The expected form, checkboxes and links are left exactly as they are.
+		const fine = "### Key points\n- a [12:40]\n- b [1:20:55].\n- [ ] **Ana** — book [0:05]\n- see [[Heaps|12:40]] and [notes](a.md)\n- c **[00:48]**";
+		expect(normalizeCitations(fine, part)).toBe(fine);
+		// Without the part's transcript only the bracketed forms are read.
+		expect(normalizeCitations("- a (12:40)\n- b [12:40-13:05]")).toBe("- a (12:40)\n- b [12:40]");
+		expect(judgeNotes(normalizeCitations("- a (12:40)\n- b — 13:05\n- c [at 1:20:55]", part))).toEqual({ items: 3, cited: 3 });
+	});
+
+	it("asks once more for a part whose bullets carry no timestamp and takes the second answer when it is cited", async () => {
+		const progress: SummaryProgress[] = [];
+		const { client, requests } = fakeClient((req) => (partNo(req) === 0 ? written : partNo(req) === 2 && !againOf(req) ? uncited : cited(req)));
+		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) }, undefined, undefined, (p) => progress.push(p));
+		expect(requests.map(partNo)).toEqual([1, 2, 2, 3, 4, 0]);
+		expect(requests.map(againOf)).toEqual([false, false, true, false, false, false]);
+		expect(result).toMatchObject({ calls: 6, parts: 4, askedAgain: [2], omissions: [] });
+		// The second request is the first one, then the model's own answer, then what is wrong with it and the rule with this part's first marker.
+		const part = planSummary({ ...BASE, transcript: lecture(3) }, 32768).parts[1]!;
+		expect(requests[1]?.messages).toEqual(buildPartMessages({ ...BASE, transcript: lecture(3) }, part, 1, 4));
+		expect(requests[2]?.messages.slice(0, 2)).toEqual(requests[1]?.messages);
+		expect(requests[2]?.messages.slice(2)).toEqual([
+			{ role: "assistant", content: uncited },
+			{
+				role: "user",
+				content: `These notes cannot be used: 3 of their 3 bullets have no timestamp. Write the notes on this part again, from the transcript above, with the same sections. Every bullet in every section, the definitions included, must end with the timestamp of the transcript paragraph it comes from, in square brackets, copied from that paragraph's marker: [mm:ss] or [h:mm:ss]. For example, a bullet taken from the first paragraph of this part ends with [${firstMarker(requests[1]!)}].`,
+			},
+		]);
+		expect(requests[2]).toMatchObject({ model: "qwen3.5:9b", think: false, keep_alive: "10m", options: { num_ctx: 32768, temperature: 0.2 } });
+		expect(result.partNotes[1]).toBe(`### Key points\n- point of part 2 [${firstMarker(requests[2]!)}]`);
+		expect(result.text).not.toContain("Dijkstra");
+		expect(result.text).not.toContain(LEFT_OUT_HEADING);
+		expect(progress.map((p) => `${p.step} ${p.part}${p.again ? " again" : ""}`)).toEqual(["part 1", "part 2", "part 2 again", "part 3", "part 4", "merge 4"]);
+		expect(progressLabel(progress[2]!)).toMatch(/^Reading part 2 of 4 again \(\d\d:\d\d to 1:\d\d:\d\d\): the first notes had too few timestamps$/);
+	});
+
+	it("builds the second request from what came back: nothing, a long answer, a part without markers, a small window", () => {
+		const input = { ...BASE, transcript: lecture(3) };
+		const part = planSummary(input, 32768).parts[1]!;
+		const first = buildPartMessages(input, part, 1, 4);
+		const rule = partReminder(part);
+		expect(rule).toMatch(/ends with \[\d\d:\d\d\]\.$/);
+		// Nothing came back: the first request as it was (the rule repeated after the transcript made the answers worse, bench/0.4.0-retry-probe.md).
+		expect(buildPartRetryMessages(input, part, 1, 4, " \n", 32768)).toEqual(first);
+		// A long answer is shown up to 1,500 characters, whole lines, and marked as cut; the count is of all of it.
+		const long = `### Key points\n${Array.from({ length: 60 }, (_, i) => `- point ${i} ${"y".repeat(60)}`).join("\n")}\n- cited [45:00]`;
+		const again = buildPartRetryMessages(input, part, 1, 4, long, 32768);
+		expect(again).toHaveLength(4);
+		expect(again[2]?.content.length).toBeLessThanOrEqual(1502);
+		expect(again[2]?.content).toMatch(/^### Key points\n- point 0 y+\n[\s\S]*y\n…$/);
+		expect(again[3]?.content).toContain("60 of their 61 bullets have no timestamp");
+		// With a small window less of the answer is shown.
+		expect(buildPartRetryMessages(input, part, 1, 4, long, 2048)[2]?.content.length).toBeLessThanOrEqual(204);
+		// A part without markers has nothing to cite: the first request as it was.
+		const unmarked = { ...BASE, transcript: lecture(3).replace(/\*\*\[[\d:]+\]\*\* /g, "") };
+		const plain = planSummary(unmarked, 32768).parts[0]!;
+		expect(buildPartRetryMessages(unmarked, plain, 0, 4, "", 32768)).toEqual(buildPartMessages(unmarked, plain, 0, 4));
+		expect(partReminder(plain)).not.toContain("For example");
+	});
+
+	it("keeps the better of the two answers when the second is no better, and says so under the summary", async () => {
+		const first = "### Key points\n- one cited [45:00]\n- two\n- three";
+		const { client, requests } = fakeClient((req) => (partNo(req) === 0 ? written : partNo(req) === 2 ? (againOf(req) ? uncited : first) : cited(req)));
+		const result = await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) });
+		expect(requests).toHaveLength(6);
+		expect(result.partNotes[1]).toBe(first);
+		expect(result.omissions).toHaveLength(1);
+		expect(result.omissions[0]).toMatch(/^Timestamps: 2 of the 3 lines of notes on part 2 of 4 \(\d\d:\d\d to 1:\d\d:\d\d\) cite no time, also after asking the model a second time; they are in the summary as the model wrote them\.$/);
+		expect(result.text).toContain("- one cited [45:00]\n- two\n- three\n");
+		expect(result.text.endsWith(`${LEFT_OUT_HEADING}\n- ${result.omissions[0] ?? ""}`)).toBe(true);
+		// The note adds no citation of its own: four parts, one cited bullet each.
+		expect(checkSummary(result.text, lecture(3)).citations).toBe(4);
+
+		// A second answer that cites more is taken also when it is still short of three quarters.
+		const second = "### Key points\n- one [45:00]\n- two [45:20]\n- three\n- four";
+		const other = fakeClient((req) => (partNo(req) === 0 ? written : partNo(req) === 2 ? (againOf(req) ? second : first) : cited(req)));
+		const kept = await summarizeLectureDetailed(other.client, CFG, { ...BASE, transcript: lecture(3) });
+		expect(kept.partNotes[1]).toBe(second);
+		expect(kept.omissions[0]).toContain("Timestamps: 2 of the 4 lines of notes on part 2 of 4");
+	});
+
+	it("does not ask again when the timestamps are there in another form, or when the transcript has no markers to cite", async () => {
+		const round = fakeClient((req) => (partNo(req) === 0 ? written : `### Key points\n- point of part ${partNo(req)} (${firstMarker(req)})\n- more — ${firstMarker(req)}`));
+		const result = await summarizeLectureDetailed(round.client, CFG, { ...BASE, transcript: lecture(3) });
+		expect(result).toMatchObject({ calls: 5, askedAgain: [], omissions: [] });
+		expect(result.partNotes[0]).toBe("### Key points\n- point of part 1 [0:00]\n- more [0:00]");
+		expect(checkSummary(result.text, lecture(3)).citations).toBe(8);
+
+		const unmarked = lecture(3).replace(/\*\*\[[\d:]+\]\*\* /g, "");
+		const plain = fakeClient((req) => (partNo(req) === 0 ? written : partNo(req) === 3 ? "" : "### Key points\n- no time to cite"));
+		const none = await summarizeLectureDetailed(plain.client, CFG, { ...BASE, transcript: unmarked });
+		// Only the empty answer of part 3 is asked for again.
+		expect(none.askedAgain).toEqual([3]);
+		expect(none.calls).toBe(none.parts + 2);
+		expect(none.omissions).toHaveLength(1);
+		expect(none.omissions[0]).toContain("The model returned no notes for part 3 of");
+	});
+
+	it("writes a term that several parts define once: the first definition, or the first with a timestamp when that one has none", () => {
+		const LECTURE = ["Key points", "Terms and definitions"];
+		expect(termKey("- **Non-homologous end-joining** — fast")).toBe("non homologous end joining");
+		expect(termKey("- non-homologous end joining — fast but sloppy [1:26:21]")).toBe("non homologous end joining");
+		expect(termKey("* Born rule: the squared magnitude [1:42:08]")).toBe("born rule");
+		expect(termKey("- A sentence without a definition.")).toBeNull();
+		expect(termKey("**Heap** — not a bullet")).toBeNull();
+		const two = "### Terms and definitions\n- **Synonymous mutation** — does not change the amino acid.\n  It is also called silent.\n- **PAM motif** — a short sequence [1:10:00]\n- **Central dogma** — DNA to RNA to protein.";
+		const three = "### Key points\n- Born rule — not a definition here [1:20:00]\n### Terms and definitions\n- synonymous mutation — a change in the third position [1:24:34]\n  because the code is redundant\n- PAM motif — next to the cut [1:25:57]\n- photon — a packet of energy [1:40:08]\n- Born rule: the squared magnitude [1:42:08]";
+		const four = "### Terms and definitions\n- **photon** — a packet of light energy [1:58:30]\n- **Born rule** — probability density [1:59:23]\n- **central dogma** — said again, still without a time";
+		expect(mergePartNotes([two, three, four], LECTURE)).toBe(
+			[
+				"### Key points",
+				"- Born rule — not a definition here [1:20:00]",
+				"",
+				"### Terms and definitions",
+				// Uncited in part 2, cited in part 3: the cited one, with its continuation line, where the first stood.
+				"- synonymous mutation — a change in the third position [1:24:34]",
+				"  because the code is redundant",
+				// Cited in both: the first.
+				"- **PAM motif** — a short sequence [1:10:00]",
+				// Cited nowhere: the first.
+				"- **Central dogma** — DNA to RNA to protein.",
+				// Not bold in part 3, bold in part 4: the same term.
+				"- photon — a packet of energy [1:40:08]",
+				"- Born rule: the squared magnitude [1:42:08]",
+			].join("\n"),
+		);
 	});
 });
 

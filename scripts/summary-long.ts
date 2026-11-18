@@ -23,7 +23,7 @@ import type { TranscriptSegment } from "../src/core/audio/pipeline";
 import { checkSummary } from "../src/core/faithfulness";
 import { formatTimestamp, transcriptToMarkdown } from "../src/core/notes";
 import { OllamaClient, type ChatClient, type ChatRequest } from "../src/core/ollama";
-import { timeRange } from "../src/core/sectioned";
+import { hasCitation, termKey, timeRange } from "../src/core/sectioned";
 import { buildSummaryMessages, fitToContext, planSummary, progressLabel, stripThinkTags, summarizeLectureDetailed, type SummaryInput } from "../src/core/summarize";
 
 const args = new Map(process.argv.slice(2).map((a) => {
@@ -116,7 +116,62 @@ function measure(text: string, transcript: string, seconds: number, cutSec: numb
 	};
 }
 
+interface Shape {
+	/** Bullets of the summary outside the review questions and the "left out" note. */
+	bullets: number;
+	withTimestamp: number;
+	withoutTimestamp: number;
+	/** Different terms under "Terms and definitions" (case, emphasis and punctuation ignored), and how many of them have more than one bullet. */
+	terms: number;
+	termsTwice: number;
+	/** The longest stretch of the lecture between two cited times that follow one another. */
+	longestGap: string;
+}
+
+/** What the citation counts do not show: bullets that cite nothing, terms defined more than once, a stretch nobody cites. */
+function shapeOf(text: string, transcript: string): Shape {
+	let section = "";
+	let bullets = 0;
+	let cited = 0;
+	const terms = new Map<string, number>();
+	for (const line of text.split("\n")) {
+		const heading = /^\s*#{1,6}\s+(.*?)\s*$/.exec(line);
+		if (heading) {
+			section = heading[1] ?? "";
+			continue;
+		}
+		if (section === "Questions to review" || section === "Left out of this summary") continue;
+		if (!/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) continue;
+		bullets++;
+		if (hasCitation(line)) cited++;
+		const term = section === "Terms and definitions" ? termKey(line) : null;
+		if (term) terms.set(term, (terms.get(term) ?? 0) + 1);
+	}
+	const times = [...new Set(checkSummary(text, transcript).results.map((r) => r.citation.sec))].sort((a, b) => a - b);
+	let gap = { from: 0, to: 0 };
+	for (let i = 1; i < times.length; i++) {
+		const [a, b] = [times[i - 1] ?? 0, times[i] ?? 0];
+		if (b - a > gap.to - gap.from) gap = { from: a, to: b };
+	}
+	return { bullets, withTimestamp: cited, withoutTimestamp: bullets - cited, terms: terms.size, termsTwice: [...terms.values()].filter((n) => n > 1).length, longestGap: `${formatTimestamp(gap.from)} to ${formatTimestamp(gap.to)}` };
+}
+
+const shapeLine = (s: Shape): string => `${s.bullets} bullets outside the review questions, ${s.withTimestamp} with a timestamp and ${s.withoutTimestamp} without; ${s.terms} terms, ${s.termsTwice} defined more than once; longest stretch between two cited times ${s.longestGap}`;
+
+/** `--remeasure=bench/a.json,bench/b.json`: the shape of summaries already saved, no model. */
+function remeasure(files: string[]): void {
+	for (const file of files) {
+		const saved = JSON.parse(readFileSync(file, "utf8")) as { tag: string; summary: string };
+		const transcript = readFileSync(path.join(".bench-cache", "summary-long", saved.tag, "transcript.md"), "utf8");
+		console.log(`${file}: ${shapeLine(shapeOf(saved.summary, transcript))}`);
+	}
+}
+
 async function main(): Promise<void> {
+	if (args.has("remeasure")) {
+		remeasure((args.get("remeasure") ?? "").split(","));
+		return;
+	}
 	const version = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version;
 	const built = buildTranscript();
 	const transcript = built.markdown;
@@ -153,10 +208,11 @@ async function main(): Promise<void> {
 	const sectionedCalls = calls.splice(0);
 	writeFileSync(path.join(out, "sectioned.md"), result.text);
 	result.partNotes.forEach((n, i) => writeFileSync(path.join(out, `part-${i + 1}.md`), n));
-	const sectioned = { calls: result.calls, parts: result.parts, seconds: sectionedSec, perCall: sectionedCalls, omissions: result.omissions, ...measure(result.text, transcript, built.seconds, cutSec) };
+	const shape = shapeOf(result.text, transcript);
+	const sectioned = { calls: result.calls, parts: result.parts, askedAgain: result.askedAgain, seconds: sectionedSec, perCall: sectionedCalls, omissions: result.omissions, shape, ...measure(result.text, transcript, built.seconds, cutSec) };
 	// What the notes on the parts cite, before the merge: shows whether a loss comes from the parts or from the merge.
 	const notes = measure(result.partNotes.join("\n"), transcript, built.seconds, cutSec);
-	console.log(`sectioned: ${sectioned.calls} calls, ${sectioned.seconds} s, ${frac(sectioned)} citations supported, by third ${sectioned.thirds.map(frac).join(" ")}, after ${formatTimestamp(cutSec)} ${frac(sectioned.afterCut)}`);
+	console.log(`sectioned: ${sectioned.calls} calls, ${sectioned.seconds} s, ${frac(sectioned)} citations supported, by third ${sectioned.thirds.map(frac).join(" ")}, after ${formatTimestamp(cutSec)} ${frac(sectioned.afterCut)}; ${shapeLine(shape)}; parts asked a second time: ${result.askedAgain.join(", ") || "none"}`);
 
 	let single: (Measured & { calls: number; seconds: number; text: string }) | null = null;
 	if (!args.has("no-baseline")) {
@@ -191,6 +247,7 @@ async function main(): Promise<void> {
 		"",
 		`Seconds per call (sectioned): ${sectionedCalls.map((c) => `${c.seconds} s for ${c.promptChars} characters in, ${c.replyChars} out`).join("; ")}.`,
 		`Notes on the parts before the merge: ${frac(notes)} citations supported; by third ${notes.thirds.map(frac).join(", ")}; after ${formatTimestamp(cutSec)} ${frac(notes.afterCut)}.`,
+		`Sectioned summary: ${shapeLine(shape)}. Parts whose notes were asked for a second time (too few timestamps in the first answer): ${result.askedAgain.join(", ") || "none"}.`,
 		`Left out, as written under the summary: ${result.omissions.length ? result.omissions.join(" ") : "nothing"}.`,
 		...(sectioned.unsupported.length ? ["", "Unsupported citations (sectioned):", ...sectioned.unsupported.map((u) => `- ${u}`)] : []),
 		...(single?.unsupported.length ? ["", "Unsupported citations (single call):", ...single.unsupported.map((u) => `- ${u}`)] : []),

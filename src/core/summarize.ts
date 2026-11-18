@@ -1,7 +1,7 @@
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
-import { sectionBody } from "./notes";
-import { contextBudgetChars, leftOutNote, mergePartNotes, MIN_PART_CHARS, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withThousands, type TranscriptPart } from "./sectioned";
+import { formatTimestamp, sectionBody } from "./notes";
+import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withThousands, type TranscriptPart } from "./sectioned";
 import { hasMarks, hasQuestions } from "./transcript";
 
 /**
@@ -414,6 +414,49 @@ function partHeading(index: number, count: number, part: { fromSec: number | nul
 	return `part ${index + 1} of ${count}${range ? ` (${range})` : ""}`;
 }
 
+/** The rule the second request for a part's notes repeats (it is in the system prompt of both requests), with the part's own first marker as the example. */
+export function partReminder(part: { fromSec: number | null }): string {
+	const example = part.fromSec === null ? "" : ` For example, a bullet taken from the first paragraph of this part ends with [${formatTimestamp(part.fromSec)}].`;
+	return `Every bullet in every section, the definitions included, must end with the timestamp of the transcript paragraph it comes from, in square brackets, copied from that paragraph's marker: [mm:ss] or [h:mm:ss].${example}`;
+}
+
+/** At most this much of the first answer is shown back to the model in the second request (less with a small context window). */
+const PREVIOUS_NOTES_CHARS = 1500;
+
+/**
+ * The second request for a part's notes, made when the first answer came back empty or with too
+ * few timestamps (`previous` is that answer). With an answer to show, the first request is
+ * followed by the start of that answer as the model's turn and by a turn that says how many of
+ * its bullets lack a timestamp and asks for the notes again. With an empty answer, or for a part
+ * without paragraph markers (nothing to cite), it is the first request as it was.
+ * Basis (bench/0.4.0-retry-probe.md, qwen3.5:9b, part 2 of the benchmark transcript, three
+ * answers per form): shown its uncited answer and told what is missing, the model cited every
+ * bullet in 3 of 3 answers; asked the first request again unchanged, in 2 of 3; with the rule
+ * repeated in a section after the transcript, in none of 3 (1 bullet of 110), which is why the
+ * rule is not appended to the first request.
+ */
+export function buildPartRetryMessages(input: SummaryInput, part: PlannedPart, index: number, count: number, previous: string, numCtx: number): ChatMessage[] {
+	const first = buildPartMessages(input, part, index, count);
+	const [system, user] = first;
+	if (part.fromSec === null || !previous.trim() || !system || !user) return first;
+	const room = Math.min(PREVIOUS_NOTES_CHARS, Math.floor(contextBudgetChars(numCtx) / 20));
+	const shown: string[] = [];
+	let length = 0;
+	for (const line of previous.trim().split("\n")) {
+		if (length + line.length + 1 > room) break;
+		shown.push(line);
+		length += line.length + 1;
+	}
+	const cut = shown.length < previous.trim().split("\n").length;
+	const j = judgeNotes(previous);
+	return [
+		system,
+		user,
+		{ role: "assistant", content: `${shown.join("\n")}${cut ? "\n…" : ""}`.trim() || "…" },
+		{ role: "user", content: `These notes cannot be used: ${j.items - j.cited} of their ${j.items} ${j.items === 1 ? "bullet has" : "bullets have"} no timestamp. Write the notes on this part again, from the transcript above, with the same sections. ${partReminder(part)}` },
+	];
+}
+
 /** The messages that turn part `index` (0-based) of a sectioned summary into timestamped notes. */
 export function buildPartMessages(input: SummaryInput, part: PlannedPart, index: number, count: number): ChatMessage[] {
 	const meeting = input.kind === "meeting";
@@ -453,13 +496,15 @@ export interface SummaryProgress {
 	/** The stretch of the lecture the part covers (first and last paragraph marker). */
 	fromSec: number | null;
 	toSec: number | null;
+	/** The part is being read a second time: its first notes came back with too few timestamps. */
+	again?: boolean;
 }
 
-/** "Reading part 2 of 3 (48:12 to 1:36:02)" / "Merging the notes on 3 parts into one summary". */
+/** "Reading part 2 of 3 (48:12 to 1:36:02)" / "Reading part 2 of 3 again (…): the first notes had too few timestamps" / "Merging the notes on 3 parts into one summary". */
 export function progressLabel(p: SummaryProgress): string {
 	if (p.step === "merge") return `Merging the notes on ${p.parts} parts into one summary`;
 	const range = rangeLabel(p);
-	return `Reading part ${p.part} of ${p.parts}${range ? ` (${range})` : ""}`;
+	return `Reading part ${p.part} of ${p.parts}${p.again ? " again" : ""}${range ? ` (${range})` : ""}${p.again ? ": the first notes had too few timestamps" : ""}`;
 }
 
 export interface SummaryResult {
@@ -473,6 +518,8 @@ export interface SummaryResult {
 	omissions: string[];
 	/** The notes on each part of a sectioned summary (empty for a single call). */
 	partNotes: string[];
+	/** The parts (from 1) whose notes were asked for a second time. */
+	askedAgain: number[];
 }
 
 /**
@@ -480,6 +527,12 @@ export interface SummaryResult {
  * on each part of the transcript (see `planSummary`), which become the body of the summary, and
  * one more call for the one-sentence summary and the review questions. Only the last call
  * streams through `onDelta`; `onProgress` says which part is being read.
+ * The notes on a part are judged as they come back (`judgeNotes`): timestamps in another form
+ * are rewritten (`normalizeCitations`), and when nothing came back or fewer than MIN_CITED_SHARE
+ * of the bullets cite a time, the part is asked for once more (`buildPartRetryMessages`: the
+ * model is shown its answer and told what is missing); the better of the two answers is kept (`betterNotes`), and when that one still
+ * falls short the summary says so at its end. A part of a transcript without paragraph markers
+ * has nothing to cite and is asked again only when it came back empty.
  */
 export async function summarizeLectureDetailed(
 	client: ChatClient,
@@ -489,7 +542,7 @@ export async function summarizeLectureDetailed(
 	signal?: AbortSignal,
 	onProgress?: (progress: SummaryProgress) => void,
 ): Promise<SummaryResult> {
-	if (!input.transcript.trim() && !input.slideText?.trim()) return { text: "", calls: 0, parts: 0, omissions: [], partNotes: [] };
+	if (!input.transcript.trim() && !input.slideText?.trim()) return { text: "", calls: 0, parts: 0, omissions: [], partNotes: [], askedAgain: [] };
 	let calls = 0;
 	const chat = async (messages: ChatMessage[], stream: boolean): Promise<string> => {
 		calls++;
@@ -508,20 +561,35 @@ export async function summarizeLectureDetailed(
 	const plan = planSummary(input, cfg.numCtx);
 	if (plan.mode === "single") {
 		const text = await chat(buildSummaryMessages(input, cfg.numCtx), true);
-		return { text: withNote(text, plan.omissions), calls, parts: 1, omissions: plan.omissions, partNotes: [] };
+		return { text: withNote(text, plan.omissions), calls, parts: 1, omissions: plan.omissions, partNotes: [], askedAgain: [] };
 	}
 	const count = plan.parts.length;
 	const omissions = [...plan.omissions];
 	const partNotes: string[] = [];
+	const askedAgain: number[] = [];
 	for (let i = 0; i < count; i++) {
 		const part = plan.parts[i];
 		if (!part) continue;
-		onProgress?.({ step: "part", part: i + 1, parts: count, fromSec: part.fromSec, toSec: part.toSec });
-		const notes = stripOuterFence(await chat(buildPartMessages(input, part, i, count), false));
-		if (!notes) omissions.push(`The model returned no notes for ${partHeading(i, count, part)}, so that stretch is missing from the summary.`);
+		const progress = { step: "part" as const, part: i + 1, parts: count, fromSec: part.fromSec, toSec: part.toSec };
+		const ask = async (messages: ChatMessage[]): Promise<string> => normalizeCitations(stripOuterFence(await chat(messages, false)), part.text);
+		// A part without paragraph markers has no timestamp to cite: only an empty answer is short of anything.
+		const short = (text: string): boolean => (part.fromSec === null ? !text : notesLackCitations(judgeNotes(text)));
+		onProgress?.(progress);
+		let notes = await ask(buildPartMessages(input, part, i, count));
+		if (short(notes)) {
+			askedAgain.push(i + 1);
+			onProgress?.({ ...progress, again: true });
+			notes = betterNotes(notes, await ask(buildPartRetryMessages(input, part, i, count, notes, cfg.numCtx)));
+		}
+		if (!notes) {
+			omissions.push(`The model returned no notes for ${partHeading(i, count, part)}, so that stretch is missing from the summary.`);
+		} else if (short(notes)) {
+			const j = judgeNotes(notes);
+			omissions.push(`Timestamps: ${j.items - j.cited} of the ${j.items} ${j.items === 1 ? "line" : "lines"} of notes on ${partHeading(i, count, part)} cite no time, also after asking the model a second time; they are in the summary as the model wrote them.`);
+		}
 		partNotes.push(notes);
 	}
-	if (partNotes.every((n) => !n)) return { text: "", calls, parts: count, omissions, partNotes };
+	if (partNotes.every((n) => !n)) return { text: "", calls, parts: count, omissions, partNotes, askedAgain };
 	const kind = input.kind === "meeting" ? "meeting" : "lecture";
 	// The body of the summary: every bullet of every part under its section, as the model wrote it, timestamps untouched.
 	const body = mergePartNotes(partNotes, kind === "meeting" ? MEETING_PART_SECTIONS : LECTURE_PART_SECTIONS) || partNotes.filter(Boolean).join("\n\n");
@@ -534,7 +602,7 @@ export async function summarizeLectureDetailed(
 	const last = plan.parts[count - 1];
 	onProgress?.({ step: "merge", part: count, parts: count, fromSec: plan.parts[0]?.fromSec ?? null, toSec: last?.toSec ?? null });
 	const written = await chat(buildMergeMessages(input, plan.parts, view), true);
-	return { text: withNote(assembleSummary(written, body, kind), omissions), calls, parts: count, omissions, partNotes };
+	return { text: withNote(assembleSummary(written, body, kind), omissions), calls, parts: count, omissions, partNotes, askedAgain };
 }
 
 /** `summarizeLectureDetailed`, returning only the summary text. */
