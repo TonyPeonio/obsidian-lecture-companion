@@ -632,7 +632,7 @@ export class LectureSession {
 		}
 		const missing = result.unwritten.reduce((n, b) => n + b.byteLength, 0);
 		if (result.written === 0) {
-			// Nothing reached the file, so the whole recording is still in memory: one write, as before 0.3.4.
+			// Nothing reached the file, so the whole recording is still in memory: one write, as up to 0.3.3.
 			const all = new Uint8Array(missing);
 			let at = 0;
 			for (const part of result.unwritten) {

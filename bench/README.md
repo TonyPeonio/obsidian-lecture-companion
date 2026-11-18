@@ -227,7 +227,13 @@ on / off:
   40-word glossary), cuts-seek (13 recordings, `--seek-back=5,10`: looking back 10 s was not
   better than 5 s). prompt-review is prompt-guard after its review, with the same figures.
 - Speed over the corpus: 33.2 times real time with the glossary and 34.1 without, in merged and
-  in final. The speeds in baseline-gpu were taken while another job used the GPU.
+  in final. Before the four configurations of baseline-gpu the CPU was 30%, 81%, 82% and 65%
+  busy with other programs (the GPU 0%), so its speeds (29.7 and 30.4 with the glossary, 34.6
+  and 34.3 without) are not compared with the later ones here.
+- merged and final count 3 words broken in two in each configuration (baseline-gpu: 63 / 64,
+  after-join: 0 / 1). All three are the number 20,000, which Whisper split after "20" between
+  two segments. The per-chunk transcripts have it as "20,000", and the plugin joins a segment
+  that begins with a comma without a space, so the note does not show these as two pieces.
 
 **How far two runs of the same code differ.** merged and final ran the same transcription code
 on the same audio (the corpus hashes and the whisper-server binary are the same in both files),
@@ -254,7 +260,7 @@ same text in all 54 files: they differ only in the seconds each chunk took. The 
 repeats inside one run were identical too. So on this machine the run-to-run noise in every
 accuracy figure is zero, and in speed it is under 0.1% for the corpus and up to about 4% for one
 recording of two to five minutes. Before the glossary configuration of final started, the CPU
-was 61% busy with other programs (2% in merged); that configuration is the one with the larger
+was 61% busy with other programs (2.5% in merged); that configuration is the one with the larger
 spread in speed.
 
 What a zero does not say: that a small difference between two versions means the better one is
@@ -315,6 +321,14 @@ only for answers these runs do not contain: run through the changed code, the sa
 the earlier run give its summary word for word). They gave 117 of 121 citations supported
 (96.7%) in 69.2 s and 87 of 94 (92.6%) in 64.5 s. Two runs of the same thing differ by that
 much, so 27 citations or 4 points of support between two rows of this table say nothing.
+
+The citation counts leave out bullets that cite nothing. Counted from the `summary` text in the
+two result files, review questions aside: in lc-summary-thirds-joined all 121 bullets have a
+timestamp and none of 28 terms is defined twice; in merged-summary 94 of 141 bullets have one,
+47 have none (nothing is cited between 3:10 and 1:19:57), and 11 of 34 terms are defined twice.
+The single call of the same run has a timestamp on all 40 bullets. Joining in code keeps what
+each part wrote, also when a part's notes come back without timestamps, and a term is left out
+as a repeat only when an earlier part wrote it in bold under *Terms and definitions*.
 
 What the runs showed, and what the code does about it:
 

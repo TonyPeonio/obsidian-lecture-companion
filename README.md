@@ -51,9 +51,10 @@ summaries through [Ollama](https://ollama.com).
 - **Course vocabulary for Whisper.** Before each chunk, Whisper is told the words of the course:
   the course name and code, its teachers (from Canvas), distinctive terms from this lecture's
   slides (or the last lecture's), terms defined in recent summaries, and any words you add in
-  settings, so that names and jargon ("Kullback-Leibler", your professor's name) are spelled
-  right more often. On the benchmark's synthetic lectures the gain is small: 97.4% of the
-  technical terms are written correctly with it and 96.8% without (see [Measured](#measured)).
+  settings, meant to get names and jargon ("Kullback-Leibler", your professor's name) spelled
+  right. On the benchmark's synthetic lectures the measured difference is small: 97.4% of the
+  technical terms are written correctly with it and 96.8% without, 9 of 1,498 occurrences, and
+  in one earlier result file it was 2 occurrences the other way (see [Measured](#measured)).
 - **Clickable timestamps.** In a lecture note, click a transcript marker `**[12:34]**` or a
   summary citation `[12:34]` and the recording plays from that moment (reading view and live
   preview; Alt-click to put the cursor there instead). The embedded player is used when it is on
@@ -144,7 +145,9 @@ the command **Setup checklist** or from Settings → Help.
   are in `bench/` and the figures are under [Measured](#measured). `npm run check-summaries`
   measures how faithful summaries are (does every `[mm:ss]` a summary cites point at a
   transcript paragraph that says it?) and fails below 90%. The unit tests gate every release,
-  and end-to-end tests in a real Obsidian run in GitHub Actions on every push.
+  and end-to-end tests in a real Obsidian run in GitHub Actions on every push to main and on
+  pull requests (course rename, course-note migration, clickable timestamps, the sample lecture
+  and importing a note; recording is not among them).
 
 **Compared with other transcription plugins** (as far as their own documentation describes them;
 check their pages for the current state): plugins such as *Whisper*, *Scribe* and *Obsidian
@@ -280,20 +283,6 @@ Settings → Lecture Companion → **Detect** should say `Found: <path>`. Then *
 
 Click the microphone in the ribbon or run **Lecture Companion: Open panel**.
 
-### Remote and recorded lectures
-
-A lecture that plays on the computer (Zoom, Teams, a YouTube video, a recording in the browser)
-needs no microphone: set **Settings → Recording → Audio source** to *This computer's audio*. The
-plugin records what the computer plays through Chromium's desktop capture, so headphones are fine
-and nothing in the room is picked up. *Both* mixes the microphone in for a hybrid class. Mute
-notification sounds while recording, since everything the computer plays is transcribed.
-
-This works on Windows and Linux. macOS does not let an app record its own output, so there you
-install a free virtual audio device such as [BlackHole](https://existential.audio/blackhole/),
-route the output through it (a Multi-Output Device keeps your speakers working) and pick it under
-*Microphone*. The same trick (Windows *Stereo Mix* or VB-Cable, a PulseAudio monitor on Linux)
-works anywhere the desktop capture is not available, and the plugin names the fix when it is not.
-
 1. Type or pick the course, check the date, press **record**. The first start loads the model
    (10–30 s for large models); the status pill turns green when Whisper is ready.
 2. Watch the transcript grow. The bar underneath shows *transcribed 12:34 of 12:50* and how
@@ -324,6 +313,20 @@ works anywhere the desktop capture is not available, and the plugin names the fi
      PowerPoint decks in this note to PDF** converts decks attached earlier.
    - Decks are downloaded once for matching and their text is cached in the plugin folder
      (`slide-cache.json`), so later matches are instant.
+
+### Remote and recorded lectures
+
+A lecture that plays on the computer (Zoom, Teams, a YouTube video, a recording in the browser)
+needs no microphone: set **Settings → Recording → Audio source** to *This computer's audio*. The
+plugin records what the computer plays through Chromium's desktop capture, so headphones are fine
+and nothing in the room is picked up. *Both* mixes the microphone in for a hybrid class. Mute
+notification sounds while recording, since everything the computer plays is transcribed.
+
+This works on Windows and Linux. macOS does not let an app record its own output, so there you
+install a free virtual audio device such as [BlackHole](https://existential.audio/blackhole/),
+route the output through it (a Multi-Output Device keeps your speakers working) and pick it under
+*Microphone*. The same trick (Windows *Stereo Mix* or VB-Cable, a PulseAudio monitor on Linux)
+works anywhere the desktop capture is not available, and the plugin names the fix when it is not.
 
 ### Already have a recording?
 
@@ -471,15 +474,18 @@ One call to the chat model carries about 102,000 characters of slide text and tr
 default *Context window (num_ctx)* of 32768 tokens; in the benchmark transcript that is the
 first 1 h 55 min of speech. A lecture that fits is summarized in one call. A longer one is split
 at paragraph boundaries into parts of at most 45,000 characters (about 50 minutes of speech).
-Each part is turned into notes that cite `[mm:ss]`, the cited bullets of all parts are joined
-under the usual sections exactly as they were written (a repeated bullet or term once), and one
-last call writes only the one-sentence summary and the review questions. The panel says which
-part is being read. Whatever could not be given to the model (slides no part had room for, a
-part the model returned nothing for) is listed with its size under *Left out of this summary*.
+Each part is asked for notes that cite `[mm:ss]`, the bullets of all parts are joined under the
+usual sections exactly as they were written (a bullet that repeats an earlier one word for
+word, or a term an earlier part already defined in bold, is written once), and one last call
+writes only the one-sentence summary and the review questions. The panel says which part is
+being read. Whatever could not be given to the model (slides no part had room for, a part the
+model returned nothing for) is listed with its size under *Left out of this summary*.
 
 Such a summary is longer than one of a short lecture: each part is asked for 5 to 10 key
-points. Flashcards are still written by one call that sees only the start of a transcript that
-does not fit.
+points. Because the notes are joined as written, what the model gets wrong in a part stays: in
+the measured run a third of the bullets have no timestamp and 11 of 34 terms are defined twice
+(see [Measured](#measured)). Flashcards are still written by one call that sees only the start
+of a transcript that does not fit.
 
 ### Measured
 
@@ -501,7 +507,11 @@ settings; each pair is course vocabulary on / off.
 
 The result files carry 0.3.3 in their names because that was the version in the manifest when
 they were measured. The 552 skipped words of the quiet lecture are 3.58 points of both 0.3.3
-word error rates. The same transcription code run twice, an hour apart (`bench/0.3.3-merged.md`
+word error rates. The 3 words in two pieces that remain are the number 20,000, which Whisper
+split after "20" between two segments; the note joins it without a space, so it reads
+"20,000". The difference in technical terms between vocabulary on and off (97.4% against 96.8%)
+is 9 of 1,498 occurrences; in `bench/0.3.3-cuts.md` it is 2 occurrences the other way. The same
+transcription code run twice, an hour apart (`bench/0.3.3-merged.md`
 and `bench/0.3.3-final.md`), wrote the same transcript for every recording, so every accuracy
 figure is the same in both; the speed of a single recording differed by up to 3.8% and the
 speed over the whole corpus by less than 0.1% (33.2 / 34.1 times real time). There are one or
@@ -513,7 +523,11 @@ Long lectures (`bench/0.3.3-merged-summary.md`, qwen3.5:9b, one run): a 2 h 30 m
 built from the benchmark's transcripts was summarized in 5 calls and 64.5 s; 87 of 94 citations
 were supported by the transcript at the cited time, and 31 of them (26 supported) point past
 1:55:27, where the single call of 0.3.3 stopped reading. That single call took 23.1 s and cited
-40 places, all supported, none past 1:55:27.
+40 places, all supported, none past 1:55:27. Of the 141 bullets of the summary in parts
+(review questions aside) 47 have no timestamp, and nothing is cited between 3:10 and 1:19:57;
+all 40 bullets of the single call have one. An earlier run of the same method on the same
+transcript had a timestamp on all 121 bullets and 117 of them supported
+(`bench/0.3.3-lc-summary-thirds-joined.md`): two runs of this check differ that much.
 
 ### Limits of the question detection
 
@@ -630,7 +644,7 @@ the button is hidden and the command says the plugin is needed.
 | **Start** fails with *"whisper-server exited (code …)"* | Settings → Server → **Show log**. Common causes: a corrupt model file (delete it from `.obsidian/plugins/lecture-companion/models` and download again), or antivirus blocking the executable. |
 | Server stays on *Loading model…* for a long time | Large models take 10–60 s to load from a slow disk the first time; the plugin waits up to two minutes. A smaller model (`large-v3-turbo-q8_0`, `small`) loads faster. |
 | Record button does nothing / *"Could not start: Permission denied"* | Obsidian was refused microphone access. Windows: Settings → Privacy & security → Microphone → allow desktop apps. macOS: System Settings → Privacy & Security → Microphone → Obsidian. |
-| Transcript falls further and further behind | The CPU cannot keep up with the model. Use `large-v3-turbo-q8_0` or `small`, make sure *Threads* is 0 (all cores), and close other heavy programs. The bar turns orange when the lag passes a minute. |
+| Transcript falls further and further behind | The CPU cannot keep up with the model. Use `large-v3-turbo-q8_0` or `small`, make sure *Threads* is 0 (one thread per physical core), and close other heavy programs. The bar turns orange when the lag passes a minute. |
 | Transcript is empty while the audio level moves | Wrong microphone selected (Settings → Recording → Microphone), or the language setting does not match the lecture (`auto` detects it). |
 | A line `⚠ Not transcribed (12:30–12:50)` in the transcript | Whisper did not answer for that stretch, or the recording was cut off. Open the note and run **Transcribe the missing parts of this note's transcript again** (needs *Keep the audio*). |
 | Notice *"The audio copy could not be written to …"* | Something else holds the recording's file (a sync client, a virus scanner). The audio waits in memory and is written when the file can be reached again; if it still cannot at Stop, the plugin tries for about two seconds more and then says how much is missing. |
@@ -640,7 +654,7 @@ the button is hidden and the command says the plugin is needed.
 | Summary fails with *"Cannot reach Ollama"* | Ollama is not running (`ollama serve`), or the URL points to another machine that is not reachable. Click **Test** next to the Ollama URL. |
 | Summary fails with *"Model … is not installed"* | The model in Settings → Summaries is not pulled on that Ollama. Run the command in the message, e.g. `ollama pull qwen3.5:9b`, or pick one of the models **Test** lists. |
 | Pull says *unauthorized* / *no permission* for a course | The course hides its Files tab from students. The plugin then falls back to files attached to Modules and files linked from the course's Pages (e.g. a "slides" link on a weekly page), which are readable when published. Slides posted only in Announcements are not collected yet. |
-| Pull finds nothing although slides were posted | The file was uploaded on another day than you pulled for. Raise *Look back (days)* in the Canvas settings, or use *Pull Canvas slides for a date…*. |
+| Pull finds nothing although slides were posted | The file was uploaded on another day than you pulled for. Raise *Look back (days)* in the Canvas settings, or use *Pull course slides for a date…*. |
 | Summary says the transcript is empty | The Transcript section holds only placeholders or an audio embed. Record first; a very short test recording with no speech produces no transcript. |
 | Canvas **Test** says *rejected the access token (401)* | The token was pasted incompletely or has expired. Generate a new one in Canvas and paste it again. |
 | Canvas **Test** says *not found (404)* | The Canvas URL is wrong. It must be the address you log in at, e.g. `https://school.instructure.com`, with no path after it. |
