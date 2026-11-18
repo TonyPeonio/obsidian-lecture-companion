@@ -1206,16 +1206,24 @@ export default class LectureCompanionPlugin extends Plugin {
 	/**
 	 * A recording that was cut off (Obsidian quit or crashed while it ran): its audio is on disk
 	 * already; the note gets the embed if it is missing and a line for what was not transcribed,
-	 * and the user is told once.
+	 * and the user is told once. `force`: a new recording is about to take the journal's slot, so
+	 * what is in it is finished now (see `recoverInterrupted`).
 	 */
-	async recoverInterruptedRecording(): Promise<void> {
+	async recoverInterruptedRecording(force = false): Promise<void> {
 		try {
-			const result = await recoverInterrupted(this.vault.journal(), {
-				fileSize: (path) => this.vault.fileSize(path),
-				readSection: (target, heading) => this.vault.readSection(target, heading),
-				writeSection: (target, heading, body) => this.vault.writeSection(target, heading, body, "replace"),
-				removeFile: (path) => this.vault.removeFile(path),
-			});
+			const result = await recoverInterrupted(
+				this.vault.journal(),
+				{
+					fileSize: (path) => this.vault.fileSize(path),
+					readSection: (target, heading) => this.vault.readSection(target, heading),
+					writeSection: (target, heading, body) => this.vault.writeSection(target, heading, body, "replace"),
+					removeFile: (path) => this.vault.removeFile(path),
+					// The look that was put off below can come after the next recording has been started.
+					recordingNow: () => this.session.ownsJournal,
+				},
+				Date.now(),
+				{ force },
+			);
 			if (result === "closing") {
 				// The version of the plugin that was just unloaded is still saving it: look again later.
 				const timer = window.setTimeout(() => void this.recoverInterruptedRecording(), CLOSING_GRACE_MS + 1000);

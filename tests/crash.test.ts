@@ -43,6 +43,8 @@ class FakeFile implements AudioSink {
 	/** The next append writes this many bytes, then throws. */
 	partialNext: number | null = null;
 	dead = false;
+	/** Appends fail until the clock reaches this (a sync client or a virus scanner holds the file). */
+	lockedUntil = 0;
 	statWorks = true;
 	appends = 0;
 
@@ -50,6 +52,7 @@ class FakeFile implements AudioSink {
 		this.appends++;
 		const b = [...new Uint8Array(buffer)];
 		if (this.dead) throw new Error("EIO: the disk is gone");
+		if (Date.now() < this.lockedUntil) throw new Error("EBUSY: file is locked");
 		if (this.failNext > 0) {
 			this.failNext--;
 			throw new Error("EBUSY: file is locked");
@@ -153,6 +156,40 @@ describe("AudioCopyWriter", () => {
 		expect(result.written).toBe(2);
 		expect(result.unwritten.map((b) => [...new Uint8Array(b)])).toEqual([[3, 4], [5]]);
 		expect(result.error?.message).toBe("EIO: the disk is gone");
+	});
+
+	it("at close, waits for a file that is held for a moment instead of dropping the end of the recording", async () => {
+		const file = new FakeFile();
+		const writer = new AudioCopyWriter(file);
+		writer.push(bytes(1, 2));
+		await until(() => file.data.length === 2, "the first slice");
+		file.lockedUntil = Date.now() + 40; // held just as Stop is pressed
+		writer.push(bytes(3, 4));
+		writer.push(bytes(5));
+		let pauses = 0;
+		const result = await writer.close(4, () => {
+			pauses++;
+			return new Promise((r) => setTimeout(r, 25));
+		});
+		expect(file.data).toEqual([1, 2, 3, 4, 5]);
+		expect(result).toEqual({ written: 5, unwritten: [] });
+		expect(pauses).toBeGreaterThan(0);
+		expect(pauses).toBeLessThan(4);
+	});
+
+	it("at close, does not wait for a file that never took a byte: all of it is still in memory", async () => {
+		const file = new FakeFile();
+		file.dead = true;
+		const writer = new AudioCopyWriter(file);
+		writer.push(bytes(1, 2));
+		writer.push(bytes(3));
+		let pauses = 0;
+		const result = await writer.close(4, async () => {
+			pauses++;
+		});
+		expect(pauses).toBe(0);
+		expect(result.written).toBe(0);
+		expect(result.unwritten.map((b) => [...new Uint8Array(b)])).toEqual([[1, 2], [3]]);
 	});
 
 	it("skips a slice that could not be read and ignores slices after close", async () => {
@@ -404,6 +441,10 @@ class World {
 			},
 			matchSlidesForSession: async () => undefined,
 			alignSlidesInNote: async () => 0,
+			// As in main.ts, without the notice.
+			recoverInterruptedRecording: async (force = false) => {
+				await recoverInterrupted(this.journal, this.recoveryIO, Date.now(), { force });
+			},
 		};
 		return fake as unknown as LectureCompanionPlugin;
 	}
@@ -471,6 +512,7 @@ describe("LectureSession: a recording survives", () => {
 		vi.stubGlobal("window", {
 			setInterval: (fn: () => void, ms: number) => intervals.push({ fn, ms }),
 			clearInterval: () => undefined,
+			setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
 		});
 	});
 	afterEach(() => vi.unstubAllGlobals());
@@ -678,6 +720,127 @@ describe("LectureSession: a recording survives", () => {
 		expect(world.journal.read()).toBeNull();
 		expect(session.audioPath).toBeUndefined();
 		expect(session.status).toBe("error");
+	});
+
+	it("pressing Stop while the file is held for a moment still saves the end of the recording", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(world.plugin(), recorder);
+		await session.start("Bio", "2026-11-18");
+		recorder.slice(1, 2);
+		await until(() => world.audio().length === 2, "the first slice");
+		world.appendFails = true; // the sync client takes the file just before Stop and lets go 40 ms later
+		setTimeout(() => (world.appendFails = false), 40);
+		recorder.slice(3);
+		await session.stop();
+		expect(world.audio()).toEqual([1, 2, 3, 99]);
+		expect(world.transcript()).toContain(`![[${world.audioName()}]]`);
+		expect(world.journal.read()).toBeNull();
+	});
+
+	it("a look for a cut-off recording that was put off does not touch a recording started since", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(world.plugin(), recorder);
+		expect(session.ownsJournal).toBe(false);
+		await session.start("Bio", "2026-11-18");
+		const name = world.audioName();
+		const path = `Courses/Bio/attachments/${name}`;
+		expect(session.ownsJournal).toBe(true);
+		// The plugin was updated 31 s ago while a recording ran; the look that was put off then
+		// runs now, and the entry it finds belongs to the recording that is running.
+		const io: RecoveryIO = { ...world.recoveryIO, recordingNow: () => session.ownsJournal };
+		expect(await recoverInterrupted(world.journal, io, Date.now() + CLOSING_GRACE_MS + 1000)).toBeNull();
+		expect(world.files.get(path)).toEqual([]); // still empty in its first seconds, and not removed
+		expect(world.transcript()).toBe(`![[${name}]]\n\n_Recording…_`);
+		expect(world.journal.read()).toMatchObject({ audioPath: path, notePath: world.notePath });
+
+		recorder.slice(1, 2);
+		await session.stop();
+		expect(world.files.get(path)).toEqual([1, 2, 99]);
+		expect(world.journal.read()).toBeNull();
+		expect(session.ownsJournal).toBe(false);
+	});
+
+	it("a recording started within the grace period of an unload that never finished finishes that one first", async () => {
+		const world = new World();
+		// Obsidian was quit during a recording and started again a few seconds later.
+		const old: OpenRecording = { audioPath: "Courses/Bio/attachments/old.webm", notePath: "Courses/Bio/2026-11-17.md", course: "Bio", date: "2026-11-17", transcribedSec: 65, closingAt: Date.now() - 5000 };
+		world.journal.write(old);
+		world.files.set(old.audioPath, [1, 2, 3]);
+		world.notes.set(old.notePath, "## Transcript\n\n![[old.webm]]\n\n**[0:00]** Words.\n");
+		expect(await recoverInterrupted(world.journal, world.recoveryIO)).toBe("closing"); // at start-up: look again later
+
+		const session = new LectureSession(world.plugin(), new FakeRecorder());
+		await session.start("Bio", "2026-11-18");
+		// The new recording's entry took the slot, so the old one had to be finished before that.
+		expect(sectionBody(world.notes.get(old.notePath) ?? "", SECTION_TRANSCRIPT)).toBe("![[old.webm]]\n\n**[0:00]** Words.\n\n**[1:05]** ⚠ Not transcribed (1:05–end)");
+		expect(world.files.get(old.audioPath)).toEqual([1, 2, 3]);
+		expect(world.journal.read()).toMatchObject({ notePath: world.notePath, date: "2026-11-18" });
+		expect(world.journal.read()?.closingAt).toBeUndefined();
+	});
+
+	it("a second recording into the note of a cut-off one keeps that one's audio, embed and 'not transcribed' line", async () => {
+		const world = new World();
+		const old: OpenRecording = { audioPath: "Courses/Bio/attachments/old.webm", notePath: world.notePath, course: "Bio", date: "2026-11-18", transcribedSec: 65, closingAt: Date.now() - 5000 };
+		world.journal.write(old);
+		world.files.set(old.audioPath, [1, 2, 3]);
+		world.notes.set(world.notePath, "## Transcript\n\n![[old.webm]]\n\n**[0:00]** Words.\n");
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(world.plugin(), recorder);
+		await session.start("Bio", "2026-11-18");
+		const path = world.journal.read()?.audioPath ?? "";
+		const name = path.split("/").pop() ?? "";
+		expect(name).toMatch(/^Bio 2026-11-18 \d{4}\.webm$/);
+		const first = "![[old.webm]]\n\n**[0:00]** Words.\n\n**[1:05]** ⚠ Not transcribed (1:05–end)";
+		expect(world.transcript()).toBe(`${first}\n\n![[${name}]]\n\n_Recording…_`);
+		recorder.slice(7);
+		await session.stop();
+		expect(world.transcript()).toBe(`${first}\n\n![[${name}]]`);
+		expect(world.files.get(old.audioPath)).toEqual([1, 2, 3]); // the first recording's file is not appended to
+		expect(world.files.get(path)).toEqual([7, 99]);
+		expect(world.files.size).toBe(2);
+	});
+
+	it("a start that fails before the recording is open leaves another recording's journal entry alone", async () => {
+		const world = new World();
+		const old: OpenRecording = { audioPath: "Courses/Bio/attachments/old.webm", notePath: "Courses/Bio/2026-11-17.md", course: "Bio", date: "2026-11-17", transcribedSec: 65, closingAt: Date.now() - 5000 };
+		world.journal.write(old);
+		const plugin = world.plugin();
+		plugin.startServer = async () => {
+			throw new Error("whisper-server is not installed");
+		};
+		const session = new LectureSession(plugin, new FakeRecorder());
+		await expect(session.start("Bio", "2026-11-18")).rejects.toThrow();
+		expect(world.journal.read()).toMatchObject({ notePath: old.notePath, closingAt: old.closingAt });
+	});
+
+	it("unloading while a stopped recording is still being transcribed is not taken for a cut-off recording", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(world.plugin(), recorder);
+		const ok = world.whisper;
+		let fail!: (e: Error) => void;
+		world.whisper = (n) => (n === 1 ? ok(n) : new Promise((_, reject) => (fail = reject)));
+		await session.start("Bio", "2026-11-18");
+		recorder.slice(1);
+		recorder.speak(5);
+		await idle(session);
+		recorder.speak(5);
+		await until(() => world.httpCalls.length === 2, "the second request");
+		const stopping = session.stop(); // waits for Whisper to catch up
+		await until(() => world.audio().length === 2, "the audio to be closed");
+		expect(session.status).toBe("finishing");
+
+		// The plugin is updated now: the old version is unloaded, the new one looks at once.
+		const unloading = session.dispose();
+		expect(await recoverInterrupted(world.journal, world.recoveryIO)).toBe("closing");
+		await unloading;
+		fail(new Error("ECONNRESET")); // the whisper-server is stopped with the plugin
+		await stopping;
+		expect(world.transcript()).toBe(`![[${world.audioName()}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** ⚠ Not transcribed (0:05–0:10)`);
+		expect(world.audio()).toEqual([1, 99]);
+		expect(world.journal.read()).toBeNull();
 	});
 
 	it("with 'Keep the audio' off a cut-off recording is still noticed, without an audio file", async () => {

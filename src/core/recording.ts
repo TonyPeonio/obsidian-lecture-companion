@@ -63,14 +63,21 @@ export class AudioCopyWriter {
 		void this.pump();
 	}
 
-	/** Writes whatever is still waiting (`attempts` tries for a failing file) and reports what happened. */
-	async close(attempts = 3): Promise<AudioCopyResult> {
+	/**
+	 * Writes whatever is still waiting (`attempts` tries for a failing file) and reports what happened.
+	 * With `pause`, a failed try is followed by a wait before the next one: a file that a sync client
+	 * or a virus scanner holds for a moment just as the recording is stopped would otherwise cost the
+	 * end of the recording, because tries one right after the other all meet the same lock. A file
+	 * that never took a byte is not waited for: all of its recording is still in memory.
+	 */
+	async close(attempts = 3, pause?: () => Promise<void>): Promise<AudioCopyResult> {
 		this.closed = true;
 		for (let tries = 0; tries < attempts; ) {
 			await this.pump();
 			if (this.pumping) continue; // a slice that arrived as the last run ended is being written
 			if (this.carry === null && this.queue.length === 0) break;
 			tries++;
+			if (pause && tries < attempts && this.bytes > 0) await pause();
 		}
 		const unwritten: ArrayBuffer[] = [];
 		if (this.carry) unwritten.push(this.carry);
@@ -176,6 +183,12 @@ export interface RecoveryIO {
 	writeSection(target: { path: string; parentHeading?: string }, heading: string, body: string): Promise<void>;
 	/** Removes an audio file that holds nothing. */
 	removeFile(path: string): Promise<void>;
+	/**
+	 * True while the journal entry is that of a recording this plugin is making right now: it is
+	 * open, not cut off, and must not be touched (a look that was put off for `CLOSING_GRACE_MS`
+	 * can come after the next recording has been started).
+	 */
+	recordingNow?(): boolean;
 }
 
 export interface RecoveryResult {
@@ -201,11 +214,17 @@ const RECORDING_PLACEHOLDER = /^_Recording[^_]*_$/;
  * have it, and a line that says from where on nothing was transcribed. Returns null when no
  * recording was open, and "closing" when one is being saved by an unload right now (look again
  * after `CLOSING_GRACE_MS`). Otherwise the journal entry is cleared in every case, so this runs once.
+ * An entry that belongs to a recording running right now (`io.recordingNow`) is left alone.
+ * `force` is for the moment a new recording is about to take the journal's one slot: whatever is
+ * in it is finished now, grace period or not, because afterwards nothing would know of it.
  */
-export async function recoverInterrupted(journal: RecordingJournal, io: RecoveryIO, now = Date.now()): Promise<RecoveryResult | "closing" | null> {
+export async function recoverInterrupted(journal: RecordingJournal, io: RecoveryIO, now = Date.now(), opts: { force?: boolean } = {}): Promise<RecoveryResult | "closing" | null> {
 	const entry = journal.read();
 	if (!entry) return null;
-	if (entry.closingAt !== undefined && now >= entry.closingAt && now - entry.closingAt < CLOSING_GRACE_MS) return "closing";
+	if (!opts.force) {
+		if (io.recordingNow?.()) return null;
+		if (entry.closingAt !== undefined && now >= entry.closingAt && now - entry.closingAt < CLOSING_GRACE_MS) return "closing";
+	}
 	const target = { path: entry.notePath, ...(entry.parentHeading ? { parentHeading: entry.parentHeading } : {}) };
 	const result: RecoveryResult = { entry, audioKept: false, audioBytes: 0, noteFound: false, hasTranscript: false, embedAdded: false, gapAdded: false };
 	try {

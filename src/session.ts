@@ -21,6 +21,13 @@ export type SessionStatus = "idle" | "starting" | "recording" | "paused" | "tran
 
 const EMPTY_PROGRESS: PipelineProgress = { recordedSec: 0, transcribedSec: 0, queued: 0, busy: false };
 
+/**
+ * At Stop, a file that cannot be appended to is tried this often, this far apart (2.25 s in all):
+ * long enough for a sync client or a virus scanner to let go of it, short enough not to be felt.
+ */
+const AUDIO_CLOSE_TRIES = 10;
+const AUDIO_CLOSE_PAUSE_MS = 250;
+
 export class LectureSession {
 	status: SessionStatus = "idle";
 	course = "";
@@ -43,6 +50,8 @@ export class LectureSession {
 
 	/** Appends the audio copy to its file while the recording runs. */
 	private writer?: AudioCopyWriter;
+	/** The journal's entry is this session's own: written at Start and not cleared yet. */
+	private journalOpen = false;
 	private chunker?: Chunker;
 	private pipeline?: TranscriptionPipeline;
 	private flushTimer?: number;
@@ -99,6 +108,14 @@ export class LectureSession {
 		return this.isLive || this.status === "summarizing";
 	}
 
+	/**
+	 * True from Start until this recording has been closed (audio closed, transcript written): the
+	 * journal entry is then this recording's, which is open, and not that of one that was cut off.
+	 */
+	get ownsJournal(): boolean {
+		return this.journalOpen;
+	}
+
 	/** Clears a finished or failed session so a new one can start. */
 	reset(): void {
 		if (this.isBusy) return;
@@ -135,6 +152,12 @@ export class LectureSession {
 			await this.plugin.startServer();
 			await this.plugin.learnCourseAlias(name);
 			this.target = await this.plugin.ensureLectureNote(name, date);
+			// The journal has one slot. An entry that is still in it is a recording whose saving on
+			// unload never finished (Obsidian was quit and started again within the grace period):
+			// it is finished now, because this recording's entry is about to take its place. Before
+			// the note is read: the cut-off recording is often in this very note.
+			this.journalOpen = false;
+			await this.plugin.recoverInterruptedRecording(true);
 			// A second recording of the same lecture appends instead of wiping the first.
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
 			const settings = this.plugin.settings;
@@ -279,8 +302,9 @@ export class LectureSession {
 		this.emit();
 		try {
 			await this.recorder.stop();
-			// The audio first: it cannot be made again, the transcript can.
-			await this.closeAudioCopy();
+			// The audio first: it cannot be made again, the transcript can. There is time here to wait
+			// for a file that is held for a moment (on unload there is not).
+			await this.closeAudioCopy(true);
 			const last = this.chunker?.flush();
 			if (last && this.pipeline) this.pipeline.enqueue(last);
 			await this.pipeline?.drain();
@@ -333,7 +357,7 @@ export class LectureSession {
 	private async finish(): Promise<void> {
 		await this.writeTranscript();
 		// Audio closed, transcript written: the recording is no longer open.
-		this.plugin.vault.journal().write(null);
+		this.closeJournal();
 		this.level = 0;
 		if (this.segments.length > 0 && this.target) {
 			this.status = "matching";
@@ -535,10 +559,11 @@ export class LectureSession {
 	async dispose(): Promise<void> {
 		this.clearTimers();
 		this.cancelSummary();
+		// Said before the first await: a plugin update loads the new version while this one still
+		// saves. That holds for a recording that was stopped and is still being transcribed too.
+		const open = this.journalOpen ? this.plugin.vault.journal().read() : null;
+		if (open) this.plugin.vault.journal().write({ ...open, closingAt: Date.now() });
 		if (this.status === "recording" || this.status === "paused") {
-			// Said before the first await: a plugin update loads the new version while this one still saves.
-			const open = this.plugin.vault.journal().read();
-			if (open) this.plugin.vault.journal().write({ ...open, closingAt: Date.now() });
 			this.stopping = true;
 			this.status = "finishing";
 			try {
@@ -548,7 +573,7 @@ export class LectureSession {
 				const last = this.chunker?.flush();
 				if (last) this.pipeline?.enqueue(last);
 				await this.writeTranscript();
-				this.plugin.vault.journal().write(null);
+				this.closeJournal();
 				this.status = "done";
 			} catch (err) {
 				this.status = "error";
@@ -581,12 +606,14 @@ export class LectureSession {
 	}
 
 	/** Writes what is still waiting to the audio file. Says so when some of it could not be written. */
-	private async closeAudioCopy(): Promise<void> {
+	private async closeAudioCopy(patient = false): Promise<void> {
 		const writer = this.writer;
 		const path = this.audioPath;
 		this.writer = undefined;
 		if (!writer || !path) return;
-		const result = await writer.close();
+		const result = patient
+			? await writer.close(AUDIO_CLOSE_TRIES, () => new Promise((resolve) => window.setTimeout(resolve, AUDIO_CLOSE_PAUSE_MS)))
+			: await writer.close();
 		if (result.unwritten.length === 0) {
 			if (result.written === 0) await this.dropEmptyAudio(path);
 			return;
@@ -619,6 +646,13 @@ export class LectureSession {
 		this.writer = undefined;
 		const written = writer ? (await writer.close(1)).written : 0;
 		if (path && written === 0) await this.dropEmptyAudio(path);
+		this.closeJournal();
+	}
+
+	/** Clears the journal entry, if it is this session's: another recording's entry is not this one's to clear. */
+	private closeJournal(): void {
+		if (!this.journalOpen) return;
+		this.journalOpen = false;
 		this.plugin.vault.journal().write(null);
 	}
 
@@ -638,6 +672,7 @@ export class LectureSession {
 			date: this.date,
 			transcribedSec: this.pipeline?.progress.transcribedSec ?? 0,
 		});
+		this.journalOpen = true;
 	}
 
 	private async flushPartial(): Promise<void> {
@@ -658,7 +693,7 @@ export class LectureSession {
 		} else if (live && this.audioPath) lines.push("_Recording…_");
 		else if (!this.priorTranscript) lines.push("_Nothing was transcribed._");
 		await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, lines.join("\n"), "replace");
-		if (live) {
+		if (live && this.journalOpen) {
 			const entry = this.plugin.vault.journal().read();
 			if (entry) this.plugin.vault.journal().write({ ...entry, transcribedSec });
 		}
