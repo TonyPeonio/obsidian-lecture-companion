@@ -65,6 +65,8 @@ export class LectureSession {
 	private lastTick = 0;
 	private lastSpeechAt = 0;
 	private stopping = false;
+	/** The plugin has been unloaded: what is running is brought to an end, and nothing new is started. */
+	private disposed = false;
 	private summaryAbort?: AbortController;
 	private listeners = new Set<() => void>();
 	private segmentListeners = new Set<(segments: TranscriptSegment[]) => void>();
@@ -362,6 +364,14 @@ export class LectureSession {
 		// Audio closed, transcript written: the recording is no longer open.
 		this.closeJournal();
 		this.level = 0;
+		// Unloaded while the last chunks were being transcribed: the note is saved, and that is the
+		// end. Slide matching and the summary would be requests to a model made by a plugin that is
+		// no longer there (and would write into the note after the user turned the plugin off).
+		if (this.disposed) {
+			this.status = "done";
+			this.emit();
+			return;
+		}
 		if (this.segments.length > 0 && this.target) {
 			this.status = "matching";
 			this.emit();
@@ -374,7 +384,8 @@ export class LectureSession {
 				await this.plugin.alignSlidesInNote(this.target, false).catch((err: Error) => new Notice(`Linking transcript to slides failed: ${err.message}`, 8000));
 			}
 		}
-		if (this.plugin.settings.summarizeOnStop && this.segments.length > 0) {
+		// Not when the plugin was unloaded while the slides were being matched.
+		if (this.plugin.settings.summarizeOnStop && this.segments.length > 0 && !this.disposed) {
 			await this.summarize();
 		}
 		this.status = "done";
@@ -437,6 +448,7 @@ export class LectureSession {
 	/** Summarizes the current session's transcript (or the target note's sections) into the Summary section. */
 	async summarize(target: NoteTarget | undefined = this.target, meta?: { course: string; date: string }): Promise<string> {
 		if (!target) throw new Error("No lecture note to summarize");
+		if (this.disposed) throw new Error("Lecture Companion was unloaded; no summary is started.");
 		// `stop()` calls this while "finishing"; only an active capture must be stopped first.
 		if (this.status === "recording" || this.status === "paused" || this.status === "starting") throw new Error("Stop the recording first");
 		this.status = "summarizing";
@@ -569,6 +581,7 @@ export class LectureSession {
 	 * it may not, and then the next start finds the journal entry and finishes the job.
 	 */
 	async dispose(): Promise<void> {
+		this.disposed = true;
 		this.clearTimers();
 		this.cancelSummary();
 		// Said before the first await: a plugin update loads the new version while this one still

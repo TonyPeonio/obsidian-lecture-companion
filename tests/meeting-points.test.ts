@@ -446,6 +446,86 @@ describe("two recordings in one note, the second without a kept audio file", () 
 	it.todo("known gap: a second recording without audio whose first line is later than the last line of the first recording cannot be told from it (the note holds nothing that separates them)");
 });
 
+describe("unloading the plugin while a stopped recording is still being transcribed", () => {
+	beforeEach(() => {
+		vi.stubGlobal("window", {
+			setInterval: () => 0,
+			clearInterval: () => undefined,
+			setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+		});
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	// Long enough to be summarized: 300 different words in the first chunk.
+	const LONG = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
+
+	/** A plugin that summarizes at Stop, with a chat model that counts its requests. */
+	function summarizing(world: World): { plugin: LectureCompanionPlugin; chats: () => number } {
+		let chats = 0;
+		const plugin = world.plugin();
+		plugin.settings.summarizeOnStop = true;
+		plugin.settings.flashcards = false;
+		Object.assign(plugin, {
+			llm: () => ({
+				chat: async () => {
+					chats++;
+					return "### In one sentence\nA lecture.";
+				},
+			}),
+			chatModel: () => "fake-model",
+			noteKind: () => "lecture",
+			ensureCourseLink: async () => undefined,
+		});
+		return { plugin, chats: () => chats };
+	}
+
+	it("without an unload, Stop ends in one summary request (the fakes do reach the chat model)", async () => {
+		const world = new World();
+		const { plugin, chats } = summarizing(world);
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(plugin, recorder);
+		// The length of a transcript is counted from its last paragraph, so that one is long too.
+		world.whisper = async (r) => says(r.n === 1 ? LONG : LONG.replace(/word/g, "more"), r.seconds);
+		await session.start("Phys", "2026-11-18");
+		recorder.hear(talk(30, [17.5]));
+		await until(() => !session.progress.busy && session.progress.queued === 0, "the pipeline to be idle");
+		await session.stop();
+		expect(chats()).toBe(1);
+		expect(session.status).toBe("done");
+	});
+
+	it("starts no summary request after the unload: the transcript is written with its missing part, and that is all", async () => {
+		const world = new World();
+		const { plugin, chats } = summarizing(world);
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(plugin, recorder);
+		let serverStopped: (error: Error) => void = () => undefined;
+		world.whisper = (r) => (r.n === 1 ? Promise.resolve(says(LONG, r.seconds)) : new Promise((_resolve, reject) => (serverStopped = reject)));
+		await session.start("Phys", "2026-11-18");
+		recorder.hear(talk(30, [17.5]));
+		await until(() => !session.progress.busy && session.progress.queued === 0, "the first chunk to be transcribed");
+
+		// Stop: the rest of the recording is sent, and the session waits for it in the state "finishing".
+		const stopping = session.stop();
+		await until(() => world.requests.length === 2, "the request for the rest of the recording");
+		expect(session.status).toBe("finishing");
+
+		// The plugin is unloaded now. The whisper-server is stopped with it, and the request ends in an error.
+		await session.dispose();
+		serverStopped(new Error("ECONNRESET"));
+		await stopping;
+
+		expect(chats()).toBe(0);
+		expect(session.status).toBe("done");
+		const name = world.audioNames()[0] ?? "";
+		expect(world.transcript().split("\n\n")).toEqual([`![[${name}]]`, `**[0:00]** ${LONG}`, "**[0:17]** ⚠ Not transcribed (0:17–0:30)"]);
+		expect(world.journal.read()).toBeNull();
+		// Nothing starts later either.
+		await expect(session.summarize()).rejects.toThrow(/unloaded/);
+		expect(chats()).toBe(0);
+	});
+});
+
 describe("applyGapFills with two recordings whose lines read the same", () => {
 	const line = gapLine({ start: 5, end: 9 });
 	const section = ["![[a.webm]]", "", line, "", "![[b.webm]]", "", line].join("\n");
