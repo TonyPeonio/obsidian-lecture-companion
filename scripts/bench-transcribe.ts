@@ -331,6 +331,17 @@ class MemorySampler {
 	}
 }
 
+/** CPU utilisation in percent, all cores together, over `ms` milliseconds. */
+async function cpuUtilisation(ms = 2000): Promise<number> {
+	const snapshot = (): { idle: number; total: number } =>
+		os.cpus().reduce((sum, cpu) => ({ idle: sum.idle + cpu.times.idle, total: sum.total + cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.irq + cpu.times.idle }), { idle: 0, total: 0 });
+	const before = snapshot();
+	await new Promise((r) => setTimeout(r, ms));
+	const after = snapshot();
+	const total = after.total - before.total;
+	return total > 0 ? 100 * (1 - (after.idle - before.idle) / total) : 0;
+}
+
 /** Mean GPU utilisation in percent over about two seconds (NVIDIA only; null when nvidia-smi is missing). */
 async function gpuUtilisation(): Promise<number | null> {
 	const samples: number[] = [];
@@ -566,8 +577,10 @@ async function runConfig(
 	const stop = (): void => manager.stop();
 	process.once("exit", stop);
 	try {
-		const gpuBusyBeforePct = cfg.device === "gpu" ? await gpuUtilisation() : null;
-		if ((gpuBusyBeforePct ?? 0) >= 20) console.log(`WARNING: the GPU is already ${gpuBusyBeforePct?.toFixed(0)}% busy with another program; speed numbers of this configuration will be too low`);
+		const cpuBusyBeforePct = await cpuUtilisation();
+		const gpuBusyBeforePct = await gpuUtilisation();
+		if (cfg.device === "cpu" && cpuBusyBeforePct >= 25) console.log(`WARNING: the CPU is already ${cpuBusyBeforePct.toFixed(0)}% busy with other programs; speed numbers of this configuration will be too low`);
+		if (cfg.device === "gpu" && (gpuBusyBeforePct ?? 0) >= 20) console.log(`WARNING: the GPU is already ${gpuBusyBeforePct?.toFixed(0)}% busy with another program; speed numbers of this configuration will be too low`);
 		const t0 = performance.now();
 		const baseUrl = await manager.ensureRunning();
 		const serverStartSec = (performance.now() - t0) / 1000;
@@ -599,7 +612,7 @@ async function runConfig(
 			.map((l) => tidyPath(l.trim()).replace(/\s+/g, " ").slice(0, 200))
 			.filter((l, i, all) => all.indexOf(l) === i)
 			.slice(0, 8);
-		return { config: cfg, serverStartSec, warmupSec, serverLog, gpuBusyBeforePct, items, ...summarize(items) };
+		return { config: cfg, serverStartSec, warmupSec, serverLog, gpuBusyBeforePct, cpuBusyBeforePct, items, ...summarize(items) };
 	} catch (err) {
 		const lines = serverOut.join("").split(/\r?\n/).filter((l) => l.trim()).slice(-12).map((l) => `    ${tidyPath(l)}`);
 		throw new Error(`${(err as Error).message}\n  whisper-server's last lines:\n${lines.join("\n")}`);

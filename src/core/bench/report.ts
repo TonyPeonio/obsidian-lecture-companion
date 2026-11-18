@@ -134,6 +134,8 @@ export interface ConfigResult {
 	serverLog: string[];
 	/** GPU utilisation in percent just before the server was started (NVIDIA only). High means another program was using the GPU. */
 	gpuBusyBeforePct?: number | null;
+	/** CPU utilisation in percent over the two seconds before the server was started. High means other programs were competing for the CPU. */
+	cpuBusyBeforePct?: number;
 	items: ItemResult[];
 	/** Items with a reference transcript. */
 	totals: Totals;
@@ -365,6 +367,8 @@ export function renderMarkdown(file: BenchFile): string {
 		out.push(`## ${c.config.id}`);
 		out.push("");
 		out.push(`Model ${c.config.model}, ${c.config.device}, ${c.config.threads} threads, chunks ${c.config.minChunkSec}-${c.config.maxChunkSec} s, pause ${c.config.silenceCutMs} ms, glossary ${c.config.glossary ? "on" : "off"}, VAD ${c.config.vad ? "on" : "off"}, extra arguments: ${c.config.extraArgs.join(" ") || "none"}. Server ready in ${num(c.serverStartSec)} s, first request ${num(c.warmupSec)} s.`);
+		if (c.cpuBusyBeforePct !== undefined) out.push(`Just before the start the CPU was ${num(c.cpuBusyBeforePct, 0)}% busy${c.gpuBusyBeforePct === null || c.gpuBusyBeforePct === undefined ? "" : ` and the GPU ${num(c.gpuBusyBeforePct, 0)}% busy`} with other programs.`);
+		if (c.config.device === "cpu" && (c.cpuBusyBeforePct ?? 0) >= 25) out.push("**Other programs were using the CPU when this configuration started: its speed numbers are too low.**");
 		if ((c.gpuBusyBeforePct ?? 0) >= 20) out.push(`**The GPU was already ${num(c.gpuBusyBeforePct, 0)}% busy with another program when this configuration started: its speed numbers are too low.**`);
 		if (c.serverLog.length) out.push(`Server log: ${c.serverLog.map((l) => `\`${l}\``).join("; ")}`);
 		out.push("");

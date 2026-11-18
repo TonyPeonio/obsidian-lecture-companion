@@ -355,6 +355,10 @@ describe("benchmark report", () => {
 		expect(md).toContain("- A note.");
 		expect(md).toContain("| large-v3-turbo gpu 4-20s pause700 glossary | 4.00% | 4.00% | 8 / 6 / 2 | 90.0% (36/40) |");
 		expect(md).not.toContain("busy with another program");
+		expect(md).not.toContain("Just before the start");
+		const busy = renderMarkdown({ ...file, configs: file.configs.map((c) => ({ ...c, config: { ...c.config, device: "cpu" as const }, cpuBusyBeforePct: 61, gpuBusyBeforePct: 3 })) });
+		expect(busy).toContain("Just before the start the CPU was 61% busy and the GPU 3% busy with other programs.");
+		expect(busy).toContain("Other programs were using the CPU");
 		expect(renderMarkdown({ ...file, configs: file.configs.map((c) => ({ ...c, gpuBusyBeforePct: 97 })) })).toContain("already 97% busy with another program");
 		expect(md).toContain("## Word error rate by kind of recording");
 		expect(md).toContain("| own-recording-01 | 100 | – | – | – |");
