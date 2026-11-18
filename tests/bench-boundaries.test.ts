@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeBoundaries, classifyCut, type CutKind, quantile, simulateLiveLag, sumBoundaryReports } from "../src/core/bench/boundaries";
+import { analyzeBoundaries, classifyCut, type CutKind, findBrokenWords, quantile, simulateLiveLag, sumBoundaryReports } from "../src/core/bench/boundaries";
 import { alignWords } from "../src/core/bench/wer";
 
 const REF = "a b c d e f g h i j k l m n o p q r s t".split(" ");
@@ -98,9 +98,31 @@ describe("errors at chunk boundaries", () => {
 	it("handles an empty transcript and a single chunk", () => {
 		const none = analyzeBoundaries(REF, [], alignWords(REF, []), [], ["end"]);
 		expect(none.forced.boundaries + none.pause.boundaries).toBe(0);
-		expect(none.interior).toEqual({ refWords: 20, errors: 20, errorRate: 1 });
+		// Everything missing is one dropped stretch, not twenty scattered errors.
+		expect(none.stretches).toEqual({ droppedRuns: 1, droppedWords: 20, addedRuns: 0, addedWords: 0 });
+		expect(none.interior).toEqual({ refWords: 0, errors: 0, errorRate: null });
 		const one = analyze([REF.join(" ")], ["end"]);
 		expect(one.interior.errorRate).toBe(0);
+	});
+
+	it("counts a dropped chunk and a repetition loop as stretches, apart from boundaries and the rest", () => {
+		// Chunk 1 (words i to p) came back empty.
+		const dropped = chunked(["a b c d e f g h", "q r s t"]);
+		const r = analyzeBoundaries(REF, dropped.hyp, alignWords(REF, dropped.hyp), dropped.hypChunk.map((c) => (c === 1 ? 2 : c)), ["forced", "forced", "end"]);
+		expect(r.stretches).toEqual({ droppedRuns: 1, droppedWords: 8, addedRuns: 0, addedWords: 0 });
+		expect(r.forced).toMatchObject({ boundaries: 1, refWords: 4, lost: 0, inserted: 0 });
+		expect(r.interior).toEqual({ refWords: 8, errors: 0, errorRate: 0 });
+		// The last chunk says its last words three times over.
+		const loop = chunked(["a b c d e f g h i j k l", "m n o p q r s t q r s t q r s t"]);
+		const r1 = analyzeBoundaries(REF, loop.hyp, alignWords(REF, loop.hyp), loop.hypChunk, ["pause", "end"]);
+		expect(r1.stretches).toEqual({ droppedRuns: 0, droppedWords: 0, addedRuns: 1, addedWords: 8 });
+		expect(r1.interior.errors).toBe(0);
+		expect(r1.pause.errorRate).toBe(0);
+		// Seven in a row is still scattered errors.
+		const short = chunked(["a b c d e f g h", "p q r s t"]);
+		const r2 = analyzeBoundaries(REF, short.hyp, alignWords(REF, short.hyp), short.hypChunk, ["pause", "end"]);
+		expect(r2.stretches.droppedRuns).toBe(0);
+		expect(r2.pause.lost + r2.interior.errors).toBe(7);
 	});
 
 	it("adds reports up", () => {
@@ -112,7 +134,51 @@ describe("errors at chunk boundaries", () => {
 		expect(sum.forced.errorRate).toBeCloseTo(2 / sum.forced.refWords);
 		expect(sum.interior.refWords).toBe(a.interior.refWords + b.interior.refWords);
 		expect(sum.window).toBe(4);
+		expect(sumBoundaryReports([analyze([""], ["end"]), analyze([""], ["end"])]).stretches).toEqual({ droppedRuns: 2, droppedWords: 40, addedRuns: 0, addedWords: 0 });
 		expect(sumBoundaryReports([]).forced.errorRate).toBeNull();
+	});
+});
+
+describe("words broken in two", () => {
+	const ref = "in eukaryotes the first product has three nucleotides so we design guides".split(" ");
+
+	function broken(segmentsPerChunk: string[][]): ReturnType<typeof findBrokenWords> {
+		const hyp: string[] = [];
+		const hypChunk: number[] = [];
+		const pieceStart: boolean[] = [];
+		segmentsPerChunk.forEach((segments, chunk) => {
+			for (const seg of segments) {
+				seg.split(" ").forEach((w, k) => {
+					hyp.push(w);
+					hypChunk.push(chunk);
+					pieceStart.push(k === 0);
+				});
+			}
+		});
+		return findBrokenWords(ref, hyp, alignWords(ref, hyp, pieceStart), pieceStart, hypChunk);
+	}
+
+	it("finds a word split between two segments of one chunk", () => {
+		const r = broken([["in euk", "aryotes the first product has three nucleotides so we design guides"]]);
+		expect(r).toEqual({ atSegment: 1, atChunk: 0, examples: ["euk aryotes"] });
+	});
+
+	it("finds a word split by a chunk boundary and tells the two kinds apart", () => {
+		const r = broken([["in euk", "aryotes the first product has three nucleot"], ["ides so we design guides"]]);
+		expect(r.atSegment).toBe(1);
+		expect(r.atChunk).toBe(1);
+		expect(r.examples).toEqual(["euk aryotes", "nucleot ides"]);
+	});
+
+	it("reports nothing for clean seams or for words that are merely wrong", () => {
+		expect(broken([["in eukaryotes the first", "product has three nucleotides"], ["so we design guides"]])).toEqual({ atSegment: 0, atChunk: 0, examples: [] });
+		expect(broken([["in you carry", "oats the first product has three nucleotides so we design guides"]]).atSegment).toBe(0);
+	});
+
+	it("caps the examples", () => {
+		const r = broken([["in euk", "aryotes the first product has three nucleot", "ides so we design guides"]]);
+		expect(findBrokenWords(ref, [], [], [], []).examples).toEqual([]);
+		expect(r.atSegment).toBe(2);
 	});
 });
 

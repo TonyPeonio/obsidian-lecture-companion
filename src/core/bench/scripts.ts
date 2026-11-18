@@ -66,7 +66,7 @@ const CS: LectureScript = {
 				"Okay, let's get started.",
 				"Last time we finished breadth-first search, which finds shortest paths when every edge has the same weight.",
 				"Today we handle weighted graphs, and the main tool is {Dijkstra's|Dike-struh's} algorithm.",
-				"{Edsger|Edsker} {Dijkstra|Dike-struh} published it in 1959, and it is still the first thing you should reach for.",
+				"Edsger {Dijkstra|Dike-struh} published it in 1959, and it is still the first thing you should reach for.",
 			],
 		},
 		{
@@ -204,8 +204,8 @@ const BIO: LectureScript = {
 			say: [
 				"Often it does not.",
 				"That is called a synonymous mutation, or a silent mutation, because the amino acid stays the same.",
-				"A missense mutation changes one amino acid, and a nonsense mutation creates a premature stop codon, which usually destroys the protein.",
-				"Sickle cell anemia is the classic missense example.",
+				"A {missense|miss-sense} mutation changes one amino acid, and a nonsense mutation creates a premature stop codon, which usually destroys the protein.",
+				"Sickle cell anemia is the classic {missense|miss-sense} example.",
 				"A single change in the beta-globin gene replaces glutamic acid with valine at position 6 of the protein, and hemoglobin starts to polymerize when oxygen is low.",
 			],
 		},

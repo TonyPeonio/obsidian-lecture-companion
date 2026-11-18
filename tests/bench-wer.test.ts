@@ -108,6 +108,19 @@ describe("word error rate", () => {
 		expect(wordErrorRate("quick sort", "quickest").wer).toBe(1);
 	});
 
+	it("does not forgive a word broken in two across a seam between separately transcribed pieces", () => {
+		const ref = ["in", "eukaryotes", "the", "dataset", "is", "small"];
+		const hyp = ["in", "euk", "aryotes", "the", "data", "set", "is", "small"];
+		// No seams known: both are read as compounds.
+		expect(werOfTokens(ref, hyp).wer).toBe(0);
+		// A seam before "aryotes" (it starts a new segment): that one is an error, "data set" still is not.
+		const seams = hyp.map((w) => w === "aryotes");
+		const steps = alignWords(ref, hyp, seams);
+		const score = scoreAlignment(steps, ref.length, hyp.length);
+		expect(score.substitutions + score.deletions + score.insertions).toBe(2);
+		expect(steps.some((s) => s.kind === "eq" && s.hypLen === 2 && hyp[s.hypStart] === "data")).toBe(true);
+	});
+
 	it("handles an empty transcript and an empty reference", () => {
 		const dropped = wordErrorRate("one whole chunk was dropped", "");
 		expect(dropped.deletions).toBe(5);

@@ -263,6 +263,7 @@ function result(id: string, category: string, over: Partial<ItemResult> = {}): I
 		wer: { refWords: 200, hypWords: 198, substitutions: 4, deletions: 3, insertions: 1, wer: 0.04 },
 		terms: { total: 20, hit: 18, recall: 0.9, missed: [{ term: "Dijkstra", total: 4, hit: 2, heard: ["dexter", ""] }] },
 		chunks: { total: 6, pauseCuts: 3, forcedCuts: 2, silentSkipped: 0, silentSkippedSec: 0, empty: 0, emptySec: 0, failed: 0, failedSec: 0, meanSec: 16.7, maxSec: 20 },
+		brokenWords: { atSegment: 1, atChunk: 0, examples: ["euk aryotes"] },
 		requestMs: { p50: 600, p95: 900, max: 950 },
 		lag: { maxLagSec: 0.9, meanLagSec: 0.6, finalLagSec: 0.5 },
 		memory: { nodeRssPeakMb: 150, serverRssPeakMb: 900, gpuUsedPeakMb: 9000 },
@@ -282,11 +283,12 @@ describe("benchmark report", () => {
 		expect(t.rtf).toBeCloseTo(400 / 10);
 		expect(t.requests).toBe(12);
 		expect(t.forcedCuts).toBe(4);
+		expect([t.brokenAtSegment, t.brokenAtChunk, t.brokenExamples]).toEqual([2, 0, ["euk aryotes", "euk aryotes"]]);
 		expect(sumItems([]).wer).toBeNull();
 	});
 
 	it("keeps recordings without a reference out of the accuracy totals but in their own category", () => {
-		const timingOnly = result("own-recording-01", "own recordings", { wer: undefined, terms: undefined, audioSec: 30, wallSec: 1 });
+		const timingOnly = result("own-recording-01", "own recordings", { wer: undefined, terms: undefined, brokenWords: undefined, audioSec: 30, wallSec: 1 });
 		const s = summarize([result("a", "natural"), result("b", "quiet"), timingOnly]);
 		expect(s.totals.items).toBe(2);
 		expect(s.totals.audioSec).toBe(200);
@@ -300,7 +302,7 @@ describe("benchmark report", () => {
 	});
 
 	it("renders a result file as markdown tables", () => {
-		const items = [result("cs-natural", "natural"), result("long-lecture", "long", { audioSec: 2189, wallSec: 80 }), result("own-recording-01", "own recordings", { wer: undefined, terms: undefined })];
+		const items = [result("cs-natural", "natural"), result("long-lecture", "long", { audioSec: 2189, wallSec: 80 }), result("own-recording-01", "own recordings", { wer: undefined, terms: undefined, brokenWords: undefined })];
 		const file: BenchFile = {
 			schema: 1,
 			plugin: { id: "lecture-companion", version: "0.3.3" },
@@ -326,6 +328,7 @@ describe("benchmark report", () => {
 		expect(md).toContain("long-lecture: 36.5 minutes of audio in 80.0 s");
 		expect(md).toContain("- Dijkstra: missed 4 of 8 (");
 		expect(md).toContain("using CUDA0 backend");
+		expect(md).toContain('Broken words, large-v3-turbo gpu 4-20s pause700 glossary: "euk aryotes"');
 		expect(md.endsWith("\n")).toBe(true);
 		expect(md).not.toMatch(/\n{3,}/);
 		expect(md).not.toMatch(/undefined|NaN/);

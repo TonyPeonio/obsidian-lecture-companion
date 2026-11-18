@@ -1,7 +1,7 @@
 // Result format of the transcription benchmark (bench/<version>-<tag>.json), the sums over
 // items, and the markdown tables printed from a result file. Pure.
 
-import { type BoundaryReport, type LagReport, sumBoundaryReports } from "./boundaries";
+import { type BoundaryReport, type BrokenWords, type LagReport, sumBoundaryReports } from "./boundaries";
 
 export const BENCH_SCHEMA = 1;
 
@@ -71,6 +71,8 @@ export interface ItemResult {
 	wer?: WerCounts;
 	terms?: { total: number; hit: number; recall: number | null; missed: MissedTerm[] };
 	boundaries?: BoundaryReport;
+	/** Words the transcript has in two pieces ("euk aryotes"); each also counts as two errors in the WER. */
+	brokenWords?: BrokenWords;
 	/** Wall-clock seconds from the first chunk queued to the last one answered, audio fed as fast as possible. */
 	wallSec: number;
 	/** Real-time factor: audio seconds / wall seconds. Above 1 is faster than real time. */
@@ -109,6 +111,10 @@ export interface Totals {
 	empty: number;
 	failed: number;
 	boundaries: BoundaryReport | null;
+	/** Words in two pieces: where two segments of one chunk were joined, and where a chunk boundary fell. */
+	brokenAtSegment: number;
+	brokenAtChunk: number;
+	brokenExamples: string[];
 }
 
 export interface ConfigResult {
@@ -152,7 +158,7 @@ export function sumItems(items: readonly ItemResult[]): Totals {
 	const t: Totals = {
 		items: items.length, audioSec: 0, wallSec: 0, rtf: 0, refWords: 0, substitutions: 0, deletions: 0, insertions: 0, wer: null,
 		termsTotal: 0, termsHit: 0, termRecall: null, requests: 0, retries: 0, chunks: 0, pauseCuts: 0, forcedCuts: 0,
-		silentSkipped: 0, empty: 0, failed: 0, boundaries: null,
+		silentSkipped: 0, empty: 0, failed: 0, boundaries: null, brokenAtSegment: 0, brokenAtChunk: 0, brokenExamples: [],
 	};
 	const reports: BoundaryReport[] = [];
 	for (const it of items) {
@@ -177,6 +183,11 @@ export function sumItems(items: readonly ItemResult[]): Totals {
 			t.termsHit += it.terms.hit;
 		}
 		if (it.boundaries) reports.push(it.boundaries);
+		if (it.brokenWords) {
+			t.brokenAtSegment += it.brokenWords.atSegment;
+			t.brokenAtChunk += it.brokenWords.atChunk;
+			for (const e of it.brokenWords.examples) if (t.brokenExamples.length < 8) t.brokenExamples.push(e);
+		}
 	}
 	t.rtf = t.wallSec > 0 ? t.audioSec / t.wallSec : 0;
 	t.wer = t.refWords > 0 ? (t.substitutions + t.deletions + t.insertions) / t.refWords : null;
@@ -211,7 +222,7 @@ export function markdownTable(header: readonly string[], rows: readonly (readonl
 }
 
 function boundaryCells(b: BoundaryReport | null | undefined): string[] {
-	if (!b) return ["–", "–", "–", "–", "–", "–"];
+	if (!b) return ["–", "–", "–", "–", "–", "–", "–", "–"];
 	return [
 		String(b.forced.boundaries),
 		pct(b.forced.errorRate),
@@ -219,6 +230,8 @@ function boundaryCells(b: BoundaryReport | null | undefined): string[] {
 		String(b.pause.boundaries),
 		pct(b.pause.errorRate),
 		pct(b.interior.errorRate),
+		`${b.stretches.droppedWords} in ${b.stretches.droppedRuns}`,
+		`${b.stretches.addedWords} in ${b.stretches.addedRuns}`,
 	];
 }
 
@@ -279,9 +292,15 @@ export function renderMarkdown(file: BenchFile): string {
 	out.push(`Errors within ${file.configs[0]?.totals.boundaries?.window ?? 4} words of a chunk boundary, against the error rate everywhere else. "lost / changed / added (repeated)" counts reference words missing, replaced, and transcript words added at forced cuts; "repeated" are added words that repeat a word across the cut.`);
 	out.push("");
 	out.push(markdownTable(
-		["Configuration", "Forced cuts", "Error rate at forced cuts", "lost / changed / added (repeated)", "Pause cuts", "Error rate at pause cuts", "Error rate elsewhere"],
-		file.configs.map((c) => [c.config.id, ...boundaryCells(c.totals.boundaries)]),
+		["Configuration", "Forced cuts", "Error rate at forced cuts", "lost / changed / added (repeated)", "Pause cuts", "Error rate at pause cuts", "Error rate elsewhere", "Words missing in stretches", "Words added in stretches", "Words broken in two: between segments / by a chunk cut"],
+		file.configs.map((c) => [c.config.id, ...boundaryCells(c.totals.boundaries), `${c.totals.brokenAtSegment} / ${c.totals.brokenAtChunk}`]),
 	));
+	out.push("");
+	out.push('A stretch is 8 or more words in a row missing (a chunk skipped as silent, dropped or cut off) or added (Whisper repeating itself or inventing a passage); stretches are counted on their own, not at boundaries or elsewhere. "Words broken in two" are written as two pieces in the note ("euk aryotes"); each one also counts as two errors in the WER.');
+	out.push("");
+	for (const c of file.configs) {
+		if (c.totals.brokenExamples.length) out.push(`Broken words, ${c.config.id}: ${c.totals.brokenExamples.map((e) => `"${e}"`).join(", ")}`);
+	}
 	out.push("");
 	for (const c of file.configs) {
 		const ex = c.totals.boundaries?.examples ?? [];
@@ -298,17 +317,18 @@ export function renderMarkdown(file: BenchFile): string {
 		if (c.serverLog.length) out.push(`Server log: ${c.serverLog.map((l) => `\`${l}\``).join("; ")}`);
 		out.push("");
 		out.push(markdownTable(
-			["Recording", "Audio (s)", "WER", "sub / del / ins", "Term recall", "x real time", "Requests", "Chunks (pause / forced)", "Skipped / empty / failed", "Request ms p50 / p95 / max", "Live lag max (s)"],
+			["Recording", "Audio (s)", "WER", "sub / del / ins", "Term recall", "x real time", "Requests", "Chunks (pause / forced)", "Skipped / empty / failed", "Broken words", "Request ms p50 / p95 / max", "Live lag max (s)"],
 			c.items.map((it) => [
 				it.id,
 				num(it.audioSec, 0),
 				it.wer ? pct(it.wer.wer, 2) : "–",
 				it.wer ? `${it.wer.substitutions} / ${it.wer.deletions} / ${it.wer.insertions}` : "–",
 				it.terms ? `${pct(it.terms.recall)} (${it.terms.hit}/${it.terms.total})` : "–",
-				num(it.rtf),
+				it.requests > 0 ? num(it.rtf) : "–",
 				String(it.requests),
 				`${it.chunks.total} (${it.chunks.pauseCuts} / ${it.chunks.forcedCuts})`,
 				`${it.chunks.silentSkipped} / ${it.chunks.empty} / ${it.chunks.failed}`,
+				it.brokenWords ? String(it.brokenWords.atSegment + it.brokenWords.atChunk) : "–",
 				`${num(it.requestMs.p50, 0)} / ${num(it.requestMs.p95, 0)} / ${num(it.requestMs.max, 0)}`,
 				num(it.lag.maxLagSec),
 			]),

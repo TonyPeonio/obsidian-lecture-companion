@@ -38,11 +38,27 @@ export interface BoundaryReport {
 	window: number;
 	forced: BoundaryStats;
 	pause: BoundaryStats;
-	/** Everything outside the boundary windows, for comparison. */
+	/**
+	 * Whole stretches gone wrong, counted apart from everything else: runs of STRETCH_MIN or more
+	 * consecutive missing words (a chunk skipped as silent, dropped, or cut off) and runs of as many
+	 * consecutive extra words (Whisper repeating itself or inventing a passage).
+	 */
+	stretches: Stretches;
+	/** Everything outside the boundary windows and the stretches, for comparison. */
 	interior: { refWords: number; errors: number; errorRate: number | null };
 	/** A few forced-cut boundaries with errors, written as `reference => before | after`. */
 	examples: string[];
 }
+
+export interface Stretches {
+	droppedRuns: number;
+	droppedWords: number;
+	addedRuns: number;
+	addedWords: number;
+}
+
+/** A run of this many missing (or extra) words in a row is a stretch, not scattered errors. */
+export const STRETCH_MIN = 8;
 
 function emptyStats(): BoundaryStats {
 	return { boundaries: 0, refWords: 0, lost: 0, inserted: 0, duplicated: 0, substituted: 0, errorRate: null };
@@ -66,7 +82,7 @@ export function analyzeBoundaries(
 	steps.forEach((s, idx) => {
 		for (let k = 0; k < s.hypLen; k++) stepOfHyp[s.hypStart + k] = idx;
 	});
-	// 0 = interior, 1 = pause boundary window, 2 = forced boundary window.
+	// 0 = interior, 1 = pause boundary window, 2 = forced boundary window, 3 = part of a stretch.
 	const mark = new Uint8Array(steps.length);
 	const forced = emptyStats();
 	const pause = emptyStats();
@@ -106,10 +122,30 @@ export function analyzeBoundaries(
 		if (kind === 2 && hasError && examples.length < maxExamples) examples.push(renderExample(ref, hyp, steps, from, to, p));
 	}
 
+	// Stretches win over boundary windows: a dropped chunk is one event, not four words lost at a boundary.
+	const stretches: Stretches = { droppedRuns: 0, droppedWords: 0, addedRuns: 0, addedWords: 0 };
+	for (let i = 0; i < steps.length; ) {
+		const kind = steps[i]?.kind;
+		let j = i + 1;
+		while (j < steps.length && steps[j]?.kind === kind) j++;
+		if ((kind === "del" || kind === "ins") && j - i >= STRETCH_MIN) {
+			for (let k = i; k < j; k++) mark[k] = 3;
+			if (kind === "del") {
+				stretches.droppedRuns++;
+				stretches.droppedWords += j - i;
+			} else {
+				stretches.addedRuns++;
+				stretches.addedWords += j - i;
+			}
+		}
+		i = j;
+	}
+
 	let interiorRef = 0;
 	let interiorErrors = 0;
 	steps.forEach((s, idx) => {
 		const m = mark[idx] ?? 0;
+		if (m === 3) return;
 		if (m === 0) {
 			interiorRef += s.refLen;
 			if (s.kind !== "eq") interiorErrors++;
@@ -131,6 +167,7 @@ export function analyzeBoundaries(
 		window,
 		forced,
 		pause,
+		stretches,
 		interior: { refWords: interiorRef, errors: interiorErrors, errorRate: interiorRef > 0 ? interiorErrors / interiorRef : null },
 		examples,
 	};
@@ -156,7 +193,12 @@ export function sumBoundaryReports(reports: readonly BoundaryReport[]): Boundary
 	let interiorRef = 0;
 	let interiorErrors = 0;
 	const examples: string[] = [];
+	const stretches: Stretches = { droppedRuns: 0, droppedWords: 0, addedRuns: 0, addedWords: 0 };
 	for (const r of reports) {
+		stretches.droppedRuns += r.stretches.droppedRuns;
+		stretches.droppedWords += r.stretches.droppedWords;
+		stretches.addedRuns += r.stretches.addedRuns;
+		stretches.addedWords += r.stretches.addedWords;
 		for (const [into, from] of [[forced, r.forced], [pause, r.pause]] as const) {
 			into.boundaries += from.boundaries;
 			into.refWords += from.refWords;
@@ -176,9 +218,58 @@ export function sumBoundaryReports(reports: readonly BoundaryReport[]): Boundary
 		window: reports[0]?.window ?? 0,
 		forced,
 		pause,
+		stretches,
 		interior: { refWords: interiorRef, errors: interiorErrors, errorRate: interiorRef > 0 ? interiorErrors / interiorRef : null },
 		examples,
 	};
+}
+
+export interface BrokenWords {
+	/** Words written in two pieces because two Whisper segments of one chunk were joined with a space. */
+	atSegment: number;
+	/** Words written in two pieces because a chunk boundary fell inside them. */
+	atChunk: number;
+	/** The first few, as written in the transcript ("euk aryotes"). */
+	examples: string[];
+}
+
+/**
+ * Words the transcript has in two pieces ("euk aryotes" for "eukaryotes") where the pieces sit
+ * on either side of a seam between two separately produced texts. Found by gluing the two
+ * tokens around every seam and looking for that word in the reference at the aligned position.
+ *
+ * @param pieceStart for every transcript token, true when it is the first token of a segment
+ * @param hypChunk for every transcript token, the index of the chunk it came from
+ */
+export function findBrokenWords(
+	ref: readonly string[],
+	hyp: readonly string[],
+	steps: readonly AlignStep[],
+	pieceStart: ArrayLike<boolean>,
+	hypChunk: readonly number[],
+	maxExamples = 5,
+): BrokenWords {
+	const stepOfHyp = new Int32Array(hyp.length).fill(-1);
+	steps.forEach((s, idx) => {
+		for (let k = 0; k < s.hypLen; k++) stepOfHyp[s.hypStart + k] = idx;
+	});
+	const out: BrokenWords = { atSegment: 0, atChunk: 0, examples: [] };
+	for (let j = 1; j < hyp.length; j++) {
+		if (!pieceStart[j]) continue;
+		const glued = (hyp[j - 1] ?? "") + (hyp[j] ?? "");
+		let found = false;
+		for (const idx of [stepOfHyp[j - 1] ?? -1, stepOfHyp[j] ?? -1]) {
+			const step = idx >= 0 ? steps[idx] : undefined;
+			if (!step) continue;
+			// The reference words of the step and one neighbour on each side.
+			for (let k = step.refStart - 1; k <= step.refStart + step.refLen; k++) if (ref[k] === glued) found = true;
+		}
+		if (!found) continue;
+		if (hypChunk[j - 1] === hypChunk[j]) out.atSegment++;
+		else out.atChunk++;
+		if (out.examples.length < maxExamples) out.examples.push(`${hyp[j - 1] ?? ""} ${hyp[j] ?? ""}`);
+	}
+	return out;
 }
 
 export interface LagInput {

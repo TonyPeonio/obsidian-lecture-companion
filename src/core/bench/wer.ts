@@ -45,21 +45,26 @@ const FULL_TABLE_CELLS = 4_000_000;
  * Minimum-edit alignment of two token lists. Substitution, deletion and insertion cost 1;
  * a compound split or joined costs 0. Ties prefer matches, then substitutions, then deletions,
  * then insertions, so the result is deterministic.
+ *
+ * @param pieceStart optional, one entry per transcript token: true when the token is the first
+ * of a separately transcribed piece (a Whisper segment, a chunk). Two tokens on either side of
+ * such a seam are never read as one compound: "euk" + "aryotes" across a seam is a word broken
+ * in two, not a spelling variant of "eukaryotes".
  */
-export function alignWords(ref: readonly string[], hyp: readonly string[]): AlignStep[] {
+export function alignWords(ref: readonly string[], hyp: readonly string[], pieceStart?: ArrayLike<boolean>): AlignStep[] {
 	const n = ref.length;
 	const m = hyp.length;
 	if (n === 0) return splitRun({ kind: "ins", refStart: 0, refLen: 0, hypStart: 0, hypLen: m });
 	if (m === 0) return splitRun({ kind: "del", refStart: 0, refLen: n, hypStart: 0, hypLen: 0 });
 	const full = Math.max(n, m) + 1;
-	if ((n + 1) * (m + 1) <= FULL_TABLE_CELLS) return alignBanded(ref, hyp, full).steps;
+	if ((n + 1) * (m + 1) <= FULL_TABLE_CELLS) return alignBanded(ref, hyp, full, pieceStart).steps;
 	// A path with d errors and c compounds leaves the diagonal by at most d + c words, so a band
 	// that wide (plus the length difference, which tilts the diagonal) is sure to contain the best
 	// path. d is not known in advance: try a narrow band and widen it to what its own result asks for.
 	const slack = Math.abs(n - m) + compoundSites(ref, hyp) + compoundSites(hyp, ref) + 2;
 	let half = Math.max(300, slack + 150);
 	for (;;) {
-		const r = alignBanded(ref, hyp, half);
+		const r = alignBanded(ref, hyp, half, pieceStart);
 		if (half >= full || (r.connected && r.errors + slack <= half)) return r.steps;
 		half = r.connected ? Math.min(full, r.errors + slack) : Math.min(full, half * 4);
 	}
@@ -88,7 +93,7 @@ function splitRun(run: AlignStep): AlignStep[] {
  * top-left to the bottom-right corner. `errors` is the cost of the best path inside the band;
  * `connected` is false when the band was too narrow to join the corners at all.
  */
-function alignBanded(ref: readonly string[], hyp: readonly string[], half: number): { steps: AlignStep[]; errors: number; connected: boolean } {
+function alignBanded(ref: readonly string[], hyp: readonly string[], half: number, pieceStart?: ArrayLike<boolean>): { steps: AlignStep[]; errors: number; connected: boolean } {
 	const n = ref.length;
 	const m = hyp.length;
 	const width = 2 * half + 1;
@@ -131,7 +136,7 @@ function alignBanded(ref: readonly string[], hyp: readonly string[], half: numbe
 					}
 					if (j > 1) {
 						const c3 = at(prev, i - 1, j - 2);
-						if (c3 < best && (hyp[j - 2] ?? "") + (hyp[j - 1] ?? "") === ref[i - 1]) {
+						if (c3 < best && !pieceStart?.[j - 1] && (hyp[j - 2] ?? "") + (hyp[j - 1] ?? "") === ref[i - 1]) {
 							best = c3;
 							op = OP_JOIN_HYP;
 						}
