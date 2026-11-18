@@ -48,9 +48,20 @@ machine is free.
 | `--items=<pattern>,…` | all | Only recordings whose id or kind matches one of the patterns (regular expressions; separate them with commas, `npm run` on Windows mangles the vertical bar). Totals of a partial run are not comparable with a full one; the result file says so. |
 | `--recordings=<folder>`, `--no-recordings` | the test vault | Your own recordings, see below. |
 | `--write-wavs` | off | Also write the assembled recordings to `.bench-cache/items/` to listen to them. |
+| `--server=<path>`, `--models=<file or folder>,…`, `--models-dir=<folder>,…` | found automatically | The whisper-server binary, the models to run, the folders searched for models. |
+| `--out=<folder>`, `--cache=<folder>` | `bench/`, `.bench-cache/` | Where results and the cached audio go. |
 
 Every listed value is combined with every other, and each combination is one configuration: the
 server is started fresh for it, one uncounted request warms it up, then every recording is run.
+As in the plugin, every request first asks the server manager for the server, so a whisper-server
+that exits in the middle of a run is started again by the next request; the report says how often
+that happened. Results are written after every configuration, so an interrupted run keeps what it
+measured, and a configuration that cannot be run at all is noted and skipped.
+
+A speed measured while something else uses the processor is too low. The runner measures how busy
+the CPU and (on NVIDIA) the GPU are for two seconds before each configuration starts, stores both,
+and the report warns when they are high. Close other heavy programs, or read the speed columns
+with that in mind.
 
 ## The corpus
 
@@ -128,6 +139,13 @@ terms missed most often and what was written instead.
 fast as the server takes it (the plugin's file-import path). Above 1 is faster than real time.
 Model loading and the warm-up request are reported separately and not included. Audio that the
 chunker skips as silent costs no time, so read the speed next to the "skipped as silent" count.
+
+**WER outside stretches.** The same rate without the words in missing and added stretches (see
+below). A single repetition loop adds a hundred words at once and a skipped chunk removes fifty;
+which chunk Whisper stumbles on changes with every change to the audio or the chunking, so the
+plain WER of two configurations can differ by a point for no systematic reason. Compare
+configurations on both numbers: the plain WER is what the reader of the note gets, the one
+outside stretches says whether ordinary recognition got better or worse.
 
 **Requests, chunks.** Requests sent (retries included); chunks cut at a pause and by force;
 chunks *skipped as silent* by the chunker (never sent: the words in them are lost and show up as
