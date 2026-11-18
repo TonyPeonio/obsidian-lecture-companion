@@ -299,6 +299,14 @@ that place; the default gives each topic a third. `--dry` prints the transcript 
 without calling the model. Results: `bench/<version>-<tag>.md` and `.json`; the transcript, the
 notes on each part and both summaries are in `.bench-cache/summary-long/<tag>/`.
 
+Since 0.4.0 the check also counts what the citation counts do not show (`shape` in the `.json`,
+one line in the `.md`): the bullets of the summary outside the review questions with and without
+a timestamp, the terms under *Terms and definitions* that have more than one bullet (case,
+emphasis and punctuation ignored), the longest stretch of the lecture between two cited times,
+and the parts whose notes were asked for a second time (`askedAgain`).
+`--remeasure=bench/a.json,bench/b.json` prints the same counts for summaries already saved,
+without a model; `--no-baseline` leaves the old single call out.
+
 The corpus has three lectures of about four minutes, so every topic's stretch is the same
 lecture read again and again in the benchmark's recording conditions. The numbers compare ways of
 summarizing; they say nothing about real lectures, and one run per configuration is one sample of
@@ -313,9 +321,16 @@ a model that varies from run to run.
 | lc-summary-thirds-joined | 4 parts, notes joined in code, model writes the sentence and the questions | 5 | 69.2 | 117/121 | 48, 31, 42 | 22 (18 supported) |
 | lc-summary-tail-joined | same (what the plugin does) | 5 | 58.3 | 110/112 | 49, 33, 30 | 30 |
 | merged-summary | same, thirds layout, on the merged code | 5 | 64.5 | 87/94 | 20, 23, 51 | 31 (26 supported) |
+| sum2-rule-a | same; notes judged, a short part asked again with the rule repeated after the transcript (a form that was not kept) | 6 | 82.1 | 83/87 | 23, 22, 42 | 18 (16 supported) |
+| sum2-rule-b | same | 5 | 60.8 | 121/125 | 54, 25, 46 | 26 (25 supported) |
+| sum2-rule-c | same | 6 | 74.1 | 100/102 | 36, 22, 44 | 22 |
+| sum2-a | same; a short part asked again by showing the model its own answer (what the plugin does) | 6 | 82.6 | 126/131 | 55, 28, 48 | 21 (18 supported) |
+| sum2-b | same | 7 | 91.9 | 133/137 | 57, 27, 53 | 24 (23 supported) |
+| sum2-c | same | 6 | 71 | 121/126 | 49, 27, 50 | 24 (23 supported) |
 | single call, in the seven runs | transcript cut at 1:54:38 or 1:55:27, about 33,000 characters unread | 1 | 15.5 to 24.4 | 34 to 42 citations, all supported except 2 of 41 in one run | thirds layout: 18 to 26, 2 to 10, 9 to 15; tail layout: 23 to 30, 9 to 11, 0 | 0 |
 
-Each file is `bench/0.3.3-<tag>.md`. lc-summary-thirds-joined and merged-summary are the same
+Each file is `bench/0.3.3-<tag>.md`, the sum2 ones `bench/0.4.0-<tag>.md`; the six sum2 runs
+were made without the single call (`--no-baseline`). lc-summary-thirds-joined and merged-summary are the same
 transcript, layout and way of summarizing (the review between them changed how notes are joined
 only for answers these runs do not contain: run through the changed code, the saved notes of
 the earlier run give its summary word for word). They gave 117 of 121 citations supported
@@ -323,12 +338,125 @@ the earlier run give its summary word for word). They gave 117 of 121 citations 
 much, so 27 citations or 4 points of support between two rows of this table say nothing.
 
 The citation counts leave out bullets that cite nothing. Counted from the `summary` text in the
-two result files, review questions aside: in lc-summary-thirds-joined all 121 bullets have a
-timestamp and none of 28 terms is defined twice; in merged-summary 94 of 141 bullets have one,
-47 have none (nothing is cited between 3:10 and 1:19:57), and 11 of 34 terms are defined twice.
-The single call of the same run has a timestamp on all 40 bullets. Joining in code keeps what
-each part wrote, also when a part's notes come back without timestamps, and a term is left out
-as a repeat only when an earlier part wrote it in bold under *Terms and definitions*.
+two result files, review questions aside (`npm run bench:summary --
+--remeasure=bench/0.3.3-lc-summary-thirds-joined.json,bench/0.3.3-merged-summary.json`): in
+lc-summary-thirds-joined all 121 bullets have a timestamp and none of 28 terms is defined twice;
+in merged-summary 94 of 141 bullets have one, 47 have none (nothing is cited between 3:10 and
+1:19:57), and 11 of 34 terms are defined twice. The single call of the same run has a timestamp
+on all 40 bullets.
+
+## A part whose notes come back without timestamps
+
+What the model did in merged-summary, read from the saved notes
+(`.bench-cache/summary-long/merged-summary/part-1.md` to `part-4.md`) against those of
+lc-summary-thirds-joined:
+
+- Part 2 (37:47 to 1:17:17, the end of the cs stretch and the start of the bio stretch) came
+  back with the sections it was asked for and 39 bullets, none of them with a timestamp in any
+  form: no other brackets, no bare times. Its first key point is "The lecture covers two
+  distinct topics", a summary of the part instead of notes on its paragraphs. In the earlier run
+  the same part had 37 bullets, each with a timestamp.
+- Part 1 cited its 20 other bullets and left its 11 definitions without a timestamp.
+- Part 3 wrote its 16 definitions without bold ("- photon — a packet of energy [1:40:08]"). The
+  join recognised a repeated term only in bold, so the terms part 2 and part 4 also defined
+  came out twice: 11 of 34.
+
+That is 39 + 11 uncited bullets in the notes and 47 in the summary (3 of part 2's definitions
+were left out as repeats). No timestamp was written in a form the code failed to read.
+
+What the code does since (`src/core/sectioned.ts`, `src/core/summarize.ts`):
+
+- The notes on a part are judged as they come back (`judgeNotes`). When nothing came back or
+  fewer than three quarters of the bullets cite a time (`MIN_CITED_SHARE`; merged-summary's
+  part 1 has 65% and part 2 has 0%, the six other saved answers of the two runs 100%), the part
+  is asked for once more and the better of the two answers is kept (`betterNotes`: more cited
+  bullets, then fewer uncited ones, then the first). If the kept answer is still short, a line
+  under *Left out of this summary* says how many of its bullets cite no time.
+- The second request shows the model the start of its own answer and says how many bullets lack
+  a timestamp (`buildPartRetryMessages`). The form was chosen by measuring three on part 2
+  (`bench/0.4.0-retry-probe.md`, three answers each): the first request again unchanged gave a
+  fully cited answer 2 times of 3, the first request with the rule repeated after the transcript
+  0 times of 3, the model's own answer shown back 3 times of 3.
+- A timestamp in another form is rewritten to `[m:ss]` or `[h:mm:ss]` before the notes are
+  judged (`normalizeCitations`): several times or a range in one pair of square brackets, a word
+  before the time, full-width brackets, minutes past 99; and, only when the time is a paragraph
+  marker of that part, a time in round brackets or a bare time at the end of a bullet. No saved
+  answer of the model contains such a form, so this is covered by unit tests only.
+- A term that several parts define comes out once, bold or not (`termKey`). The first
+  definition in lecture order is kept; when it cites no time and a later one does, the later one
+  takes its place.
+
+Measured on the same transcript and layout, three runs each (`npm run bench:summary --
+--tag=sum2-a --no-baseline`, and `-b`, `-c`). The two rows on top are the runs from before the
+check, counted from their saved summaries; the sum2-rule rows are the first form of the second
+request (the rule repeated after the transcript), which was replaced before the code was
+committed; the sum2 rows are the code as committed.
+
+| run | calls | seconds | bullets | with a timestamp | without | citations supported | by third | terms | defined more than once | parts asked again | longest stretch between two cited times |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| lc-summary-thirds-joined | 5 | 69.2 | 121 | 121 | 0 | 117/121 | 48, 31, 42 | 28 | 0 | not in the code yet | 3:10 to 37:47 |
+| merged-summary | 5 | 64.5 | 141 | 94 | 47 | 87/94 | 20, 23, 51 | 34 | 11 | not in the code yet | 3:10 to 1:19:57 |
+| sum2-rule-a | 6 | 82.1 | 126 | 87 | 39 | 83/87 | 23, 22, 42 | 32 | 0 | 2 | 3:10 to 1:20:55 |
+| sum2-rule-b | 5 | 60.8 | 125 | 125 | 0 | 121/125 | 54, 25, 46 | 31 | 0 | none | 3:10 to 37:47 |
+| sum2-rule-c | 6 | 74.1 | 136 | 102 | 34 | 100/102 | 36, 22, 44 | 39 | 0 | 2 | 3:10 to 1:19:57 |
+| sum2-a | 6 | 82.6 | 132 | 131 | 1 | 126/131 | 55, 28, 48 | 34 | 0 | 2 | 3:10 to 37:47 |
+| sum2-b | 7 | 91.9 | 137 | 137 | 0 | 133/137 | 57, 27, 53 | 35 | 0 | 1 and 2 | 3:10 to 37:47 |
+| sum2-c | 6 | 71 | 126 | 126 | 0 | 121/126 | 49, 27, 50 | 30 | 0 | 2 | 3:10 to 37:47 |
+
+Range of the three runs of the committed code: 6 to 7 calls, 71 to 91.9 s, 126 to 137 bullets
+of which 0 to 1 without a timestamp, 96.0% to 97.1% of the citations supported (121/126 to
+133/137), every third of the lecture cited (49 to 57, 27 to 28, 48 to 53 citations), no term
+defined more than once. What this does and does not show:
+
+- The first answer for part 2 fell short in all three runs (and in sum2-rule-a and -c and in
+  merged-summary: 6 of the 8 runs of this layout), for part 1 in one. This part of this
+  transcript is where the model drops the timestamps; why, and how often it does so on a real
+  lecture, is not known.
+- The second request got timestamps 4 times of 4 in the committed form and 0 times of 2 in the
+  first form, where the summary then kept 39 and 34 uncited bullets and said so under *Left out
+  of this summary*. With `bench/0.4.0-retry-probe.md` that is 7 of 7 against 0 of 5.
+- A run that asks again takes one more call per part asked: 71 to 91.9 s against 60.8 to 69.2 s
+  for the three runs that did not ask.
+- The stretch 3:10 to 37:47 is uncited in every run: the first part is cited only in its first
+  three minutes, as before (see below). Asking again does not look at where the citations fall.
+- Three runs are the sample. Citation counts between two rows differ by as much as between two
+  runs of the same row.
+
+# Flashcards after a long lecture
+
+`npm run bench:flashcards -- --from=<tag>` (`scripts/flashcards-long.ts`) takes the transcript
+and the sectioned summary that a long-summary run saved in `.bench-cache/summary-long/<tag>/`
+and makes the cards twice with the plugin's own code: with the one request there was before
+0.4.0, which holds the transcript cut to the context budget, and with `generateFlashcards` as
+it is now, which sends the same request and then asks the questions it left open ("Not
+covered", or no line) once more from the notes of the summary. Each review question is assigned
+to the stretch of the lecture whose transcript shares the most terms with it (TF-IDF; thirds of
+the lecture, or the minutes given with `--bounds`). A card is a question answered with
+something other than "Not covered". Results: `bench/<version>-flashcards-<tag>.md` and `.json`,
+with every card.
+
+| summary (tag) | stretches | questions by stretch | cards before, by stretch | cards after, by stretch | calls after |
+|---|---|---|---|---|---|
+| sum2-a (each topic a third; the cut transcript ends at 1:55:27 of 2:29:11) | thirds | 2, 2, 1 | 5 of 5: 2, 2, 1 | 5 of 5: 2, 2, 1 | 1 (transcript, 5 questions) |
+| lc-summary-tail-joined (phys only after 2:00:00; the cut transcript ends at 1:54:38 of 2:29:27; `--bounds=60,120`) | 0:00 to 1:00:00, to 2:00:00, to the end | 2, 1, 2 | 3 of 5: 2, 1, 0 | 5 of 5: 2, 1, 2 | 2 (transcript, 5 questions; notes, 2 questions, 18,135 characters) |
+
+One run each, five questions each. In the thirds layout the cut transcript still holds a
+quarter of an hour of the last topic, every question is answered from it and nothing changes.
+In the tail layout the two questions about the last half hour got "Not covered" from the cut
+transcript and a card from the notes. The request with the transcript took 7.2 to 7.7 s when it
+was first sent and 1.4 to 2.1 s when the same text had just been sent (Ollama keeps the
+evaluated prompt), so the seconds in the result files compare nothing; the request with the
+notes took 0.7 to 0.9 s.
+
+What it does not show: that an answer is right (the ten cards after were read by eye next to
+the summaries of the same lectures and none stood out as wrong; that is not a check), how a
+model behaves that answers from the cut
+transcript something it does not hold instead of "Not covered" (such a card is kept), and
+anything about a real lecture. A first version answered every question of a long lecture from
+the notes alone: its card for the first question repeated "O(V + E log V)" for the Fibonacci
+heap from the notes of one part, where the transcript and the card from the transcript have
+E + V log V. That is why the transcript is asked first and the notes only for what it left
+open; that version's result file was overwritten.
 
 What the runs showed, and what the code does about it:
 

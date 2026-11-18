@@ -1,0 +1,109 @@
+{
+	"version": "0.4.0",
+	"from": "lc-summary-tail-joined",
+	"model": "qwen3.5:9b",
+	"numCtx": 32768,
+	"duration": "2:29:27",
+	"readUntil": "1:54:38",
+	"stretches": [
+		"0:00 to 1:00:00",
+		"1:00:00 to 2:00:00",
+		"2:00:00 to 2:29:27"
+	],
+	"questions": [
+		{
+			"question": "How does the priority queue implementation affect the running time of Dijkstra's algorithm?",
+			"stretch": "0:00 to 1:00:00"
+		},
+		{
+			"question": "What is the difference between non-homologous end joining and homology-directed repair in CRISPR-Cas9 applications?",
+			"stretch": "1:00:00 to 2:00:00"
+		},
+		{
+			"question": "According to the Born rule, what does the squared magnitude of the wave function represent?",
+			"stretch": "2:00:00 to 2:29:27"
+		},
+		{
+			"question": "Why can't Dijkstra's algorithm be used for graphs that contain negative edge weights?",
+			"stretch": "0:00 to 1:00:00"
+		},
+		{
+			"question": "What is the ground state energy of a hydrogen atom in electron volts?",
+			"stretch": "2:00:00 to 2:29:27"
+		}
+	],
+	"before": {
+		"cards": [
+			{
+				"question": "How does the priority queue implementation affect the running time of Dijkstra's algorithm?",
+				"answer": "With a binary heap, the total time is O(E log V), while with a Fibonacci heap it improves to E plus V log V."
+			},
+			{
+				"question": "What is the difference between non-homologous end joining and homology-directed repair in CRISPR-Cas9 applications?",
+				"answer": "Non-homologous end joining is fast but sloppy and usually knocks the gene out, whereas homology-directed repair is precise but much less efficient."
+			},
+			{
+				"question": "Why can't Dijkstra's algorithm be used for graphs that contain negative edge weights?",
+				"answer": "Dijkstra's algorithm is greedy and never looks at a vertex again once it leaves the queue, so negative edges break that assumption."
+			}
+		],
+		"calls": [
+			{
+				"source": "transcript",
+				"questions": 5,
+				"promptChars": 103648,
+				"seconds": 1.6
+			}
+		],
+		"seconds": 1.6,
+		"byStretch": [
+			2,
+			1,
+			0
+		]
+	},
+	"after": {
+		"cards": [
+			{
+				"question": "How does the priority queue implementation affect the running time of Dijkstra's algorithm?",
+				"answer": "With a binary heap, the total time is O(E log V), while with a Fibonacci heap it improves to E plus V log V because decrease key takes constant amortized time."
+			},
+			{
+				"question": "What is the difference between non-homologous end joining and homology-directed repair in CRISPR-Cas9 applications?",
+				"answer": "Non-homologous end joining is fast but sloppy and usually knocks the gene out, whereas homology-directed repair is precise but needs a donor template and is much less efficient."
+			},
+			{
+				"question": "According to the Born rule, what does the squared magnitude of the wave function represent?",
+				"answer": "The squared magnitude of the wave function gives the probability density of finding a particle at a given position."
+			},
+			{
+				"question": "Why can't Dijkstra's algorithm be used for graphs that contain negative edge weights?",
+				"answer": "Dijkstra's algorithm is greedy and never looks at a vertex again once it leaves the queue, so a negative edge can break that assumption."
+			},
+			{
+				"question": "What is the ground state energy of a hydrogen atom in electron volts?",
+				"answer": "The ground state energy of a hydrogen atom is -13.6 electron volts."
+			}
+		],
+		"calls": [
+			{
+				"source": "transcript",
+				"questions": 5,
+				"promptChars": 103648,
+				"seconds": 1.5
+			},
+			{
+				"source": "notes",
+				"questions": 2,
+				"promptChars": 18135,
+				"seconds": 0.7
+			}
+		],
+		"seconds": 2.2,
+		"byStretch": [
+			2,
+			1,
+			2
+		]
+	}
+}

@@ -1,0 +1,111 @@
+{
+	"version": "0.4.0",
+	"from": "sum2-a",
+	"model": "qwen3.5:9b",
+	"numCtx": 32768,
+	"duration": "2:29:11",
+	"readUntil": "1:55:27",
+	"stretches": [
+		"0:00 to 49:43",
+		"49:43 to 1:39:27",
+		"1:39:27 to 2:29:11"
+	],
+	"questions": [
+		{
+			"question": "What are the time complexities of Dijkstra's algorithm using binary heaps versus Fibonacci heaps?",
+			"stretch": "0:00 to 49:43"
+		},
+		{
+			"question": "How does the Bellman-Ford algorithm handle negative edge weights and what is its running time?",
+			"stretch": "0:00 to 49:43"
+		},
+		{
+			"question": "Define synonymous, missense, and nonsense mutations in the context of genetic coding redundancy.",
+			"stretch": "49:43 to 1:39:27"
+		},
+		{
+			"question": "Explain the roles of non-homologous end joining and homology-directed repair in CRISPR genome editing.",
+			"stretch": "49:43 to 1:39:27"
+		},
+		{
+			"question": "What are the key components of the Schrödinger equation and how does the Born rule interpret the wave function?",
+			"stretch": "1:39:27 to 2:29:11"
+		}
+	],
+	"before": {
+		"cards": [
+			{
+				"question": "What are the time complexities of Dijkstra's algorithm using binary heaps versus Fibonacci heaps?",
+				"answer": "With a binary heap, the total time is O(E log V), while with a Fibonacci heap it improves to E plus V log V."
+			},
+			{
+				"question": "How does the Bellman-Ford algorithm handle negative edge weights and what is its running time?",
+				"answer": "Bellman-Ford relaxes every edge v minus 1 times for a running time of big O of v times e and detects negative cycles."
+			},
+			{
+				"question": "Define synonymous, missense, and nonsense mutations in the context of genetic coding redundancy.",
+				"answer": "Synonymous mutations do not change the amino acid, missense mutations change one amino acid, and nonsense mutations create a premature stop codon."
+			},
+			{
+				"question": "Explain the roles of non-homologous end joining and homology-directed repair in CRISPR genome editing.",
+				"answer": "Non-homologous end-joining is fast but sloppy and usually knocks the gene out, while homology-directed repair is precise but needs a donor template."
+			},
+			{
+				"question": "What are the key components of the Schrödinger equation and how does the Born rule interpret the wave function?",
+				"answer": "The left side has i times h-bar times the time derivative of psi, and the right side has the Hamiltonian operator acting on psi; the Born rule states that the squared magnitude of psi gives the probability density."
+			}
+		],
+		"calls": [
+			{
+				"source": "transcript",
+				"questions": 5,
+				"promptChars": 103697,
+				"seconds": 7.7
+			}
+		],
+		"seconds": 7.7,
+		"byStretch": [
+			2,
+			2,
+			1
+		]
+	},
+	"after": {
+		"cards": [
+			{
+				"question": "What are the time complexities of Dijkstra's algorithm using binary heaps versus Fibonacci heaps?",
+				"answer": "With a binary heap, the total time is O(E log V), while with a Fibonacci heap it improves to E plus V log V."
+			},
+			{
+				"question": "How does the Bellman-Ford algorithm handle negative edge weights and what is its running time?",
+				"answer": "Bellman-Ford relaxes every edge v minus 1 times, runs in big O of v times e, and detects negative cycles."
+			},
+			{
+				"question": "Define synonymous, missense, and nonsense mutations in the context of genetic coding redundancy.",
+				"answer": "A synonymous mutation keeps the amino acid the same, a missense mutation changes one amino acid, and a nonsense mutation creates a premature stop codon."
+			},
+			{
+				"question": "Explain the roles of non-homologous end joining and homology-directed repair in CRISPR genome editing.",
+				"answer": "Non-homologous end-joining is fast but sloppy and usually knocks the gene out, while homology-directed repair is precise but needs a donor template."
+			},
+			{
+				"question": "What are the key components of the Schrödinger equation and how does the Born rule interpret the wave function?",
+				"answer": "The equation has i times h-bar times the time derivative of psi on the left and the Hamiltonian operator acting on psi on the right, where the squared magnitude of psi gives the probability density."
+			}
+		],
+		"calls": [
+			{
+				"source": "transcript",
+				"questions": 5,
+				"promptChars": 103697,
+				"seconds": 2.1
+			}
+		],
+		"seconds": 2.1,
+		"byStretch": [
+			2,
+			2,
+			1
+		]
+	}
+}

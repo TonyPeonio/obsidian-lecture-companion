@@ -46,8 +46,8 @@ summaries through [Ollama](https://ollama.com).
   `Question::Answer` lines under a `#flashcards` tag, the single-line format of the
   [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) plugin, so the
   note reviews itself. Re-summarizing replaces the section; questions the transcript does not
-  answer get no card. This call is not read in parts: for a lecture too long for one call it
-  sees only the start of the transcript, so questions about the rest get no card.
+  answer get no card. What the call reads after a lecture too long for one call is under
+  [Long lectures](#long-lectures).
 - **Course vocabulary for Whisper.** Before each chunk, Whisper is told the words of the course:
   the course name and code, its teachers (from Canvas), distinctive terms from this lecture's
   slides (or the last lecture's), terms defined in recent summaries, and any words you add in
@@ -84,7 +84,12 @@ summaries through [Ollama](https://ollama.com).
   Local Vault Agent's chat about the lecture note, and Lecture Companion exposes an
   [API](#api-for-other-plugins) that Local Vault Agent uses to list lectures, read transcripts and
   transcribe voice input with the same whisper-server. Settings → Summaries can copy Local Vault
-  Agent's Ollama URL and model.
+  Agent's Ollama URL and model. When `AGENT.md` exists in the vault root, a short block
+  describing the lecture note shape (folders, sections, `[mm:ss]` citations, `**[m:ss]**`
+  transcript paragraphs) is appended once, between markers, so the agent can answer "what did
+  the professor say about isolation forests, and when?" by quoting the transcript paragraph
+  with its timestamp and linking the note. That is on by default, and nothing happens without
+  an `AGENT.md`.
 - **Canvas or Moodle, or neither.** Slides come from Canvas (personal access token) or Moodle
   (web service token); without a course site everything else works and nothing asks for one.
   Brightspace (D2L), Blackboard Learn and Google Classroom are not supported: their APIs only accept
@@ -108,11 +113,6 @@ summaries through [Ollama](https://ollama.com).
 - **Backups before bulk changes.** Moving course notes into their folders and renaming a course
   first copy every affected note to `.obsidian/plugins/lecture-companion/backups/<date time>
   <what>/` (the newest 10 are kept); the command **Open the backups folder** shows them.
-- **Local Vault Agent bridge.** When `AGENT.md` exists in the vault root, a short block
-  describing the lecture note shape (folders, sections, `[mm:ss]` citations, `**[m:ss]**`
-  transcript paragraphs) is appended once, between markers, so the agent can answer "what did
-  the professor say about isolation forests, and when?" by quoting the transcript paragraph
-  with its timestamp and linking the note. On by default; nothing happens without an `AGENT.md`.
 
 ### First run
 
@@ -474,18 +474,34 @@ One call to the chat model carries about 102,000 characters of slide text and tr
 default *Context window (num_ctx)* of 32768 tokens; in the benchmark transcript that is the
 first 1 h 55 min of speech. A lecture that fits is summarized in one call. A longer one is split
 at paragraph boundaries into parts of at most 45,000 characters (about 50 minutes of speech).
-Each part is asked for notes that cite `[mm:ss]`, the bullets of all parts are joined under the
-usual sections exactly as they were written (a bullet that repeats an earlier one word for
-word, or a term an earlier part already defined in bold, is written once), and one last call
-writes only the one-sentence summary and the review questions. The panel says which part is
-being read. Whatever could not be given to the model (slides no part had room for, a part the
-model returned nothing for) is listed with its size under *Left out of this summary*.
+Each part is asked for notes that cite `[mm:ss]`, and the notes are checked as they come back.
+A timestamp written in another form (several in one pair of brackets, a range, round brackets,
+a bare time at the end of a bullet) is rewritten to `[mm:ss]`. When fewer than three quarters
+of a part's bullets cite a time, the model is shown its answer, told how many bullets lack a
+timestamp and asked for that part once more, and the better of the two answers is kept. The
+bullets of all parts are then joined under the usual sections exactly as they were written; a
+bullet that repeats an earlier one word for word is written once, and so is a term that several
+parts define (the first definition is kept, unless it has no timestamp and a later one has).
+One last call writes only the one-sentence summary and the review questions. The panel says
+which part is being read, and when one is being read again. Whatever could not be given to the
+model (slides no part had room for, a part the model returned nothing for) is listed with its
+size under *Left out of this summary*, and so is a part whose notes still lack timestamps
+after the second request.
 
 Such a summary is longer than one of a short lecture: each part is asked for 5 to 10 key
-points. Because the notes are joined as written, what the model gets wrong in a part stays: in
-the measured run a third of the bullets have no timestamp and 11 of 34 terms are defined twice
-(see [Measured](#measured)). Flashcards are still written by one call that sees only the start
-of a transcript that does not fit.
+points. Because the notes are joined as written, what the model gets wrong in a part stays;
+only a missing timestamp is looked for and asked for again, at the cost of one more call for
+that part (see [Measured](#measured)).
+
+Flashcards after such a lecture: the call that answers the review questions gets the
+transcript cut to what fits, as before, and answers "Not covered" for a question about the
+rest. Those questions, and only those, are asked once more in a second call that reads the
+notes of the summary, which cover the whole lecture. A card from the second call rests on the
+notes, so it repeats what a note got wrong. In the benchmark transcript whose last half hour is
+a topic of its own, the single call made 3 of 5 cards, none of the 2 about that half hour, and
+the two calls made 5 of 5 (`bench/0.4.0-flashcards-lc-summary-tail-joined.md`, one run); where
+the cut transcript still holds every topic, both make 5 of 5 cards in one call
+(`bench/0.4.0-flashcards-sum2-a.md`). Whether an answer is right was read by eye, not checked.
 
 ### Measured
 
@@ -519,15 +535,26 @@ two runs per version, and the eight real recordings in the test vault have no re
 so nothing here measures real speech. `bench/README.md` has the method, what each change did on
 its own, and the limits.
 
-Long lectures (`bench/0.3.3-merged-summary.md`, qwen3.5:9b, one run): a 2 h 30 min transcript
-built from the benchmark's transcripts was summarized in 5 calls and 64.5 s; 87 of 94 citations
-were supported by the transcript at the cited time, and 31 of them (26 supported) point past
-1:55:27, where the single call of 0.3.3 stopped reading. That single call took 23.1 s and cited
-40 places, all supported, none past 1:55:27. Of the 141 bullets of the summary in parts
-(review questions aside) 47 have no timestamp, and nothing is cited between 3:10 and 1:19:57;
-all 40 bullets of the single call have one. An earlier run of the same method on the same
-transcript had a timestamp on all 121 bullets and 117 of them supported
-(`bench/0.3.3-lc-summary-thirds-joined.md`): two runs of this check differ that much.
+Long lectures (`npm run bench:summary`, qwen3.5:9b): a 2 h 30 min transcript built from the
+benchmark's transcripts, summarized in parts three times with this code
+(`bench/0.4.0-sum2-a.md`, `-b`, `-c`). The ranges over the three runs: 6 to 7 calls and 71 to
+91.9 s; 126 to 137 bullets (review questions aside), of which 0 to 1 have no timestamp; 121 of
+126 to 133 of 137 citations supported by the transcript at the cited time (96.0% to 97.1%),
+49 to 57 of them in the first third of the lecture, 27 to 28 in the second and 48 to 53 in the
+last; 21 to 24 past 1:55:27, where the single call of 0.3.3 stopped reading; no term defined
+twice among 30 to 35. In every run the notes on the second part first came back with too few
+timestamps and were asked for again (in one run those on the first part too), and the second
+answer had them. That single call took 23.1 s in an earlier run and cited 40 places, all
+supported, none past 1:55:27 (`bench/0.3.3-merged-summary.md`).
+
+Before the notes were checked, two runs of the same summary on the same transcript differed
+like this: `bench/0.3.3-lc-summary-thirds-joined.md` had a timestamp on all 121 bullets (117
+supported) and no term twice among 28, in 5 calls and 69.2 s; `bench/0.3.3-merged-summary.md`
+had 141 bullets of which 47 had no timestamp, nothing cited between 3:10 and 1:19:57, 87 of 94
+citations supported and 11 of 34 terms defined twice, in 5 calls and 64.5 s. Three runs are a
+small sample of a model that varies from run to run, on one synthetic transcript; in all eight
+runs of this transcript with joined notes nothing in the first part is cited after 3:10 of its
+37 minutes (`bench/README.md` says why that says little about a real lecture).
 
 ### Limits of the question detection
 
