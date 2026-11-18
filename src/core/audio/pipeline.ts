@@ -1,5 +1,5 @@
 import type { AudioChunk } from "./chunker";
-import { collapseLoops, ECHO_MIN_WORDS, echoedWords, loopedWords, MAX_SPOKEN_WORDS_PER_SEC, promptTail, sameLoop, sameStart, splitWords } from "./loops";
+import { collapseLoops, ECHO_MIN_WORDS, echoedWords, loopedWords, MAX_SPOKEN_WORDS_PER_SEC, promptTail, sameLoop, sameStart, splitWords, wordKey } from "./loops";
 import { encodeWav } from "./wav";
 
 /**
@@ -197,7 +197,6 @@ export class TranscriptionPipeline {
 			// After an answer that looped, the next chunk starts without the transcript so far: the loop
 			// may have left its mark on the text before it, and that text is what set it off.
 			const tail = this.skipTail ? "" : promptTail(this.text(), this.opts.promptChars);
-			this.skipTail = false;
 			const prompt = tail.length > 0 ? tail : undefined;
 			let attempt = 0;
 			this.current = chunk;
@@ -205,6 +204,10 @@ export class TranscriptionPipeline {
 				try {
 					const result = await this.transcribe(wav, { prompt });
 					if (this.abandoned) break;
+					// Answered: the chunk after this one may continue from the transcript again. A chunk
+					// that is never answered leaves the looped text at the end of the transcript, and the
+					// one after it starts without it as well.
+					this.skipTail = false;
 					let segs = normalizeSegments(result, chunk);
 					if (this.opts.loopGuard) {
 						segs = await this.guardLoops(segs, wav, chunk, prompt);
@@ -248,6 +251,8 @@ export class TranscriptionPipeline {
 		const echo = echoed >= ECHO_MIN_WORDS ? echoed : 0;
 		if (looped === 0 && echo === 0) return first;
 		let segs = first;
+		/** Why there is no second answer to compare with: nothing more is sent, or the request failed. */
+		let unanswered: Error | null = this.stopped ? new Error("Whisper answered with its prompt, and no second request is sent any more") : null;
 		// Once stopped nothing more is sent: the first answer stands, less its loops.
 		if (!this.stopped) {
 			try {
@@ -262,11 +267,17 @@ export class TranscriptionPipeline {
 				// Nothing at all without a prompt, when the first answer had words of its own, is not better.
 				const lostAll = again.length === 0 && splitWords(firstText).length > looped + echo;
 				if (!reallySaid && !lostAll && loopedWords(again) <= looped + echo) segs = again;
-			} catch {
-				// The first answer stands, less its loops.
+			} catch (err) {
+				// The first answer stands, less its loops (but see below).
+				unanswered = err instanceof Error ? err : new Error(String(err));
 			}
 		}
 		const cleaned = collapseLoops(segs);
+		// With no second answer, a first one that is nothing but words of the prompt, in the prompt's
+		// order, is the end of the transcript said back and not the audio: written down, the last
+		// sentence would stand twice and what was said in this chunk nowhere. The chunk fails like any
+		// request that fails (asked again, then a "not transcribed" line), so it can be done again.
+		if (unanswered && prompt && onlyEcho(joinText(cleaned.segments), prompt)) throw unanswered;
 		if (cleaned.removed > 0) this.skipTail = true;
 		return cleaned.segments;
 	}
@@ -274,6 +285,12 @@ export class TranscriptionPipeline {
 	private emitProgress(): void {
 		this.cb.onProgress?.(this.progress);
 	}
+}
+
+/** Whether every word of `text` repeats words of `prompt`, in order, and there are enough of them to call it an echo. */
+function onlyEcho(text: string, prompt: string): boolean {
+	const words = splitWords(text).map(wordKey).filter(Boolean).length;
+	return words >= ECHO_MIN_WORDS && echoedWords(text, prompt) >= words;
 }
 
 function joinText(segments: TranscriptSegment[]): string {

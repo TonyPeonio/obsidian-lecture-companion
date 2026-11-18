@@ -251,6 +251,93 @@ describe("transcribing the missing parts again", () => {
 	});
 });
 
+describe("the order of requests after a looped or echoed answer", () => {
+	const QUESTION = "Professor, what happens if some of the edge weights are negative?";
+	const chunk = (i: number): AudioChunk => ({ pcm: tone(5), startSec: i * 5, endSec: i * 5 + 5, silent: false, cut: "pause" });
+
+	function run(answer: (call: Call) => string) {
+		const calls: Call[] = [];
+		const gaps: { start: number; end: number }[] = [];
+		const errors: string[] = [];
+		const pipeline = new TranscriptionPipeline(
+			async (wav, o) => {
+				const call = { ...o, n: calls.length, seconds: secondsOf(wav) };
+				calls.push(call);
+				return { text: answer(call), segments: [] };
+			},
+			{ onGap: (g) => gaps.push(g), onError: (e) => errors.push(e.message) },
+		);
+		return { calls, gaps, errors, pipeline };
+	}
+	const down = (): string => {
+		throw new Error("server down");
+	};
+
+	it("a chunk that fails after a looped answer does not hand the looped text to the chunk after it", async () => {
+		const { calls, gaps, pipeline } = run((c) => {
+			if (c.n === 0) return LOOP; // the first chunk loops,
+			if (c.n === 1) return `${SENTENCE} ${SENTENCE} ${SENTENCE}`; // and again without a prompt: one copy is kept
+			if (c.n === 2 || c.n === 3) return down(); // the second chunk and its retry
+			return "The Planck constant.";
+		});
+		for (const i of [0, 1, 2]) pipeline.enqueue(chunk(i));
+		await pipeline.drain();
+		expect(gaps).toEqual([{ start: 5, end: 10 }]);
+		expect(pipeline.segments.map((s) => s.text)).toEqual([SENTENCE, "The Planck constant."]);
+		// The chunk after the loop was never answered, so the end of the transcript is still the looped
+		// sentence: the third chunk starts without it, as the second one did.
+		expect(calls.map((c) => [c.plain === true, c.prompt])).toEqual([
+			[false, undefined],
+			[true, undefined],
+			[false, undefined],
+			[false, undefined],
+			[false, undefined],
+		]);
+	});
+
+	it("an answer that is nothing but the prompt again, whose second request fails, is a chunk that was not transcribed", async () => {
+		const { calls, gaps, errors, pipeline } = run((c) => (c.plain ? down() : QUESTION));
+		pipeline.enqueue(chunk(0));
+		pipeline.enqueue(chunk(1));
+		await pipeline.drain();
+		// The question was said once. The second chunk is asked for again (the usual retry), and marked as missing.
+		expect(pipeline.segments.map((s) => s.text)).toEqual([QUESTION]);
+		expect(gaps).toEqual([{ start: 5, end: 10 }]);
+		expect(errors).toEqual(["server down"]);
+		expect(calls.map((c) => [c.plain === true, c.prompt])).toEqual([
+			[false, undefined],
+			[false, QUESTION],
+			[true, undefined],
+			[false, QUESTION],
+			[true, undefined],
+		]);
+		expect(renderTranscript(pipeline.segments, { gaps }).split("\n\n")).toEqual([`**[0:00]** ${QUESTION}`, gapLine({ start: 5, end: 10 })]);
+	});
+
+	it("is written from the second request when that one works on the retry", async () => {
+		let plain = 0;
+		const { gaps, pipeline } = run((c) => (!c.plain ? QUESTION : ++plain === 1 ? down() : "Good question. Dijkstra's algorithm is greedy."));
+		pipeline.enqueue(chunk(0));
+		pipeline.enqueue(chunk(1));
+		await pipeline.drain();
+		expect(gaps).toEqual([]);
+		expect(pipeline.segments.map((s) => s.text)).toEqual([QUESTION, "Good question. Dijkstra's algorithm is greedy."]);
+	});
+
+	it("an answer with words of its own after the echo still stands when the second request fails", async () => {
+		const mixed = `${QUESTION} Good question. Dijkstra's algorithm is greedy.`;
+		const { calls, gaps, pipeline } = run((c) => (c.plain ? down() : c.n === 0 ? QUESTION : mixed));
+		pipeline.enqueue(chunk(0));
+		pipeline.enqueue(chunk(1));
+		await pipeline.drain();
+		expect(gaps).toEqual([]);
+		expect(calls).toHaveLength(3);
+		expect(pipeline.segments.map((s) => s.text)).toEqual([QUESTION, mixed]);
+	});
+
+	it.todo("known gap: an answer that repeats the course glossary is not recognised, because the pipeline compares with the end of the transcript only; recognising it would send a second request for answers that begin with glossary terms");
+});
+
 describe("requestPrompt", () => {
 	it("puts the vocabulary in front of the transcript tail, and nothing at all in a plain request", () => {
 		expect(requestPrompt(["ELBO", "Dijkstra"], { prompt: "and so on." })).toBe("Glossary: ELBO, Dijkstra. and so on.");
