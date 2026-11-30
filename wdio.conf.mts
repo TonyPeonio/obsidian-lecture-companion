@@ -12,6 +12,11 @@ export const config: WebdriverIO.Config = {
 		{
 			browserName: "obsidian",
 			browserVersion: process.env.OBSIDIAN_VERSION ?? "latest",
+			// recording.e2e.ts records for real: Chromium's fake microphone (a beep) stands in for a
+			// device, and no permission prompt or user gesture is waited for.
+			"goog:chromeOptions": {
+				args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
+			},
 			"wdio:obsidianOptions": {
 				installerVersion: "latest",
 				plugins: ["."],
