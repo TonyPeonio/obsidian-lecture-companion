@@ -3,6 +3,8 @@ import { LcNotice as Notice } from "./report-modal";
 import type { TranscriptSegment } from "./core/audio/pipeline";
 import { formatTimestamp, SECTION_MY_NOTES, toISODate } from "./core/notes";
 import { MARK_LABELS } from "./core/transcript";
+import { batteryPolicy, batteryRulesApply, HOLD_RELEASE_MARGIN } from "./core/battery";
+import { lectureCount, lectureLabel } from "./core/waiting";
 import { decodeAudioFile } from "./recorder";
 import type LectureCompanionPlugin from "./main";
 import type { ServerState } from "./core/whisper/server";
@@ -44,6 +46,7 @@ export class LectureView extends ItemView {
 	private progressText!: HTMLElement;
 	private statusText!: HTMLElement;
 	private errorEl!: HTMLElement;
+	private batteryEl!: HTMLElement;
 	private transcriptEl!: HTMLElement;
 	private summaryEl!: HTMLElement;
 	private unsubscribe: (() => void)[] = [];
@@ -119,6 +122,9 @@ export class LectureView extends ItemView {
 		const progressRow = root.createDiv({ cls: "lc-progress-row" });
 		this.progressBar = progressRow.createEl("progress", { cls: "lc-progress", attr: { max: "1", value: "0", "aria-label": t("panel.progress") } });
 		this.progressText = progressRow.createSpan({ cls: "lc-progress-text", attr: { "aria-live": "polite" } });
+		// The battery saver's line: audio only while recording, lectures that wait when idle. Plain
+		// information, so it is not the error line and not an alert.
+		this.batteryEl = root.createDiv({ cls: "lc-battery-note is-hidden", attr: { "aria-live": "polite" } });
 		this.errorEl = root.createDiv({ cls: "lc-error", attr: { role: "alert" } });
 		this.setupHint = root.createDiv({ cls: "lc-setup-hint is-hidden" });
 		this.setupHint.createSpan({ text: t("panel.setupHint") });
@@ -163,6 +169,11 @@ export class LectureView extends ItemView {
 		for (const u of this.unsubscribe) u();
 		this.unsubscribe = [];
 		return Promise.resolve();
+	}
+
+	/** The battery or the waiting list changed (the plugin says so): the panel shows it. */
+	refresh(): void {
+		if (this.batteryEl) this.render();
 	}
 
 	/** Pre-fills the course picker (used by commands). */
@@ -477,6 +488,11 @@ export class LectureView extends ItemView {
 			// A long lecture is summarized in parts: say which part the model is reading.
 			this.progressText.setText(session.summaryProgress);
 			this.progressBar.toggleClass("lc-lagging", false);
+		} else if (recorded > 0 && session.audioOnly && capturing) {
+			// Audio only: nothing is behind, the transcript is simply not being written. No "N s
+			// behind", and no orange bar, which would read as a fault.
+			this.progressText.setText(t("panel.recorded", { time: formatTimestamp(recorded) }));
+			this.progressBar.toggleClass("lc-lagging", false);
 		} else if (recorded > 0) {
 			const lag = Math.max(0, recorded - p.transcribedSec);
 			const bits = [`transcribed ${formatTimestamp(p.transcribedSec)} of ${formatTimestamp(recorded)}`];
@@ -487,8 +503,37 @@ export class LectureView extends ItemView {
 		} else {
 			this.progressText.setText("");
 		}
+		const note = this.batteryNote(capturing);
+		this.batteryEl.setText(note);
+		this.batteryEl.toggleClass("is-hidden", !note);
 		this.errorEl.setText(session.error ?? "");
 		this.errorEl.toggleClass("is-hidden", !session.error);
+	}
+
+	/** What the battery saver has to say right now; "" when nothing. */
+	private batteryNote(capturing: boolean): string {
+		const session = this.plugin.session;
+		if (capturing && session.audioOnly) {
+			if (session.audioOnly.reason !== "battery") return t("panel.audioOnlyWhisper");
+			const { percent, above } = session.audioOnly;
+			// Above the threshold and still held: the hold comes off a little higher (the same sum as
+			// in `nextHold`), and "will be written when it is above 50%" at 51% would read as stuck.
+			if (percent > above) return t("panel.audioOnlyBatteryRising", { percent, resumeAt: Math.min(100, above + HOLD_RELEASE_MARGIN) });
+			return t("panel.audioOnlyBattery", { percent, above });
+		}
+		const waiting = this.plugin.waiting;
+		if (!waiting || session.isLive) return "";
+		const working = waiting.current;
+		if (working) {
+			const step = working.step === "transcript" ? t("panel.stepTranscript") : working.step === "slides" ? t("panel.stepSlides") : t("panel.stepSummary");
+			return t("panel.waitingWorking", { lecture: lectureLabel(working.entry), step });
+		}
+		const count = waiting.count;
+		if (count === 0) return "";
+		const policy = batteryPolicy(this.plugin.settings);
+		// The battery is named only where its rules apply: on a computer without one, a lecture on
+		// the list waits for something else (Whisper that did not start).
+		return batteryRulesApply(policy, this.plugin.battery?.reading() ?? null) ? t("panel.waitingBattery", { lectures: lectureCount(count), above: policy.transcribeAbove, atLeast: policy.summaryAtLeast }) : t("panel.waiting", { lectures: lectureCount(count) });
 	}
 
 	private rebuildTranscript(): void {

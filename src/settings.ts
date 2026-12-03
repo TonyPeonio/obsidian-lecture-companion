@@ -121,6 +121,15 @@ export interface LectureCompanionSettings {
 	courseNotesInFolders: boolean;
 	/** Set once links left pointing at a course's old folder name (renames before 0.3.1) were repaired. */
 	courseLinksRepaired: boolean;
+	// 0.5.0
+	/** Battery saver: on a low battery, record the audio only and write the transcript and the summary later. */
+	batterySaver: boolean;
+	/** Live transcription runs only while the battery is ABOVE this percentage. */
+	batteryTranscribeAbove: number;
+	/** The summary after Stop is written only when the battery is AT or above this percentage. */
+	batterySummaryAtLeast: number;
+	/** A battery that is charging is not restricted, whatever its level. Off: the level decides, plugged in or not. */
+	batteryIgnoreWhenCharging: boolean;
 }
 
 export const DEFAULT_SETTINGS: LectureCompanionSettings = {
@@ -187,6 +196,10 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	translateLanguage: "English",
 	setupShown: false,
 	surveyDone: false,
+	batterySaver: true,
+	batteryTranscribeAbove: 50,
+	batterySummaryAtLeast: 80,
+	batteryIgnoreWhenCharging: false,
 };
 
 /**

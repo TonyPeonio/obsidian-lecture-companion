@@ -110,6 +110,16 @@
 	white-space: nowrap;
 }
 
+/* 0.5.0: the battery saver's line (audio only while recording; lectures waiting when idle) */
+.lc-battery-note {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.lc-battery-note.is-hidden {
+	display: none;
+}
+
 .lc-error {
 	color: var(--text-error);
 	font-size: var(--font-ui-small);

@@ -276,18 +276,28 @@ async function openSystemAudio(platform: DesktopPlatform): Promise<MediaStream> 
 
 /** Decodes any audio file Chromium understands (mp3, m4a, webm, wav, ogg) into 16 kHz mono PCM. */
 export async function decodeAudioFile(data: ArrayBuffer): Promise<Float32Array> {
-	const ctx = new AudioContext();
+	// Decoded straight at 16 kHz (decodeAudioData converts to the context's rate): at the device's
+	// 48 kHz one channel of a three-hour lecture is 2 GB of samples, at 16 kHz it is 0.7 GB, and
+	// `resample` below then hands the samples back as they are instead of making a second copy.
+	// That is the size of what comes back, not the most that is held on the way: Chromium is
+	// expected to decode at the file's own rate inside before it converts (not verified here), and
+	// the plugin's own recordings are Opus, which is 48 kHz.
+	let ctx: AudioContext;
+	try {
+		ctx = new AudioContext({ sampleRate: TARGET_RATE });
+	} catch {
+		ctx = new AudioContext();
+	}
 	try {
 		const buffer = await ctx.decodeAudioData(data.slice(0));
 		const channels: Float32Array[] = [];
 		for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
-		let mono: Float32Array;
-		const first = channels[0];
-		if (channels.length === 1 && first) mono = first;
-		else {
-			mono = new Float32Array(buffer.length);
-			for (const ch of channels) for (let i = 0; i < buffer.length; i++) mono[i] = (mono[i] ?? 0) + (ch[i] ?? 0) / channels.length;
-		}
+		// More than one channel is mixed into the first one in place, not into a new array: the
+		// buffer is this function's own and is dropped afterwards, and for a stereo lecture a third
+		// array of that length is what there may be no room for.
+		const mono = channels[0] ?? new Float32Array(buffer.length);
+		for (const ch of channels.slice(1)) for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] ?? 0) + (ch[i] ?? 0);
+		if (channels.length > 1) for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] ?? 0) / channels.length;
 		return resample(mono, buffer.sampleRate, TARGET_RATE);
 	} finally {
 		await ctx.close().catch(() => undefined);

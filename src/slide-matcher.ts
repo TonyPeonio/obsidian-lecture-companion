@@ -45,6 +45,13 @@ export interface MatchRequest {
 	replace: boolean;
 	/** Offer the "stop asking" buttons in the picker, which switch the slide-matching setting to "auto" or "always". */
 	offerAutoAccept?: boolean;
+	/**
+	 * Never ask: where the picker would open, nothing is attached and the result says "skipped".
+	 * For lectures finished in the background, long after the class, when a dialog would come out of nowhere.
+	 */
+	noPicker?: boolean;
+	/** Asked before anything is downloaded or written; false ends the run with nothing attached. */
+	canWrite?(): boolean;
 	onStatus?(message: string): void;
 }
 
@@ -76,6 +83,9 @@ export class SlideMatcher {
 			chosen = ranked.slice(0, 1);
 		} else if (req.mode === "auto" && (hasTranscript ? isConfident(ranked) : true)) {
 			chosen = hasTranscript ? ranked.slice(0, 1) : ranked.filter((r) => r.selected);
+		} else if (req.noPicker) {
+			result.skipped = true;
+			return result;
 		} else {
 			const onAutoAccept = req.offerAutoAccept
 				? async (mode: "auto" | "always") => {
@@ -91,6 +101,10 @@ export class SlideMatcher {
 			chosen = picked;
 		}
 		if (chosen.length === 0) return result;
+		if (req.canWrite && !req.canWrite()) {
+			result.skipped = true;
+			return result;
+		}
 
 		const existing = req.replace ? "" : ((await this.plugin.vault.readSection(req.target, SECTION_SLIDES)) ?? "");
 		const attachments: SlideAttachment[] = [];
@@ -115,6 +129,8 @@ export class SlideMatcher {
 				result.errors.push(`${file.displayName}: ${(err as Error).message}`);
 			}
 		}
+		// The decks took a while to download: the note may be gone, or the plugin unloaded, by now.
+		if (req.canWrite && !req.canWrite()) return result;
 		if (attachments.length > 0 || req.replace) {
 			await this.plugin.vault.writeSection(req.target, SECTION_SLIDES, attachments.length ? slidesToMarkdown(attachments) : "_No slides yet._", req.replace ? "replace" : "append");
 		}

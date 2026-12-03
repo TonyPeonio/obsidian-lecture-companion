@@ -61,9 +61,10 @@ export interface PipelineCallbacks {
 	onError?(error: Error, chunk: AudioChunk): void;
 	/**
 	 * A chunk with speech in it was not transcribed: its request failed after the retries, or the
-	 * pipeline was abandoned with the chunk still waiting. The times are on the recording's timeline.
+	 * pipeline was abandoned with the chunk still waiting, or the pipeline was on hold (`held`: the
+	 * chunk was left out on purpose, nothing went wrong). The times are on the recording's timeline.
 	 */
-	onGap?(gap: { start: number; end: number }, chunk: AudioChunk): void;
+	onGap?(gap: { start: number; end: number }, chunk: AudioChunk, held?: boolean): void;
 }
 
 export interface PipelineOptions {
@@ -96,6 +97,8 @@ export class TranscriptionPipeline {
 	/** The last answer looped: the next chunk is sent without the end of the transcript. */
 	private skipTail = false;
 	private abandoned = false;
+	/** On hold: chunks with speech are not sent to Whisper, they are reported as not transcribed. */
+	private hold = false;
 	/** The chunk whose request is in flight. */
 	private current: AudioChunk | undefined;
 	private idleWaiters: (() => void)[] = [];
@@ -140,6 +143,22 @@ export class TranscriptionPipeline {
 			this.recordedSec = sec;
 			this.emitProgress();
 		}
+	}
+
+	/**
+	 * Puts transcription on hold, or takes the hold off (the battery saver). It is looked at when a
+	 * chunk's turn comes, not when the chunk arrives: chunks keep their order, the ones waiting when
+	 * the hold begins are not sent either, and the request in flight ends as it would have. A chunk
+	 * with speech that is held is reported through `onGap` (never `onError`: nothing went wrong),
+	 * and it counts as dealt with, so "transcribed up to" keeps pace with the recording and a crash
+	 * later does not mark the same stretch a second time.
+	 */
+	setHold(on: boolean): void {
+		this.hold = on;
+	}
+
+	get held(): boolean {
+		return this.hold;
 	}
 
 	/** Plain text of everything transcribed so far. */
@@ -192,7 +211,11 @@ export class TranscriptionPipeline {
 	}
 
 	private async process(chunk: AudioChunk): Promise<void> {
-		if (!chunk.silent) {
+		if (!chunk.silent && this.hold) {
+			this.cb.onGap?.({ start: chunk.startSec, end: chunk.endSec }, chunk, true);
+			// The first chunk after the hold does not continue from text that may be many minutes old.
+			this.skipTail = true;
+		} else if (!chunk.silent) {
 			const wav = encodeWav(padToMinimum(chunk.pcm, this.opts.sampleRate), this.opts.sampleRate);
 			// After an answer that looped, the next chunk starts without the transcript so far: the loop
 			// may have left its mark on the text before it, and that text is what set it off.

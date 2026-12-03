@@ -71,6 +71,10 @@ function diagnosticSettings(plugin: LectureCompanionPlugin): Record<string, unkn
 		alignSlides: s.alignSlides,
 		detectQuestions: s.detectQuestions,
 		classReminders: s.classReminders,
+		batterySaver: s.batterySaver,
+		batteryTranscribeAbove: s.batteryTranscribeAbove,
+		batterySummaryAtLeast: s.batterySummaryAtLeast,
+		batteryIgnoreWhenCharging: s.batteryIgnoreWhenCharging,
 	};
 }
 
@@ -97,6 +101,8 @@ async function statusLines(plugin: LectureCompanionPlugin): Promise<string[]> {
 		lines.push(`Chat model server: not reachable (${(err as Error).message})`);
 	}
 	lines.push(`Course files: ${plugin.lms().configured ? plugin.settings.lms : "not configured"}`);
+	// The level, whether it charges, and how many lectures wait: never which ones.
+	lines.push(plugin.batteryStatusLine());
 	return lines;
 }
 

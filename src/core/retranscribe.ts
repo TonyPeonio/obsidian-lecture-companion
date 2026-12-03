@@ -5,6 +5,7 @@
 import { Chunker, type AudioChunk, type ChunkerOptions } from "./audio/chunker";
 import { TranscriptionPipeline, type TranscribeFn, type TranscriptSegment } from "./audio/pipeline";
 import { findGaps, renderTranscript, type TranscriptGap } from "./transcript";
+import { abortError } from "./abort";
 
 export interface GapFillDeps {
 	/** The recording an embed names as mono PCM at `sampleRate`; null when it cannot be found or decoded. */
@@ -15,6 +16,16 @@ export interface GapFillDeps {
 	markQuestions?: boolean;
 	/** Called before each gap: its index and how many there are. */
 	onProgress?(index: number, total: number): void;
+	/**
+	 * Stops the work: nothing more is sent to Whisper (the request in flight ends on its own), and
+	 * the stretch that was being transcribed is given back as far as it got, with a line for the rest.
+	 */
+	signal?: AbortSignal;
+	/**
+	 * Called with each fill as soon as its stretch is done, and waited for: the caller writes it into
+	 * the note then, so work that is interrupted later keeps what was finished.
+	 */
+	onFill?(fill: GapFill): void | Promise<void>;
 }
 
 export interface GapFill {
@@ -53,16 +64,23 @@ export interface GapFillResult {
 	 * there is not known, so the line is not removed.
 	 */
 	unsent: number;
+	/** The work was stopped through `signal` before every line had its turn; lines not reached are in no count. */
+	aborted: boolean;
 	fills: GapFill[];
 }
 
 /** Transcribes the stretches a Transcript section marks as not transcribed. Does not change the section: see `applyGapFills`. */
 export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapFillResult> {
 	const gaps = findGaps(section);
-	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, shortAudio: 0, unsent: 0, fills: [] };
+	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, shortAudio: 0, unsent: 0, aborted: false, fills: [] };
 	const audio = new Map<string, Float32Array | null>();
 	const rate = deps.sampleRate;
+	const signal = deps.signal;
 	for (const [index, gap] of gaps.entries()) {
+		if (signal?.aborted) {
+			result.aborted = true;
+			break;
+		}
 		deps.onProgress?.(index, gaps.length);
 		if (!gap.audio) {
 			result.noAudio++;
@@ -93,18 +111,28 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 		const rest: TranscriptGap | null = Number.isFinite(gap.end) && gap.end - audioEnd >= SHORT_AUDIO_SEC ? { start: Math.ceil(audioEnd), end: gap.end } : null;
 		const offset = from / rate;
 		/** Cuts the stretch and sends it; `sent` counts the chunks that went to Whisper (silence is skipped unsent). */
-		const transcribeStretch = async (withHistory: boolean): Promise<{ segments: TranscriptSegment[]; failed: TranscriptGap[]; sent: number }> => {
+		const transcribeStretch = async (withHistory: boolean): Promise<{ segments: TranscriptSegment[]; failed: TranscriptGap[]; sent: number; asked: number; doneSec: number }> => {
 			const segments: TranscriptSegment[] = [];
 			const failed: TranscriptGap[] = [];
 			let sent = 0;
+			let asked = 0;
 			const pipeline = new TranscriptionPipeline(
-				deps.transcribe,
+				// Once stopped, no request is begun: after an unload a request would start the server again.
+				async (wav, opts) => {
+					if (signal?.aborted) throw abortError();
+					asked++;
+					return deps.transcribe(wav, opts);
+				},
 				{
 					onSegments: (segs) => segments.push(...segs.map((s) => ({ ...s, start: s.start + offset, end: s.end + offset }))),
 					onGap: (g) => failed.push({ start: g.start + offset, end: g.end + offset }),
 				},
 				{ sampleRate: rate },
 			);
+			// Stopped: the chunks still waiting are dropped, and the pipeline does not ask twice for the one in flight.
+			const onAbort = (): void => pipeline.stop();
+			signal?.addEventListener("abort", onAbort);
+			if (signal?.aborted) pipeline.stop();
 			const chunker = new Chunker({ ...deps.chunker, sampleRate: rate });
 			if (withHistory) chunker.prime(pcm.subarray(Math.max(0, from - HISTORY_SEC * rate), from));
 			const enqueue = (chunk: AudioChunk): void => {
@@ -119,23 +147,48 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 			const last = chunker.flush();
 			if (last) enqueue(last);
 			await pipeline.drain();
-			return { segments, failed, sent };
+			signal?.removeEventListener("abort", onAbort);
+			return { segments, failed, sent, asked, doneSec: pipeline.progress.transcribedSec };
 		};
 		let run = await transcribeStretch(false);
+		// Stopped in the middle of this stretch (a whole lecture can be one stretch): what was
+		// transcribed up to here is kept, and a line says from where on the rest is still missing.
+		// Only when something was really asked of Whisper: audio that was merely skipped as silent
+		// never removes any part of a line.
+		if (signal?.aborted && run.doneSec < (to - from) / rate - 0.05) {
+			result.aborted = true;
+			if (run.asked > 0 && run.doneSec > 0) {
+				const fill: GapFill = { line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: [...run.failed, { start: offset + run.doneSec, end: gap.end }], markQuestions: deps.markQuestions }) };
+				result.fills.push(fill);
+				await deps.onFill?.(fill);
+			}
+			break;
+		}
 		// Nothing was sent: every chunk was under the silence level. The live recording did send this
 		// stretch (or there would be no line), and it judged a quiet voice against the 20 seconds
 		// before it, which the stretch on its own does not have. So it is judged once more with them.
-		if (run.sent === 0 && from > 0) run = await transcribeStretch(true);
+		if (run.sent === 0 && from > 0) {
+			run = await transcribeStretch(true);
+			// Stopped during this second pass: `sent` already counts chunks that were dropped unsent,
+			// so a fill made now would take the line away with nothing to mark what was not reached.
+			// The line stays as it is, and the stretch is done again on a later run.
+			if (signal?.aborted && run.doneSec < (to - from) / rate - 0.05) {
+				result.aborted = true;
+				break;
+			}
+		}
 		if (run.sent === 0) {
 			// Still nothing to send. A line is only ever removed for text written in its place or for
 			// audio that was sent and came back empty, never for audio that was not sent: it stays.
 			result.unsent++;
 			continue;
 		}
-		result.fills.push({ line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: rest ? [...run.failed, rest] : run.failed, markQuestions: deps.markQuestions }) });
+		const fill: GapFill = { line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: rest ? [...run.failed, rest] : run.failed, markQuestions: deps.markQuestions }) };
+		result.fills.push(fill);
 		if (run.failed.length > 0) result.failedAgain++;
 		else if (rest) result.shortAudio++;
 		else result.filled++;
+		await deps.onFill?.(fill);
 	}
 	return result;
 }

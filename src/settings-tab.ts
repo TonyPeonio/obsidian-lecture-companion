@@ -11,6 +11,8 @@ import { desktopCapturer, desktopPlatform, MicRecorder } from "./recorder";
 import { AUDIO_SOURCE_LABELS, AUDIO_SOURCES, parseAudioSource, systemAudioUnavailable } from "./core/audio/sources";
 import { DEFAULT_SETTINGS, setCourseAlias, vaultCourseName, parseSlideMatching, hiddenCourseIds, type LectureCompanionSettings } from "./settings";
 import { parseWeeklySchedule } from "./core/schedule";
+import { describeBattery } from "./core/battery";
+import { lectureCount } from "./core/waiting";
 import { LMS_LABELS, parseLms } from "./core/lms";
 import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation } from "./whisper-setup";
@@ -201,7 +203,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 								});
 							}),
 					},
-					{ name: "Keep the audio", desc: "Save an Opus recording next to the note (about 20 MB per hour) and embed it in the transcript; click a timestamp to play from there. It is written while you record, so it survives a crash, and parts that could not be transcribed can be transcribed again from it.", render: this.toggle("keepAudio") },
+					{ name: "Keep the audio", desc: "Save an Opus recording next to the note (about 20 MB per hour) and embed it in the transcript; click a timestamp to play from there. It is written while you record, so it survives a crash, and parts that could not be transcribed can be transcribed again from it. With the battery saver on and a battery in the computer, the recording is kept even when this is off: it is the only way back to what was not transcribed.", render: this.toggle("keepAudio") },
 					{
 						name: "Attachment folder",
 						desc: "Where recordings and downloaded slides are saved. {{notefolder}} is the lecture note's folder, so the default keeps each course's files in Courses/<course>/attachments. Leave empty to use Obsidian's own attachment setting.",
@@ -235,6 +237,47 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 									await this.save();
 								}),
 							),
+					},
+				],
+			},
+			{
+				heading: "h.battery",
+				rows: [
+					{
+						name: "Battery saver",
+						desc: "On a low battery, Record still records the audio, but Whisper and the chat model wait: the transcript and the summary are written later, by themselves, once the battery is high enough again. A computer without a battery is never held back. What you start yourself (Summarize, Transcribe the missing parts, Transcribe an audio file, Catch me up) always runs, whatever the level.",
+						render: (st) => {
+							const out = this.result(st);
+							const describe = (): void => {
+								const waiting = this.plugin.waiting?.count ?? 0;
+								out.setText(`Battery now: ${describeBattery(this.plugin.battery?.reading() ?? null)}.${waiting > 0 ? ` ${lectureCount(waiting)} waiting.` : ""}`);
+							};
+							this.toggle("batterySaver", () => this.plugin.waiting?.onBatteryChange())(st);
+							describe();
+							// The level changes while the tab is open. The listener goes when the row does: through
+							// the cleanup below, or (Obsidian before 1.13, which asks for none) the first time the
+							// battery changes after the row has left the page.
+							const unsub = this.plugin.battery?.subscribe(() => {
+								if (out.isConnected) describe();
+								else unsub?.();
+							});
+							return () => void unsub?.();
+						},
+					},
+					{
+						name: "Transcribe live above (%)",
+						desc: "While the battery is at or below this, a recording is audio only: nothing is sent to Whisper, and the transcript says “Not transcribed” for that stretch until it is filled in from the recording. Live transcription comes back by itself 2 points above this. 0 = always transcribe live.",
+						render: this.number("batteryTranscribeAbove", 0, () => this.plugin.waiting?.onBatteryChange()),
+					},
+					{
+						name: "Summarize from (%)",
+						desc: "The summary after Stop (with the course-note sentence, action items and flashcards) is written only when the battery is at this level or above; otherwise the lecture waits. 0 = always summarize.",
+						render: this.number("batterySummaryAtLeast", 0, () => this.plugin.waiting?.onBatteryChange()),
+					},
+					{
+						name: "No limits while charging",
+						desc: "Off: the level decides, plugged in or not, so a laptop at 40% on its charger still records audio only until it is above the threshold. On: a battery that is charging is never held back.",
+						render: this.toggle("batteryIgnoreWhenCharging", () => this.plugin.waiting?.onBatteryChange()),
 					},
 				],
 			},

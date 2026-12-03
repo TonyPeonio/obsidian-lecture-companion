@@ -105,6 +105,11 @@ summaries through [Ollama](https://ollama.com).
   download, an `.mp4` on a course page) and it is downloaded and transcribed like a file. Streaming
   sites (YouTube, most lecture-capture players) do not give such a link; download the recording
   there, or record the computer's audio while it plays.
+- **Battery saver.** On a laptop that is running low, Record still records the audio, but
+  Whisper and the chat model wait: live transcription runs only above 50% battery, and the
+  summary after Stop is written only at 80% or more. The lecture goes on a waiting list and is
+  finished by itself (transcript from the recording, slides, summary) once the battery is high
+  enough again. A computer without a battery is never held back. See [Battery](#battery).
 - **Report a problem.** Command, button in Settings → Help, and a *Report* link on every error
   notice. It opens a report you read and edit first (versions, platform, status of whisper.cpp and
   the chat model, settings with tokens removed, the last 50 log lines, with your vault and home
@@ -409,6 +414,8 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Translate the transcript of this note | Adds `## Transcript (<language>)` with the same timestamps |
 | Open the backups folder | Shows the copies made before moves and renames |
 | Summarize this lecture note | Re-runs the summary on the open note (Transcript, or My notes when there is no transcript, plus Slides) |
+| Catch up waiting lectures now | Finishes the lectures that wait for the battery (transcript from the recording, slides, summary) right away, whatever the battery level (see [Battery](#battery)) |
+| Show lectures waiting for battery | One notice: which lectures wait, for what, and the battery level as the plugin sees it |
 | Start / Stop whisper-server | Manual control of the local transcription server |
 | Add lecture conventions to AGENT.md | Writes the Local Vault Agent block now (it also happens on startup when the setting is on) |
 
@@ -473,6 +480,78 @@ a **remote whisper-server URL**, no process is started and that server is used i
 
 None of this has been tried in a real Obsidian yet; it is covered by unit tests against a fake
 recorder, file and vault. `release-notes/0.4.0.md` lists what to try by hand.
+
+### Battery
+
+Whisper and the chat model are what drains a laptop in a lecture, not the microphone. With the
+battery saver on (Settings → Battery, on by default) the plugin looks at the battery level and
+holds them back when it is low. Pressing Record always records.
+
+- **At or below 50%: audio only.** The recording goes to its file as always, and nothing is sent
+  to Whisper; whisper-server is not even started. The panel says *Recording audio only: battery
+  at 42%. The transcript will be written when it is above 50%.* and the transcript gets the usual
+  line for the stretch, `**[0:00]** ⚠ Not transcribed (0:00–52:10)`. The audio is kept for this
+  even when *Keep the audio* is off (whenever the computer reports a real battery), because it
+  is the only way back to the words.
+- **The battery changes during a lecture.** Falling to 50% puts live transcription on hold from
+  the next chunk on; rising to 52% takes the hold off again (two points above the threshold, so
+  that a battery hovering at 50% does not switch the transcript on and off; at 51% and still
+  held, the panel says *Live transcription comes back at 52%*). Stop does not transcribe what
+  was held.
+- **Below 80% at Stop: no summary yet.** The Summary section says *The summary will be written
+  when the battery is at 80% or more.* A summary is never written from a transcript that still
+  has stretches waiting, at any level: transcript first, then the summary.
+- **The waiting list.** A lecture that owes its transcript, its slides or its summary is put on
+  a list kept on this device (it survives restarts and plugin updates). One notice says so when
+  the recording ends, and the idle panel shows *2 lectures waiting for battery (transcript above
+  50%, summary from 80%)*.
+- **Catching up by itself.** When Obsidian starts, when the battery level changes, when a
+  recording ends, and every five minutes, the plugin looks at the list: above 50% it fills in
+  the transcript from the recording (the same work as *Transcribe the missing parts*), then
+  matches and links slides, and from 80% it writes the summary with everything a summary after
+  Stop has (the sentence in the course note, a meeting's action items, flashcards). One lecture
+  at a time, oldest first; one notice when a lecture is finished. Between 50% and 80% the
+  transcript is written and the summary goes on waiting.
+- **It gives way.** Pressing Record (or Summarize, transcribing a file, or *Transcribe the
+  missing parts*) cancels the background work at once and starts normally; the lecture stays on
+  the list and is taken up again afterwards. Of the stretch that was being transcribed at that
+  moment, what Whisper had done is kept only when the recording goes into another note;
+  otherwise that stretch starts again from its beginning. The work also stops when the battery
+  falls to the threshold again, and what was transcribed up to there is kept in the note, with
+  a line for the rest.
+- **Finished by hand.** *Transcribe the missing parts* and Summarize run by hand on a waiting
+  lecture count: once the note has no `⚠ Not transcribed` line left, the transcript is not owed
+  any more, and a summary you then write is not written a second time later.
+- **Plugged in.** By default the level decides, plugged in or not: a laptop at 40% on its
+  charger still records audio only until it is above 50%. Turn on *No limits while charging* if
+  a charging battery should never be held back.
+- **What you start yourself always runs**, whatever the level: Summarize (button and command),
+  *Transcribe the missing parts*, *Transcribe an audio file* or a link (with its summary), *Catch
+  me up*, translating, importing notes with a summary, and the API for other plugins. **Catch up
+  waiting lectures now** runs the whole list at once.
+- **Slides in the background never ask.** With slide matching set to *Ask*, a lecture finished
+  from the list gets no deck (choose one with *Choose slides for this lecture note*); with
+  *Automatic* a deck is attached only when the match is clear; *Always* attaches the best match.
+- **If the note is gone.** A lecture whose note was moved out, renamed outside Obsidian or
+  deleted is taken off the list with one notice; the note is never created again. A note renamed
+  or moved inside Obsidian, and *Rename a course*, take the entry along.
+- **If it does not get done.** A stretch the recording does not hold, or that fails again, is
+  tried in at most three runs, at least ten minutes apart; then the lecture is taken off the
+  list with one notice that names the note and the command to run by hand. A run in which
+  Obsidian dies while the recording is being read and decoded (a very long recording may need
+  more memory than there is) is counted too, so the same recording is not decoded again at
+  every start. Closing Obsidian while the transcript is being written is not counted.
+- **Whisper is missing or does not start.** That used to stop Record. Now the audio is recorded
+  all the same (when an audio copy can be made), the panel says so, and the lecture waits on the
+  same list for its transcript. On a computer without a battery the note and the panel then name
+  no battery (*The summary will be written after the transcript.*, *1 lecture waiting to be
+  finished*).
+- **No battery, or none reported.** A desktop computer, or an Obsidian in which the battery
+  cannot be read, is not restricted in any way: everything runs as before 0.5.0.
+
+None of this has been tried in a real Obsidian, and none of it on a real battery; it is covered
+by unit tests against a fake battery, recorder, vault and Whisper. `release-notes/0.5.0.md` says
+what is assumed about real hardware and what to try by hand.
 
 ### Long lectures
 
@@ -632,6 +711,12 @@ the button is hidden and the command says the plugin is needed.
   laptop lid also ends the recording: when the machine wakes, the plugin notices the clock
   jump, stops, finishes the transcript and writes the note. A microphone being unplugged does
   the same.
+- **Battery** — *Battery saver* (on by default), *Transcribe live above (%)* (default 50; live
+  transcription only while the battery is above this, 0 = always), *Summarize from (%)*
+  (default 80; the summary after Stop only at this level or above, 0 = always) and *No limits
+  while charging* (off by default: the level decides also on the charger). The first row shows
+  the battery as the plugin reads it. With the saver on and a battery in the computer, the audio
+  is kept even when *Keep the audio* is off. See [Battery](#battery).
 - **Recording the same lecture twice** appends to the Transcript section rather than
   replacing it, so a quick test recording before class does not wipe the real one.
 - **Attachment folder** — recordings and downloaded decks go to `Courses/<course>/attachments`
@@ -686,6 +771,9 @@ the button is hidden and the command says the plugin is needed.
 | Transcript falls further and further behind | The CPU cannot keep up with the model. Use `large-v3-turbo-q8_0` or `small`, make sure *Threads* is 0 (one thread per physical core), and close other heavy programs. The bar turns orange when the lag passes a minute. |
 | Transcript is empty while the audio level moves | Wrong microphone selected (Settings → Recording → Microphone), or the language setting does not match the lecture (`auto` detects it). |
 | A line `⚠ Not transcribed (12:30–12:50)` in the transcript | Whisper did not answer for that stretch, or the recording was cut off. Open the note and run **Transcribe the missing parts of this note's transcript again** (needs *Keep the audio*). |
+| No live transcript; the panel says *Recording audio only: battery at …%* | The battery saver: at or below 50% only the audio is recorded, and the transcript is written from it once the battery is above 50% (see [Battery](#battery)). To have it now, run **Catch up waiting lectures now** after Stop; to change the levels or turn it off, Settings → Battery. |
+| No summary after Stop; the Summary section says it *will be written when the battery is at 80% or more* | The battery saver again. Click **Summarize** to write it now, or wait: it is written by itself at 80%. |
+| An audio file was saved although *Keep the audio* is off | With the battery saver on and a battery in the computer, the recording is always kept: transcription may be held back at any point of a lecture, and the audio is the only way back. Turn the battery saver off to record without audio. |
 | Notice *"The audio copy could not be written to …"* | Something else holds the recording's file (a sync client, a virus scanner). The audio waits in memory and is written when the file can be reached again; if it still cannot at Stop, the plugin tries for about two seconds more and then says how much is missing. |
 | *"This computer's audio"* fails with *"macOS does not let apps record…"* | Chromium cannot capture system audio on macOS. Install [BlackHole](https://existential.audio/blackhole/) (free), make a Multi-Output Device with it and your speakers, pick BlackHole under *Microphone* and set the source back to *Microphone*. |
 | *"This computer's audio"* fails with *"…does not expose the desktop capturer"* or *"no audio track"* | Pick a loopback device under *Microphone* instead: Windows *Stereo Mix* (enable it under Sound → Recording devices) or VB-Cable; Linux the PulseAudio/PipeWire *Monitor of …* device. |

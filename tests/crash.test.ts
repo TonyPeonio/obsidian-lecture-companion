@@ -910,7 +910,11 @@ describe("LectureSession: a recording survives", () => {
 		plugin.startServer = async () => {
 			throw new Error("whisper-server is not installed");
 		};
-		const session = new LectureSession(plugin, new FakeRecorder());
+		// Since 0.5.0 a Whisper that does not start no longer stops a recording whose audio can be
+		// kept (see battery.test.ts). It still does when no audio copy can be made, as here.
+		const recorder = new FakeRecorder();
+		(recorder as unknown as { audioFormat: () => null }).audioFormat = () => null;
+		const session = new LectureSession(plugin, recorder);
 		await expect(session.start("Bio", "2026-11-18")).rejects.toThrow();
 		expect(world.journal.read()).toMatchObject({ notePath: old.notePath, closingAt: old.closingAt });
 	});

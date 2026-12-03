@@ -38,6 +38,11 @@ import { findModel, modelPath, VAD_MODEL } from "./core/whisper/models";
 import { parseExtraArgs, WhisperServerManager, type ServerConfig, type ServerState } from "./core/whisper/server";
 import { defaultThreads, nodeLocateDeps, nodeServerDeps } from "./node/deps";
 import { convertPptxToPdf, findPptxConverter, type PptxConverter } from "./node/convert";
+import { abortError } from "./core/abort";
+import { batteryPercent, batteryPolicy, batteryRulesApply, describeBattery, isSummaryPlaceholder, type BatterySource } from "./core/battery";
+import { lectureCount, lectureLabel, type WaitingEntry } from "./core/waiting";
+import { WaitingRunner, type StepContext } from "./core/waiting-runner";
+import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
 import { migrateSettings, addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
 import { LectureCompanionSettingTab } from "./settings-tab";
@@ -67,6 +72,24 @@ export default class LectureCompanionPlugin extends Plugin {
 	reminders!: ClassReminders;
 	/** Public API for other plugins (Local Vault Agent): see api.ts and the README. */
 	api!: LectureCompanionApi;
+	/**
+	 * The battery, as far as it is known (0.5.0). Optional on purpose: the session asks
+	 * `battery?.reading()`, and without a monitor everything runs as it did before the battery saver.
+	 */
+	battery?: BatterySource;
+	/** The lectures that wait for the battery, and the work that finishes them (see core/waiting-runner). */
+	waiting?: WaitingRunner;
+	private batteryMonitor?: BatteryMonitor;
+	/** Set once start-up is through (after the look for a cut-off recording): from then on the waiting list is worked on. */
+	private waitingStarted = false;
+	/**
+	 * "Transcribe the missing parts" runs that the user started and that have not ended. While
+	 * there is one, the waiting list is not worked on: there is one Whisper, and a battery event
+	 * would otherwise start the background fill again beside the user's own, also on the same note.
+	 */
+	private manualFills = 0;
+	/** The plugin was unloaded: nothing is started and nothing is written any more. */
+	private unloaded = false;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -119,6 +142,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			},
 		);
 		setReporter((summary) => new ReportModal(this.app, this, summary).open());
+		this.setUpBatterySaver();
 		this.session = new LectureSession(this);
 		this.matcher = new SlideMatcher(this);
 		this.lectureIndex = new LectureIndex(this);
@@ -437,6 +461,16 @@ export default class LectureCompanionPlugin extends Plugin {
 				return true;
 			},
 		});
+		this.addCommand({
+			id: "catch-up-waiting",
+			name: t("cmd.catchUpWaiting"),
+			checkCallback: (checking) => {
+				if (this.session.isBusy) return false;
+				if (!checking) this.catchUpWaitingNow();
+				return true;
+			},
+		});
+		this.addCommand({ id: "show-waiting", name: t("cmd.showWaiting"), callback: () => new Notice(this.waitingSummary(), 12_000) });
 		this.addCommand({ id: "start-whisper-server", name: t("cmd.startServer"), callback: () => void this.startServer().catch((e: Error) => new Notice(e.message, 8000)) });
 		this.addCommand({ id: "stop-whisper-server", name: t("cmd.stopServer"), callback: () => this.server.stop() });
 		this.addCommand({ id: "agent-conventions", name: t("cmd.agentConventions"), callback: () => void this.syncAgentConventions(true) });
@@ -446,7 +480,9 @@ export default class LectureCompanionPlugin extends Plugin {
 			// which would otherwise create the new course note first and leave the old one behind.
 			const migrated = this.settings.courseNotesInFolders ? Promise.resolve() : this.migrateCourseNotes();
 			const moved = this.settings.courseLinksRepaired ? migrated : migrated.then(() => this.repairCourseLinksOnce());
-			void this.recoverInterruptedRecording();
+			// The waiting list is looked at only after a cut-off recording has been dealt with: that
+			// recording may be put on the list, and its note must not be written by two hands at once.
+			void this.recoverInterruptedRecording().then(() => this.startWaitingList());
 			void this.syncAgentConventions(false);
 			if (this.lms().configured) {
 				void this.refreshCourses().catch(() => undefined);
@@ -458,9 +494,167 @@ export default class LectureCompanionPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.unloaded = true;
 		setReporter(undefined);
+		// The session first: a recording with stretches held back puts itself on the waiting list
+		// before its first await. Then the background work is cancelled, before the server is
+		// stopped, so that no request of it starts the server again.
 		void this.session.dispose();
+		this.waiting?.dispose();
+		this.batteryMonitor?.stop();
 		this.server.stop();
+	}
+
+	// ------------------------------------------------------------ battery saver
+
+	/** The battery monitor and the waiting list. Nothing here throws, and nothing is worked on before start-up is through. */
+	private setUpBatterySaver(): void {
+		const monitor = new BatteryMonitor();
+		this.batteryMonitor = monitor;
+		this.battery = monitor;
+		const waiting = new WaitingRunner({
+			store: this.vault.waitingStore(),
+			battery: () => monitor.reading(),
+			policy: () => batteryPolicy(this.settings),
+			busy: () => this.waitingMustWait(),
+			// A recording or file transcription into another note leaves this one alone, so the
+			// stretch that was in flight when it started may still be written. Until its note is
+			// known (the fill waits for that before it asks), and for everything else the user
+			// starts, every note counts as in use.
+			busyWith: (path) => this.waitingMustWait() && !(this.manualFills === 0 && this.session.isLive && this.session.target !== undefined && this.session.target.path !== path),
+			noteExists: (path) => this.vault.file(path) !== null,
+			fillTranscript: async (entry, ctx) => {
+				const target = waitingTarget(entry);
+				if (!hasGaps((await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "")) return null;
+				return this.retranscribeMissing(target, undefined, ctx);
+			},
+			matchSlides: (entry, ctx) => this.slidesForWaiting(entry, ctx),
+			summarize: async (entry, ctx) => {
+				const target = waitingTarget(entry);
+				const outcome = await this.session.summarizeInBackground(target, { course: entry.course || (await this.seriesOfNote(entry.path)), date: entry.date || toISODate() }, ctx);
+				// Too short to summarize: no summary is owed, and the note must not go on promising one.
+				if (outcome === "too-short") await this.clearSummaryPlaceholder(target, ctx);
+				return outcome === "written";
+			},
+			givenUp: (entry) => this.clearSummaryPlaceholder(waitingTarget(entry), { signal: new AbortController().signal, canWrite: () => !this.unloaded && this.vault.file(entry.path) !== null }),
+			notify: (message) => new Notice(message, 12_000),
+			log: (message) => logError(message),
+			commands: { transcript: t("cmd.retranscribeMissing"), summary: t("cmd.summarize") },
+		});
+		this.waiting = waiting;
+		// A falling battery stops background work at once; a rising one starts it (once start-up is through).
+		monitor.subscribe(() => {
+			if (this.waitingStarted) waiting.onBatteryChange();
+		});
+		this.register(waiting.subscribe(() => this.refreshViews()));
+		this.register(monitor.subscribe(() => this.refreshViews()));
+		// A note that is renamed or moved (or whose folder is) takes its place on the list with it.
+		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => waiting.rename(oldPath, file.path)));
+		monitor.start();
+	}
+
+	/**
+	 * Whether the waiting list must leave everything alone for now: the user's own work is running
+	 * (a session, or a gap fill started by hand), or the recording journal's slot is taken. That
+	 * slot is empty unless a recording is open, is being saved by an unload, or was cut off and has
+	 * not been dealt with yet (the look is put off by half a minute after a quick restart), and
+	 * such a recording owns its note until then. A fourth case does not count: the slot is still
+	 * this session's own although the session is not busy, which is a Stop that failed. Nothing
+	 * writes that note until the next Record (which makes the list give way, and deals with the
+	 * entry) or a restart, and the list would otherwise stand still until then.
+	 */
+	private waitingMustWait(): boolean {
+		if (this.session.isBusy || this.manualFills > 0) return true;
+		if (this.session.ownsJournal) return false;
+		try {
+			return this.vault.journal().read() !== null;
+		} catch {
+			// A journal that cannot be read holds nothing that could be recovered either.
+			return false;
+		}
+	}
+
+	/** Start-up is through: the list is looked at shortly, then every few minutes, and whenever the battery changes. */
+	private startWaitingList(): void {
+		if (this.unloaded || this.waitingStarted) return;
+		this.waitingStarted = true;
+		// Not at once: a plugin update loads this version while the old one may still be saving.
+		const first = window.setTimeout(() => void this.waiting?.run(), 15_000);
+		this.register(() => window.clearTimeout(first));
+		this.registerInterval(window.setInterval(() => void this.waiting?.run(), 5 * 60_000));
+	}
+
+	private refreshViews(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refresh();
+	}
+
+	/** "Catch up waiting lectures now": the user asked, so the battery is not looked at. */
+	private catchUpWaitingNow(): void {
+		const waiting = this.waiting;
+		const count = waiting?.count ?? 0;
+		if (!waiting || count === 0) {
+			new Notice(t("notice.noneWaiting"));
+			return;
+		}
+		new Notice(t("notice.catchingUp", { lectures: lectureCount(count) }), 8000);
+		// Resolves when the work has really ended, also when a run was already in progress. Nothing
+		// is said when it was cancelled (a recording, a gap fill by hand): then more could be done.
+		// Nor while a later pass is at work (the command was run twice): `lastRunCancelled` is then
+		// that pass's, and the later call says what is true once it has ended.
+		void waiting.run(true).then((finished) => {
+			const left = waiting.count;
+			if (finished === 0 && left > 0 && !waiting.isRunning && !this.waitingMustWait() && !waiting.lastRunCancelled) new Notice(t("notice.stillWaiting", { lectures: lectureCount(left) }), 10_000);
+		});
+	}
+
+	/** One sentence on the battery and the lectures that wait, for "Show lectures waiting for battery". */
+	waitingSummary(): string {
+		const list = this.waiting?.list() ?? [];
+		const battery = `Battery: ${describeBattery(this.battery?.reading() ?? null)}.`;
+		if (list.length === 0) return `${t("notice.noneWaiting")} ${battery}`;
+		const policy = batteryPolicy(this.settings);
+		const items = list.map((e) => `${lectureLabel(e)} (${[e.owed.transcript ? "transcript" : "", e.owed.slides && !e.owed.transcript ? "slides" : "", e.owed.summary ? "summary" : ""].filter(Boolean).join(", ")})`);
+		// The levels are named only where they are what the lectures wait for: not on a computer
+		// without a battery (or full on mains), where a lecture waits because Whisper did not start.
+		const levels = batteryRulesApply(policy, this.battery?.reading() ?? null) ? ` The transcript is written above ${policy.transcribeAbove}%, the summary from ${policy.summaryAtLeast}%.` : "";
+		return `${lectureCount(list.length)} waiting: ${items.join("; ")}.${levels} ${battery}`;
+	}
+
+	/** The battery and the waiting list for "Report a problem": numbers only, no note paths. */
+	batteryStatusLine(): string {
+		const reading = this.battery?.reading() ?? null;
+		const policy = batteryPolicy(this.settings);
+		const level = reading ? `${batteryPercent(reading)}%, ${reading.charging ? "charging" : "on battery"}` : "not known";
+		return `Battery: ${level}; battery saver ${policy.enabled ? "on" : "off"}; ${lectureCount(this.waiting?.count ?? 0)} waiting`;
+	}
+
+	/**
+	 * Slides for a lecture from the waiting list: matched and linked as after Stop, but without ever
+	 * asking. With slide matching set to "ask" nothing is matched (the user chooses with "Choose
+	 * slides for this lecture note"); with "auto" a deck is attached only when the match is clear.
+	 */
+	private async slidesForWaiting(entry: WaitingEntry, ctx: StepContext): Promise<void> {
+		const target = waitingTarget(entry);
+		const mode = this.settings.slideMatching;
+		const course = entry.course || (await this.seriesOfNote(entry.path));
+		if ((mode === "auto" || mode === "always") && course && this.lms().configured && !this.isMeeting(course)) {
+			const transcript = cleanTranscript((await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "", false);
+			const existing = cleanTranscript((await this.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
+			if (transcript && !existing) {
+				if (this.courses.length === 0) await this.refreshCourses();
+				const canvasCourse = this.canvasCourseFor(course);
+				if (canvasCourse && ctx.canWrite()) {
+					await this.matcher.run({ canvasCourse, course, date: entry.date || toISODate(), target, transcript, windowOnly: false, mode, replace: false, noPicker: true, canWrite: () => ctx.canWrite() });
+				}
+			}
+		}
+		if (this.settings.alignSlides && ctx.canWrite()) await this.alignSlidesInNote(target, false);
+	}
+
+	/** Puts "no summary yet" back where the note still says a summary is coming and none will be written. */
+	private async clearSummaryPlaceholder(target: NoteTarget, ctx: StepContext): Promise<void> {
+		if (!ctx.canWrite()) return;
+		if (isSummaryPlaceholder((await this.vault.readSection(target, SECTION_SUMMARY)) ?? "")) await this.vault.writeSection(target, SECTION_SUMMARY, "_No summary yet._", "replace");
 	}
 
 	/** Appends the conventions block to AGENT.md when the setting is on and the note exists. */
@@ -820,6 +1014,10 @@ export default class LectureCompanionPlugin extends Plugin {
 		const root = normalizePath(this.folderFor(from));
 		const oldDir = `${root}/${safeFileName(from)}`;
 		const newDir = `${root}/${safeFileName(to)}`;
+		// A lecture of this course is being finished in the background: its note is being written
+		// to, and it must not move under that. The work is short; the user tries again.
+		const inWork = this.waiting?.current?.entry;
+		if (inWork && (inWork.course.toLowerCase() === from.toLowerCase() || this.waiting?.isWorkingUnder(oldDir))) throw new Error("A lecture of this course is being finished in the background right now. Try again in a moment.");
 		const folder = this.app.vault.getAbstractFileByPath(oldDir);
 		if (oldDir.toLowerCase() !== newDir.toLowerCase() && this.app.vault.getAbstractFileByPath(newDir)) throw new Error(`${newDir} already exists.`);
 		if (folder instanceof TFolder) {
@@ -855,6 +1053,10 @@ export default class LectureCompanionPlugin extends Plugin {
 				}
 			}
 		}
+		// Lectures of this course that wait for the battery follow the notes to their new paths. The
+		// rename events did this already where Obsidian sends one per note; this covers the rest.
+		if (folder instanceof TFolder) this.waiting?.rename(oldDir, newDir, to);
+		this.waiting?.renameCourse(from, to);
 		const attachments = await this.renameCourseAttachments(from, to, newDir);
 		if (this.session.course.toLowerCase() === from.toLowerCase() && !this.session.isBusy) this.session.reset();
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refreshCourses();
@@ -1226,11 +1428,27 @@ export default class LectureCompanionPlugin extends Plugin {
 			);
 			if (result === "closing") {
 				// The version of the plugin that was just unloaded is still saving it: look again later.
-				const timer = window.setTimeout(() => void this.recoverInterruptedRecording(), CLOSING_GRACE_MS + 1000);
+				// The waiting list stays away until then (the journal's slot is taken) and is looked at
+				// right after, instead of at the next slow look. Only on this put-off call: the one at
+				// start-up is followed by its own delay, and the one before a recording by the recording.
+				const timer = window.setTimeout(
+					() =>
+						void this.recoverInterruptedRecording().then(() => {
+							if (this.waitingStarted) void this.waiting?.run();
+						}),
+					CLOSING_GRACE_MS + 1000,
+				);
 				this.register(() => window.clearTimeout(timer));
 				return;
 			}
-			const message = result ? recoveryNotice(result, t("cmd.retranscribeMissing")) : "";
+			// A recording that was audio only for a stretch (the battery saver) owes that stretch and
+			// everything after the crash: it is finished by itself, like one that was stopped properly.
+			const later = result !== null && result.entry.heldForLater === true && result.audioKept && result.noteFound && this.waiting !== undefined;
+			if (result && later) {
+				const e = result.entry;
+				this.waiting?.add({ path: e.notePath, ...(e.parentHeading ? { parentHeading: e.parentHeading } : {}), course: e.course, date: e.date, owed: { transcript: true, slides: true, summary: this.settings.summarizeOnStop } });
+			}
+			const message = result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, batteryRulesApply(batteryPolicy(this.settings), this.battery?.reading() ?? null)) : "";
 			if (message) new Notice(message, 20_000);
 		} catch (err) {
 			logError(`Looking for a recording that was cut off failed: ${(err as Error).message}`);
@@ -1241,11 +1459,45 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * "Transcribe the missing parts again": every "not transcribed" line of the note's transcript
 	 * is replaced by the transcript of that stretch of the recording embedded above it.
 	 */
-	async retranscribeMissing(target: NoteTarget, onStatus?: (m: string) => void): Promise<GapFillResult> {
+	async retranscribeMissing(target: NoteTarget, onStatus?: (m: string) => void, background?: StepContext): Promise<GapFillResult> {
+		if (background) return this.fillMissing(target, onStatus, background);
+		// Run by hand, it is the user's own request: the battery is not looked at, and lectures
+		// being finished in the background give way (there is one Whisper, and it does one thing at
+		// a time). Counted before the interrupt, and for as long as this runs: the run that is
+		// cancelled already sees the user's work, and no battery event starts another beside it.
+		this.manualFills++;
+		this.waiting?.interrupt();
+		try {
+			const result = await this.fillMissing(target, onStatus);
+			// Filled by hand: the list must not go on owing a transcript the note already has (a
+			// summary the user then writes would otherwise be written a second time later).
+			if (!this.unloaded && this.vault.file(target.path) && !hasGaps((await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "")) this.waiting?.transcriptWritten(target);
+			return result;
+		} finally {
+			this.manualFills--;
+			// The user's work is done: lectures that wait have their turn again (the battery is looked at there).
+			if (!this.unloaded && this.manualFills === 0 && this.waitingStarted) void this.waiting?.run();
+		}
+	}
+
+	/** The gap fill itself, for the command and for the waiting list (`background`). */
+	private async fillMissing(target: NoteTarget, onStatus?: (m: string) => void, background?: StepContext): Promise<GapFillResult> {
 		const section = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
 		if (!hasGaps(section)) throw new Error(t("notice.noGaps"));
+		const signal = background?.signal;
+		/** After an unload nothing is asked of the server: a request would start it again, and nothing would ever stop it. */
+		const stillWanted = (): void => {
+			if (this.unloaded) {
+				this.server.stop();
+				throw abortError();
+			}
+			if (signal?.aborted) throw abortError();
+		};
 		await this.startServer();
+		stillWanted();
 		const settings = this.settings;
+		/** Fills that could not be written (the note is gone, or nothing may be written any more). */
+		let unwritten = 0;
 		const vocab = settings.whisperVocabulary ? await this.courseVocabulary(await this.seriesOfNote(target.path), target).catch(() => []) : [];
 		const result = await fillGaps(section, {
 			sampleRate: TARGET_RATE,
@@ -1255,10 +1507,16 @@ export default class LectureCompanionPlugin extends Plugin {
 				const file = this.app.metadataCache.getFirstLinkpathDest(link, target.path);
 				if (!file) return null;
 				onStatus?.(`Reading ${file.name}…`);
-				return decodeAudioFile(await this.app.vault.readBinary(file));
+				const decode = (): Promise<Float32Array> => this.app.vault.readBinary(file).then(decodeAudioFile);
+				// For the waiting list, this is the step that is counted against the lecture while it
+				// lasts: the whole recording is in memory here, and if that kills the window the next
+				// start must find it counted. Only this step, not the transcription that follows.
+				return background?.decoding ? background.decoding(decode) : decode();
 			},
 			transcribe: async (wav, request) => {
+				stillWanted();
 				const baseUrl = await this.server.ensureRunning();
+				stillWanted();
 				const res = await transcribeWav(this.http, baseUrl, wav, {
 					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
 					prompt: requestPrompt(vocab, request),
@@ -1268,12 +1526,26 @@ export default class LectureCompanionPlugin extends Plugin {
 				return res;
 			},
 			onProgress: (index, total) => onStatus?.(`Transcribing missing part ${index + 1} of ${total}…`),
+			signal,
+			// Each stretch goes into the note as soon as it is done: a lecture recorded on a low battery
+			// has many of them (or one very long one), and work that is interrupted keeps what was finished.
+			onFill: async (fill) => {
+				// A recording that has just started cancelled this work, and its note is not known yet:
+				// wait until it is, so that the answer is kept when the recording goes into another
+				// note. Only this cancelled work waits; the recording waits for nothing.
+				if (background) await this.session.targetSettled();
+				// Never into a note that is gone: writing would create it again at the old path.
+				if (this.unloaded || !this.vault.file(target.path) || (background && !background.canWrite())) {
+					unwritten++;
+					return;
+				}
+				// Read again: the note may have been edited while Whisper worked.
+				const now = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
+				await this.vault.writeSection(target, SECTION_TRANSCRIPT, applyGapFills(now, [fill]), "replace");
+			},
 		});
-		if (result.fills.length > 0) {
-			// Read again: the note may have been edited while Whisper worked.
-			const now = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
-			await this.vault.writeSection(target, SECTION_TRANSCRIPT, applyGapFills(now, result.fills), "replace");
-		}
+		// What was transcribed but not written is not done: the lines are still in the note.
+		if (unwritten > 0) result.aborted = true;
 		return result;
 	}
 
@@ -1759,4 +2031,9 @@ class DateModal extends Modal {
 	onClose(): void {
 		this.contentEl.empty();
 	}
+}
+
+/** The note of a lecture on the waiting list, as it was recorded: the stored path and heading, never worked out again. */
+function waitingTarget(entry: WaitingEntry): NoteTarget {
+	return { path: entry.path, ...(entry.parentHeading ? { parentHeading: entry.parentHeading } : {}) };
 }

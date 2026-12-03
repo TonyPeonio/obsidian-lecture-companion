@@ -1,9 +1,11 @@
 import { type App, FileSystemAdapter, normalizePath, TFile, TFolder } from "obsidian";
 import { courseNotePath, legacyCourseNotePath, nestedSectionBody, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
+import { parseWaitingList, type WaitingStore } from "./core/waiting";
 import { appendToFile } from "./node/audio-file";
 
 const OPEN_RECORDING_KEY = "lecture-companion-open-recording";
+const WAITING_LECTURES_KEY = "lecture-companion-waiting-lectures";
 
 /** Where a lecture's sections live: a note, optionally nested under a date heading. */
 export interface NoteTarget {
@@ -115,6 +117,18 @@ export class VaultIO {
 		return {
 			read: () => parseOpenRecording(this.app.loadLocalStorage(OPEN_RECORDING_KEY) as unknown),
 			write: (entry) => this.app.saveLocalStorage(OPEN_RECORDING_KEY, entry),
+		};
+	}
+
+	/**
+	 * The lectures that wait for the battery (see core/waiting). Kept like the journal: local to
+	 * this device and vault, because it is this device's battery they wait for, and outside
+	 * data.json, so it survives a plugin update and is not rewritten with every setting.
+	 */
+	waitingStore(): WaitingStore {
+		return {
+			read: () => parseWaitingList(this.app.loadLocalStorage(WAITING_LECTURES_KEY) as unknown),
+			write: (list) => this.app.saveLocalStorage(WAITING_LECTURES_KEY, list.length > 0 ? list : null),
 		};
 	}
 

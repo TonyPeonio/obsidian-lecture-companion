@@ -143,6 +143,11 @@ export interface OpenRecording {
 	transcribedSec: number;
 	/** Set (to the clock) when the plugin began to stop and save the recording on unload. */
 	closingAt?: number;
+	/**
+	 * Part of this recording was left untranscribed on purpose (the battery saver, or Whisper could
+	 * not be started): after a crash the lecture goes on the waiting list and is finished by itself.
+	 */
+	heldForLater?: boolean;
 }
 
 /**
@@ -170,6 +175,7 @@ export function parseOpenRecording(raw: unknown): OpenRecording | null {
 		date: typeof r.date === "string" ? r.date : "",
 		transcribedSec: typeof r.transcribedSec === "number" && Number.isFinite(r.transcribedSec) && r.transcribedSec > 0 ? r.transcribedSec : 0,
 		...(typeof r.closingAt === "number" && Number.isFinite(r.closingAt) ? { closingAt: r.closingAt } : {}),
+		...(r.heldForLater === true ? { heldForLater: true } : {}),
 	};
 }
 
@@ -267,8 +273,13 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 }
 
 /** The one notice shown after `recoverInterrupted`; "" when there is nothing worth saying. */
-export function recoveryNotice(r: RecoveryResult, retryCommand: string): string {
+export function recoveryNotice(r: RecoveryResult, retryCommand: string, finishedLater = false, batteryWaits = true): string {
 	const what = r.entry.course ? `The recording of ${r.entry.course}${r.entry.date ? ` (${r.entry.date})` : ""}` : "A recording";
+	// `finishedLater`: the lecture was put on the waiting list, so there is nothing to run by hand.
+	// `batteryWaits` false: no battery rule applies here (Whisper had not started), so none is named.
+	if (r.audioKept && r.noteFound && finishedLater) {
+		return `${what} was cut off before it was stopped. Its audio was saved as it was recorded and is in the note${r.hasTranscript ? " with the transcript written so far" : ""}. The rest of the transcript will be written from it by itself${batteryWaits ? " when the battery allows it" : ""}.`;
+	}
 	if (r.audioKept && r.noteFound) {
 		return `${what} was cut off before it was stopped. Its audio was saved as it was recorded and is in the note${r.hasTranscript ? " with the transcript written so far" : ""}. To transcribe the rest, open the note and run “${retryCommand}”.`;
 	}
