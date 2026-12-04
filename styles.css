@@ -24,6 +24,11 @@
 	flex: 0 0 auto;
 }
 
+.lc-source {
+	flex: 0 1 auto;
+	max-width: 100%;
+}
+
 .lc-meeting {
 	flex: 0 0 auto;
 	display: flex;
@@ -188,7 +193,18 @@
 	overflow-wrap: anywhere;
 }
 
-/* Keep wide controls from squeezing the name/description column to nothing. */
+/* Keep wide controls from squeezing the name/description column to nothing: a row with three
+   buttons left the text no width at all, one letter per line, and became a tall empty box. */
+.lc-setting .setting-item-info {
+	min-width: min(14em, 45%);
+}
+
+.lc-setting .setting-item-control {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	row-gap: var(--size-2-2);
+}
+
 .lc-model-select {
 	max-width: 16em;
 }
@@ -283,8 +299,13 @@
 }
 
 /* Course alias rows */
+.lc-alias-host {
+	flex-wrap: wrap;
+}
+
 .lc-alias-rows {
-	margin: 0 0 var(--size-4-3) var(--size-4-4);
+	flex: 1 0 100%;
+	margin: var(--size-4-2) 0 0 var(--size-4-4);
 	border-left: 2px solid var(--background-modifier-border);
 	padding-left: var(--size-4-3);
 }

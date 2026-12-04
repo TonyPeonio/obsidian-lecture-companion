@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUDIO_SOURCE_LABELS, explainCaptureError, microphoneConstraints, parseAudioSource, pickScreenSource, systemAudioConstraints, systemAudioUnavailable } from "../src/core/audio/sources";
+import { AUDIO_SOURCE_LABELS, AUDIO_SOURCE_SHORT_LABELS, AUDIO_SOURCES, explainCaptureError, microphoneConstraints, parseAudioSource, pickScreenSource, systemAudioConstraints, systemAudioUnavailable } from "../src/core/audio/sources";
 
 describe("audio sources", () => {
 	it("parses the setting and falls back to the microphone", () => {
@@ -8,6 +8,10 @@ describe("audio sources", () => {
 		expect(parseAudioSource("speakers")).toBe("microphone");
 		expect(parseAudioSource(undefined)).toBe("microphone");
 		expect(Object.keys(AUDIO_SOURCE_LABELS)).toEqual(["microphone", "system", "both"]);
+		// The panel's switch offers the same three, each with a label short enough for its toolbar.
+		for (const key of AUDIO_SOURCES) expect(AUDIO_SOURCE_SHORT_LABELS[key].length).toBeGreaterThan(0);
+		for (const key of AUDIO_SOURCES) expect(AUDIO_SOURCE_SHORT_LABELS[key].length).toBeLessThanOrEqual(16);
+		expect(new Set(Object.values(AUDIO_SOURCE_SHORT_LABELS)).size).toBe(3);
 	});
 
 	it("builds microphone constraints with or without a device", () => {

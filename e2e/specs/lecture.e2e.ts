@@ -113,6 +113,23 @@ describe("Lecture Companion in Obsidian", function () {
 		expect(await read("Courses/Sample course/Sample course.md")).toContain(today);
 	});
 
+	it("switches between the microphone and this computer's audio in the panel", async function () {
+		await browser.executeObsidianCommand("lecture-companion:open-panel");
+		const select = await browser.$(".lc-toolbar select.lc-source");
+		await select.waitForExist({ timeout: 10_000 });
+		const source = (): Promise<unknown> => browser.executeObsidian(({ app }) => (app as unknown as { plugins: { plugins: Record<string, Lc> } }).plugins.plugins["lecture-companion"].settings.audioSource);
+		expect(await select.getValue()).toBe("microphone");
+		await select.selectByAttribute("value", "system");
+		await browser.waitUntil(async () => (await source()) === "system", { timeout: 10_000, timeoutMsg: "the setting did not follow the panel" });
+		// And the other way: a change of the setting (as the settings tab makes it) shows in the panel.
+		await browser.executeObsidian(({ app }) => {
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, Lc & { refreshViews(): void }> } }).plugins.plugins["lecture-companion"];
+			plugin.settings.audioSource = "both";
+			plugin.refreshViews();
+		});
+		await browser.waitUntil(async () => (await select.getValue()) === "both", { timeout: 10_000, timeoutMsg: "the panel did not follow the setting" });
+	});
+
 	it("imports a note as a lecture", async function () {
 		await browser.executeObsidian(async ({ app, obsidian }) => {
 			const file = app.vault.getAbstractFileByPath("Inbox/class-notes.md");

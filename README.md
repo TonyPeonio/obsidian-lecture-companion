@@ -322,7 +322,8 @@ Click the microphone in the ribbon or run **Lecture Companion: Open panel**.
 ### Remote and recorded lectures
 
 A lecture that plays on the computer (Zoom, Teams, a YouTube video, a recording in the browser)
-needs no microphone: set **Settings → Recording → Audio source** to *This computer's audio*. The
+needs no microphone: pick *Computer audio* in the panel's toolbar, next to the Meeting box (the
+same setting as **Settings → Recording → Audio source** → *This computer's audio*). The
 plugin records what the computer plays through Chromium's desktop capture, so headphones are fine
 and nothing in the room is picked up. *Both* mixes the microphone in for a hybrid class. Mute
 notification sounds while recording, since everything the computer plays is transcribed.

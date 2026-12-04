@@ -62,6 +62,7 @@ export const EN = {
 	"panel.openNote": "Open lecture note",
 	"panel.ask": "Ask about this lecture (Local Vault Agent)",
 	"panel.audio": "Audio",
+	"panel.source": "What to record: the microphone, what this computer plays (Zoom, Teams, YouTube), or both. Same as Audio source in the settings.",
 	"panel.audioLevel": "Microphone level",
 	"panel.progress": "Transcription progress",
 	"panel.transcript": "Transcript",

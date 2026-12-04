@@ -11,6 +11,13 @@ export const AUDIO_SOURCE_LABELS: Record<AudioSource, string> = {
 	both: "Both: microphone and this computer's audio",
 };
 
+/** The same three, short enough for the panel's toolbar. */
+export const AUDIO_SOURCE_SHORT_LABELS: Record<AudioSource, string> = {
+	microphone: "Microphone",
+	system: "Computer audio",
+	both: "Mic + computer",
+};
+
 export function parseAudioSource(value: unknown): AudioSource {
 	return typeof value === "string" && (AUDIO_SOURCES as string[]).includes(value) ? (value as AudioSource) : "microphone";
 }

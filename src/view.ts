@@ -6,6 +6,7 @@ import { MARK_LABELS } from "./core/transcript";
 import { batteryPolicy, batteryRulesApply, HOLD_RELEASE_MARGIN } from "./core/battery";
 import { lectureCount, lectureLabel } from "./core/waiting";
 import { decodeAudioFile } from "./recorder";
+import { AUDIO_SOURCES, AUDIO_SOURCE_SHORT_LABELS, parseAudioSource } from "./core/audio/sources";
 import type LectureCompanionPlugin from "./main";
 import type { ServerState } from "./core/whisper/server";
 import { locateWhisperServer } from "./core/whisper/locate";
@@ -19,6 +20,7 @@ export class LectureView extends ItemView {
 	private courseList!: HTMLDataListElement;
 	private dateInput!: HTMLInputElement;
 	private meetingBox!: HTMLInputElement;
+	private sourceSelect!: HTMLSelectElement;
 	/** The user ticked or unticked the Meeting box themselves, so typing no longer resets it. */
 	private meetingTouched = false;
 	private recordBtn!: HTMLButtonElement;
@@ -90,6 +92,16 @@ export class LectureView extends ItemView {
 		this.meetingBox.addEventListener("change", () => {
 			this.meetingTouched = true;
 			this.syncMeeting();
+		});
+
+		// Microphone or this computer's audio: the same setting as in the settings tab, where a class
+		// in the room and a class on Zoom are one click apart.
+		this.sourceSelect = bar.createEl("select", { cls: "dropdown lc-source", attr: { "aria-label": t("panel.source"), title: t("panel.source") } });
+		for (const key of AUDIO_SOURCES) this.sourceSelect.createEl("option", { value: key, text: AUDIO_SOURCE_SHORT_LABELS[key] });
+		this.sourceSelect.value = parseAudioSource(this.plugin.settings.audioSource);
+		this.sourceSelect.addEventListener("change", () => {
+			this.plugin.settings.audioSource = parseAudioSource(this.sourceSelect.value);
+			void this.plugin.saveSettings();
 		});
 
 		const buttons = bar.createDiv({ cls: "lc-buttons", attr: { role: "toolbar", "aria-label": t("panel.title") } });
@@ -464,6 +476,10 @@ export class LectureView extends ItemView {
 		this.pullBtn.toggleClass("is-hidden", !this.plugin.lms().configured);
 		this.pauseBtn.toggleClass("is-hidden", !(session.status === "recording" || session.status === "paused"));
 		const capturing = session.status === "recording" || session.status === "paused";
+		// The source of a running recording cannot change; a change in the settings tab shows here.
+		const source = parseAudioSource(this.plugin.settings.audioSource);
+		if (this.sourceSelect.value !== source) this.sourceSelect.value = source;
+		this.sourceSelect.disabled = live || session.status === "summarizing";
 		this.importantBtn.toggleClass("is-hidden", !capturing);
 		this.confusingBtn.toggleClass("is-hidden", !capturing);
 		this.catchUpBtn.toggleClass("is-hidden", !capturing);

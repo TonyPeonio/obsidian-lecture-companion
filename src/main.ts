@@ -584,7 +584,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		this.registerInterval(window.setInterval(() => void this.waiting?.run(), 5 * 60_000));
 	}
 
-	private refreshViews(): void {
+	refreshViews(): void {
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refresh();
 	}
 

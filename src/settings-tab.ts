@@ -76,6 +76,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				visible: r.visible,
 				render: (setting: Setting) => {
 					setting.setName(r.name);
+					setting.settingEl.addClass("lc-setting");
 					if (r.desc) setting.setDesc(r.desc);
 					const cleanup = r.render(setting);
 					return typeof cleanup === "function" ? (cleanup as () => void) : undefined;
@@ -94,6 +95,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 			for (const r of sec.rows) {
 				if (r.visible && !r.visible()) continue;
 				const setting = new Setting(containerEl).setName(r.name);
+				setting.settingEl.addClass("lc-setting");
 				if (r.desc) setting.setDesc(r.desc);
 				r.render(setting);
 			}
@@ -182,6 +184,8 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 									s.audioSource = parseAudioSource(v);
 									describe();
 									await this.save();
+									// The panel has the same switch.
+									this.plugin.refreshViews();
 								});
 							});
 							describe();
@@ -633,7 +637,10 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				visible: lmsOn,
 				render: (st) => {
 					const rows = createDiv({ cls: "lc-alias-rows" });
-					st.settingEl.insertAdjacentElement("afterend", rows);
+					// Inside the row, on a line of its own: Obsidian 1.13+ hands the row over before it is on
+					// the page, so there is no "after the row" to put the list at yet.
+					st.settingEl.addClass("lc-alias-host");
+					st.settingEl.appendChild(rows);
 					const renderRows = (): void => {
 						rows.empty();
 						const courses = this.plugin.allCourses;
