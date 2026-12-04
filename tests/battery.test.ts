@@ -37,6 +37,13 @@ describe("battery policy", () => {
 		expect(batteryPolicy(migrateSettings({ keepAudio: false }))).toEqual(POLICY);
 	});
 
+	it("“Catch up while recording” is on by default, also for an install from before 0.6.0, and a saved “off” is kept", () => {
+		expect(DEFAULT_SETTINGS.catchUpWhileRecording).toBe(true);
+		expect(migrateSettings({ keepAudio: false }).catchUpWhileRecording).toBe(true);
+		expect(migrateSettings(null).catchUpWhileRecording).toBe(true);
+		expect(migrateSettings({ catchUpWhileRecording: false }).catchUpWhileRecording).toBe(false);
+	});
+
 	it("brings thresholds that are missing or out of range into 0 to 100", () => {
 		expect(batteryPolicy({ batterySaver: true, batteryTranscribeAbove: 250, batterySummaryAtLeast: -3, batteryIgnoreWhenCharging: true })).toEqual({ enabled: true, transcribeAbove: 100, summaryAtLeast: 0, ignoreWhenCharging: true });
 		expect(batteryPolicy({ batteryTranscribeAbove: Number.NaN })).toMatchObject({ transcribeAbove: 50, summaryAtLeast: 80 });
@@ -503,6 +510,67 @@ describe("fillGaps: stopped part-way, and written as it goes", () => {
 		expect(stopped.result).toMatchObject({ found: 1, filled: 0, failedAgain: 0, unsent: 0, aborted: true, fills: [] });
 		expect(stopped.written).toEqual([]);
 		expect(applyGapFills(section, stopped.result.fills)).toBe(section);
+	});
+
+	it("reports how far a stretch is: which stretch of how many, and the seconds of it that are transcribed", async () => {
+		const section = ["![[rec.webm]]", "", gapLine({ start: 0, end: 6 }), "", "**[0:06]** Middle.", "", gapLine({ start: 20, end: 40 })].join("\n");
+		const seen: { index: number; total: number; doneSec: number; lengthSec: number }[] = [];
+		const result = await fillGaps(section, {
+			sampleRate: RATE,
+			chunker: { maxChunkSec: 10 },
+			loadAudio: async () => tone(40),
+			transcribe: async () => answer("Words."),
+			onStretchProgress: (index, total, doneSec, lengthSec) => seen.push({ index, total, doneSec, lengthSec }),
+		});
+		expect(result).toMatchObject({ found: 2, filled: 2, aborted: false });
+		expect(seen.length).toBeGreaterThan(0);
+		for (const p of seen) {
+			expect(p.total).toBe(2);
+			expect(p.lengthSec).toBe(p.index === 0 ? 6 : 20);
+			expect(p.doneSec).toBeGreaterThanOrEqual(0);
+			expect(p.doneSec).toBeLessThanOrEqual(p.lengthSec); // never "110%"
+		}
+		// The first stretch, then the second, and within each the seconds only grow, up to its length.
+		expect(seen.map((p) => p.index)).toEqual([...seen.map((p) => p.index)].sort());
+		for (const index of [0, 1]) {
+			const done = seen.filter((p) => p.index === index).map((p) => p.doneSec);
+			expect(done).toEqual([...done].sort((a, b) => a - b));
+			expect(done[done.length - 1]).toBe(index === 0 ? 6 : 20);
+		}
+		// The second stretch is two requests: it was reported half-way, not only at its end.
+		expect(seen.some((p) => p.index === 1 && p.doneSec === 10)).toBe(true);
+	});
+
+	it("a quiet stretch that is cut a second time is reported once, from 0 to its end: the pass that sends nothing reports nothing", async () => {
+		// The audio of "stopped during the second look at a quiet stretch": the first pass judges every
+		// chunk silent (that is the whole stretch "done" at once), the second sends two chunks.
+		const pcm = new Float32Array(30 * RATE);
+		for (let i = 0; i < pcm.length; i++) if ((i / RATE) % 1.5 < 1) pcm[i] = 0.004 * Math.sin((2 * Math.PI * 220 * i) / RATE);
+		const section = ["![[rec.webm]]", "", "**[0:00]** Before.", "", gapLine({ start: 20, end: 22 }), "", "**[0:22]** After."].join("\n");
+		let calls = 0;
+		const seen: { doneSec: number; lengthSec: number; calls: number }[] = [];
+		const result = await fillGaps(section, {
+			sampleRate: RATE,
+			chunker: { maxChunkSec: 1 },
+			loadAudio: async () => pcm,
+			transcribe: async () => {
+				calls++;
+				return answer(`Quiet ${calls}.`);
+			},
+			onStretchProgress: (_index, _total, doneSec, lengthSec) => seen.push({ doneSec, lengthSec, calls }),
+		});
+		expect(calls).toBe(2); // the case really is the second pass
+		expect(result).toMatchObject({ filled: 1, unsent: 0, aborted: false });
+		expect(seen.length).toBeGreaterThan(0);
+		for (const p of seen) expect(p.lengthSec).toBe(2);
+		// Never backwards, and so never "100%" followed by "0%".
+		const done = seen.map((p) => p.doneSec);
+		expect(done).toEqual([...done].sort((a, b) => a - b));
+		// Half-way is reported: the percent moves while Whisper works.
+		expect(seen.some((p) => p.doneSec > 0 && p.doneSec < p.lengthSec)).toBe(true);
+		// And the whole stretch is not reported as done before anything was asked of Whisper.
+		expect(seen.filter((p) => p.doneSec >= p.lengthSec).every((p) => p.calls > 0)).toBe(true);
+		expect(done[done.length - 1]).toBe(2);
 	});
 
 	it("knows a cancelled step from a failed one", () => {

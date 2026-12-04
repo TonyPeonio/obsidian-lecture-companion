@@ -9,13 +9,14 @@ import { extractTodos, safeFileName, sectionBody, SECTION_MY_NOTES, SECTION_SLID
 import { buildCatchUpMessages } from "./core/catchup";
 import { AudioCopyWriter } from "./core/recording";
 import { abortError } from "./core/abort";
-import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
+import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, isSummaryPlaceholder, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
 import { lectureLabel, owesAnything, type Owed } from "./core/waiting";
 import { waitingNotice } from "./core/waiting-runner";
 import { gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { transcribeWav } from "./core/whisper/client";
+import type { ChatClient } from "./core/ollama";
 import type LectureCompanionPlugin from "./main";
 import { explainCaptureError, parseAudioSource } from "./core/audio/sources";
 import { desktopPlatform, MicRecorder, TARGET_RATE, type LectureRecorder } from "./recorder";
@@ -31,8 +32,12 @@ export type AudioOnly = { reason: "battery"; percent: number; above: number } | 
 /** What the waiting list's summary step is given (see core/waiting-runner). */
 export interface BackgroundWrite {
 	signal: AbortSignal;
-	/** Asked before every write: false once the plugin is unloaded, a session runs, or the note is gone. */
+	/** Asked before every write: false once the plugin is unloaded, the user's own work uses this note, or the note is gone. */
 	canWrite(): boolean;
+	/** Told once the summary, the course note's sentence and the action items are in the note: only the flashcards are still to come. */
+	summaryWritten?(): void;
+	/** The summary is in the note from a run that was cancelled while the flashcards were made: only those are made now. */
+	extrasOnly?: boolean;
 }
 
 /**
@@ -87,6 +92,8 @@ export class LectureSession {
 	/** The plugin has been unloaded: what is running is brought to an end, and nothing new is started. */
 	private disposed = false;
 	private summaryAbort?: AbortController;
+	/** The note a summary the user started (or the one after Stop) is being written into; see `summaryTarget`. */
+	private summaryNote?: NoteTarget;
 	/** A microphone recording (the battery saver applies), not a file the user asked to have transcribed. */
 	private live = false;
 	/** The battery saver holds live transcription back right now. */
@@ -152,6 +159,14 @@ export class LectureSession {
 	}
 
 	/**
+	 * The note that is being summarized by hand (or after Stop) right now, which need not be this
+	 * session's own note: Summarize runs on any note. The waiting list leaves that note alone.
+	 */
+	get summaryTarget(): NoteTarget | undefined {
+		return this.summaryNote;
+	}
+
+	/**
 	 * Resolves once the note of a recording or file transcription that is starting is known, or
 	 * its start has failed; at once when none is starting. Background work that was cancelled by
 	 * that start waits for this before it decides whether its last answer may still be written:
@@ -205,7 +220,10 @@ export class LectureSession {
 		this.status = "starting";
 		this.error = undefined;
 		this.emit();
-		// Pressing Record always records: lectures being finished in the background give way.
+		// Pressing Record always records. Lectures being finished in the background give way as far
+		// as they must: all of them when the list was told to wait for recordings, otherwise (once
+		// the note is known, below) only work on the note this recording goes into. Until then
+		// nothing of theirs is written and nothing new is sent to Whisper.
 		this.awaitTarget();
 		this.plugin.waiting?.interrupt();
 		try {
@@ -235,6 +253,9 @@ export class LectureSession {
 			// it is finished now, because this recording's entry is about to take its place. Before
 			// the note is read: the cut-off recording is often in this very note.
 			this.journalOpen = false;
+			// The note is known: background work on this very note stops now (and all of it, if an
+			// entry of another recording is still in the journal and is about to be dealt with).
+			this.plugin.waiting?.interrupt();
 			await this.plugin.recoverInterruptedRecording(true);
 			// A second recording of the same lecture appends instead of wiping the first.
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
@@ -285,6 +306,10 @@ export class LectureSession {
 			// The hold follows the battery for as long as the recording runs, in both directions.
 			this.unwatchBattery = this.plugin.battery?.subscribe(() => this.refreshHold());
 			this.emit();
+			// The recording runs: what it asks of Whisper is known now (a recording held to audio only
+			// holds the list's transcripts too), and the lectures that had to wait for this start may go on.
+			this.plugin.waiting?.interrupt();
+			this.plugin.waiting?.nudge();
 			this.levelTimer = window.setInterval(() => {
 				if (this.levelDirty) {
 					this.levelDirty = false;
@@ -508,8 +533,9 @@ export class LectureSession {
 		}
 		this.status = "done";
 		this.emit();
-		// A session has ended: lectures that wait may have their turn now (the battery is looked at there).
-		if (!this.disposed) void this.plugin.waiting?.run();
+		// A session has ended: lectures that wait, and those that gave way to it, may have their turn
+		// now (the battery is looked at there).
+		if (!this.disposed) this.plugin.waiting?.nudge();
 	}
 
 	/** The battery as the plugin knows it; null (not known) when there is no monitor, as in 0.4.0. */
@@ -537,7 +563,14 @@ export class LectureSession {
 			const entry = this.plugin.vault.journal().read();
 			if (entry && !entry.heldForLater) this.plugin.vault.journal().write({ ...entry, heldForLater: true });
 		}
-		if (was !== JSON.stringify(this.audioOnly)) this.emit();
+		if (was !== JSON.stringify(this.audioOnly)) {
+			this.emit();
+			// What holds this recording's transcript holds the transcripts of the waiting list too: a
+			// fill in progress stops now. When the hold comes off they may go on. Said here because
+			// this listener runs after the list's own, which still saw the recording held.
+			this.plugin.waiting?.interrupt();
+			if (!this.audioOnly) this.plugin.waiting?.nudge();
+		}
 	}
 
 	private stopWatchingBattery(): void {
@@ -597,7 +630,8 @@ export class LectureSession {
 		this.date = date;
 		this.status = "starting";
 		this.emit();
-		// Something the user asked for: lectures being finished in the background give way.
+		// Something the user asked for: lectures being finished in the background give way as far as
+		// they must (see `start`).
 		this.awaitTarget();
 		this.plugin.waiting?.interrupt();
 		try {
@@ -605,6 +639,8 @@ export class LectureSession {
 			await this.plugin.learnCourseAlias(name);
 			this.target = await this.plugin.ensureLectureNote(name, date);
 			this.settle();
+			// The note is known: background work on this very note stops now.
+			this.plugin.waiting?.interrupt();
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
 			const settings = this.plugin.settings;
 			this.vocab = await this.plugin.courseVocabulary(name, this.target).catch(() => []);
@@ -620,6 +656,10 @@ export class LectureSession {
 			const last = this.chunker.flush();
 			if (last) this.pipeline.enqueue(last);
 			this.pipeline.setRecorded(this.chunker.recordedSec);
+			// The file is queued: the list is told now, when it can see how much of Whisper this takes
+			// (its summaries go on beside it; its transcripts wait, and no waiting recording is decoded).
+			this.plugin.waiting?.interrupt();
+			this.plugin.waiting?.nudge();
 			this.flushTimer = window.setInterval(() => void this.flushPartial(), 60_000);
 			await this.pipeline.drain();
 			this.clearTimers();
@@ -648,11 +688,16 @@ export class LectureSession {
 		if (this.disposed) throw new Error("Lecture Companion was unloaded; no summary is started.");
 		// `stop()` calls this while "finishing"; only an active capture must be stopped first.
 		if (this.status === "recording" || this.status === "paused" || this.status === "starting") throw new Error("Stop the recording first");
-		// Something the user asked for (or the end of a recording): lectures being finished in the background give way.
-		this.plugin.waiting?.interrupt();
+		// Something the user asked for (or the end of a recording). Said first, then acted on: the
+		// waiting list only reads this state. The chat model is taken for the whole summary, with its
+		// flashcards (a background summary that has it is cancelled before this one's first request
+		// goes out), and background work on this very note stops.
+		this.summaryNote = target;
 		this.status = "summarizing";
 		this.summary = "";
 		this.error = undefined;
+		const releaseModel = this.plugin.chatOwner?.hold();
+		this.plugin.waiting?.interrupt();
 		this.emit();
 		this.summaryAbort = new AbortController();
 		try {
@@ -677,9 +722,12 @@ export class LectureSession {
 		} finally {
 			this.summaryAbort = undefined;
 			this.summaryProgress = "";
-			// This summary made the background work give way: with the session free again, lectures
-			// that wait have their turn without waiting for the next slow look (the battery is looked at there).
-			if (!this.disposed && !this.isBusy) void this.plugin.waiting?.run();
+			this.summaryNote = undefined;
+			releaseModel?.();
+			// This summary made background work give way: with the model and the note free again, the
+			// lectures that wait have their turn without waiting for the next slow look (the battery is
+			// looked at there).
+			if (!this.disposed) this.plugin.waiting?.nudge();
 		}
 	}
 
@@ -692,8 +740,43 @@ export class LectureSession {
 	 */
 	async summarizeInBackground(target: NoteTarget, meta: { course: string; date: string }, background: BackgroundWrite): Promise<"written" | "too-short"> {
 		if (this.disposed) throw abortError();
+		// An earlier run wrote the summary and was cancelled while the flashcards were being made
+		// (the user asked the chat model for something). The summary is not asked for again and not
+		// written over what is in the note now, which the user may have edited since.
+		if (background.extrasOnly && (await this.flashcardsForWrittenSummary(target, meta, background))) return "written";
 		const out = await this.writeSummary(target, meta, background.signal, background);
 		return out.tooShort ? "too-short" : "written";
+	}
+
+	/**
+	 * A write of the waiting list that is not allowed any more ends the work quietly, like a
+	 * cancelled one. While a recording is starting and its note is not known yet, the answer waits
+	 * until it is (as the transcript fill does): "not known yet" would otherwise count as "this
+	 * note", and an answer that has just come back would be thrown away. Only background work waits.
+	 */
+	private async allowBackgroundWrite(background: BackgroundWrite | null): Promise<void> {
+		if (!background) return;
+		await this.settled;
+		if (!background.canWrite()) throw abortError();
+	}
+
+	/**
+	 * The flashcards for a summary that is already in the note, for the waiting list. False: the
+	 * note holds no summary (any more), so there is nothing to make cards from and the whole
+	 * summary step is done instead.
+	 */
+	private async flashcardsForWrittenSummary(target: NoteTarget, meta: { course: string; date: string }, background: BackgroundWrite): Promise<boolean> {
+		const summary = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").trim();
+		if (!summary || isSummaryPlaceholder(summary) || /^_[^_\n]*_$/.test(summary)) return false;
+		const settings = this.plugin.settings;
+		if (!settings.flashcards || this.plugin.noteKind(meta.course) !== "lecture") return true;
+		const fromNote = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "", false);
+		const transcript = fromNote.trim() ? fromNote : cleanTranscript((await this.plugin.vault.readSection(target, SECTION_MY_NOTES)) ?? "", false);
+		const slideText = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
+		const allowWrite = (): Promise<void> => this.allowBackgroundWrite(background);
+		await allowWrite();
+		await this.writeFlashcards(target, { course: meta.course, date: meta.date, summary, transcript, slideText: slideText || undefined }, this.plugin.chatModel(), settings.numCtx, background.signal, this.plugin.backgroundLlm(), allowWrite);
+		return true;
 	}
 
 	/**
@@ -702,10 +785,12 @@ export class LectureSession {
 	 * read), and every write is asked for first.
 	 */
 	private async writeSummary(target: NoteTarget, meta: { course: string; date: string } | undefined, signal: AbortSignal, background: BackgroundWrite | null): Promise<{ text: string; tooShort: string | null }> {
-		// A write that is not allowed any more ends the work quietly, like a cancelled one.
-		const allowWrite = (): void => {
-			if (background && !background.canWrite()) throw abortError();
-		};
+		// A write that is not allowed any more ends the work quietly, like a cancelled one (and waits
+		// for a starting recording's note to be known first): see `allowBackgroundWrite`.
+		const allowWrite = (): Promise<void> => this.allowBackgroundWrite(background);
+		// The list's summary asks the chat model as a borrower (see core/chat-owner); the user's own
+		// takes the model for itself with every request.
+		const client: ChatClient = background ? this.plugin.backgroundLlm() : this.plugin.llm();
 		// Prefer the note (it holds earlier recordings too); fall back to the live segments,
 		// then to the student's own notes (imported lectures that were never recorded).
 		const fromNote = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "", false);
@@ -728,7 +813,7 @@ export class LectureSession {
 		const kind = this.plugin.noteKind(series);
 		const date = meta?.date ?? (target === this.target && this.date ? this.date : (/(\d{4}-\d{2}-\d{2})/.exec(target.parentHeading ?? target.path)?.[1] ?? toISODate()));
 		const result = await summarizeLectureDetailed(
-			this.plugin.llm(),
+			client,
 			{
 				model: this.plugin.chatModel(),
 				numCtx: settings.numCtx,
@@ -764,25 +849,29 @@ export class LectureSession {
 			this.summary = text;
 		}
 		if (text && result.omissions.length > 0) new Notice("Part of the material, or the timestamps of a stretch, are not in the summary; the end of the summary says what is missing and why.", 10000);
-		allowWrite();
+		await allowWrite();
 		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text || "_The model returned an empty summary._", "replace");
 		// The course note lists each day with a one-sentence summary next to its link.
 		const noteDate = /(\d{4}-\d{2}-\d{2})\.md$/.exec(target.path)?.[1];
 		if (text && !target.parentHeading && noteDate) {
-			allowWrite();
+			await allowWrite();
 			await this.plugin.ensureCourseLink(series, noteDate, target.path, text).catch((err: Error) => new Notice(`Could not update the course note: ${err.message}`, 6000));
 		}
 		// A meeting's action items also go to the series note's TODO list (already-listed ones are skipped).
 		if (kind === "meeting" && text) {
-			allowWrite();
+			await allowWrite();
 			const items = extractTodos(sectionBody(text, "Action items") ?? "").todos;
 			const added = await this.plugin.addCourseTodos(series, items);
 			if (added > 0) new Notice(`${added} action item${added === 1 ? "" : "s"} added to the ${series} TODO list.`, 6000);
 		}
+		// The summary and what follows from it without the model is in the note. The waiting list is
+		// told: cancelled from here on (during the flashcards request), it does not write this
+		// summary a second time, it only has the flashcards made (`flashcardsForWrittenSummary`).
+		if (text) background?.summaryWritten?.();
 		// Opt-in: answer the review questions from the transcript and write them as Spaced Repetition cards.
 		if (settings.flashcards && kind === "lecture" && text) {
-			allowWrite();
-			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined }, this.plugin.chatModel(), settings.numCtx, signal, allowWrite);
+			await allowWrite();
+			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
 		}
 		return { text, tooShort: null };
 	}
@@ -795,14 +884,14 @@ export class LectureSession {
 	 * Answers the summary's review questions from the transcript and replaces the `## Flashcards`
 	 * section (never duplicated on a re-run). A failure here is reported but does not fail the summary.
 	 */
-	private async writeFlashcards(target: NoteTarget, input: FlashcardInput, model: string, numCtx: number, signal: AbortSignal, allowWrite: () => void = () => undefined): Promise<void> {
+	private async writeFlashcards(target: NoteTarget, input: FlashcardInput, model: string, numCtx: number, signal: AbortSignal, client: ChatClient, allowWrite: () => Promise<void>): Promise<void> {
 		try {
-			const cards = await generateFlashcards(this.plugin.llm(), { model, numCtx, temperature: 0.2, think: false }, input, signal);
+			const cards = await generateFlashcards(client, { model, numCtx, temperature: 0.2, think: false }, input, signal);
 			if (cards.length === 0) {
 				new Notice("No flashcards: the model could not answer the review questions from the transcript.", 6000);
 				return;
 			}
-			allowWrite();
+			await allowWrite();
 			await this.plugin.vault.writeSection(target, SECTION_FLASHCARDS, renderFlashcards(cards), "replace");
 			new Notice(`${cards.length} flashcard${cards.length === 1 ? "" : "s"} written.`, 4000);
 		} catch (err) {

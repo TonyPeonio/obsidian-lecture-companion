@@ -64,6 +64,8 @@ export interface MatchResult {
 
 export class SlideMatcher {
 	private cache?: SlideCache;
+	private cacheLoading?: Promise<SlideCache>;
+	private cacheWriting: Promise<void> = Promise.resolve();
 
 	constructor(private plugin: LectureCompanionPlugin) {}
 
@@ -211,7 +213,17 @@ export class SlideMatcher {
 		return `${this.plugin.manifest.dir ?? `${this.plugin.app.vault.configDir}/plugins/${this.plugin.manifest.id}`}/slide-cache.json`;
 	}
 
-	private async loadCache(): Promise<SlideCache> {
+	/**
+	 * The one cache object, also for two runs at the same moment (slides of a lecture from the
+	 * waiting list are matched while a recording that has just stopped matches its own): both wait
+	 * for the same read, so neither works on a copy the other one replaces.
+	 */
+	private loadCache(): Promise<SlideCache> {
+		this.cacheLoading ??= this.readCache();
+		return this.cacheLoading;
+	}
+
+	private async readCache(): Promise<SlideCache> {
 		if (this.cache) return this.cache;
 		const adapter = this.plugin.app.vault.adapter;
 		const path = this.cachePath();
@@ -235,7 +247,11 @@ export class SlideMatcher {
 		if (keys.length > CACHE_LIMIT) {
 			for (const k of keys.slice(0, keys.length - CACHE_LIMIT)) delete cache.entries[k];
 		}
-		await this.plugin.app.vault.adapter.write(this.cachePath(), JSON.stringify(cache));
+		// One write at a time: two runs that finish together must not write the file at once. A
+		// write that fails is that run's to report; the next one is made all the same.
+		const write = this.cacheWriting.then(() => this.plugin.app.vault.adapter.write(this.cachePath(), JSON.stringify(cache)));
+		this.cacheWriting = write.catch(() => undefined);
+		await write;
 	}
 }
 

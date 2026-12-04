@@ -109,7 +109,9 @@ summaries through [Ollama](https://ollama.com).
   Whisper and the chat model wait: live transcription runs only above 50% battery, and the
   summary after Stop is written only at 80% or more. The lecture goes on a waiting list and is
   finished by itself (transcript from the recording, slides, summary) once the battery is high
-  enough again. A computer without a battery is never held back. See [Battery](#battery).
+  enough again, also while you record the next lecture: one lecture is transcribed and another
+  summarized at the same time, and the live recording goes first. A computer without a battery
+  is never held back. See [Battery](#battery).
 - **Report a problem.** Command, button in Settings → Help, and a *Report* link on every error
   notice. It opens a report you read and edit first (versions, platform, status of whisper.cpp and
   the chat model, settings with tokens removed, the last 50 log lines, with your vault and home
@@ -416,7 +418,7 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Open the backups folder | Shows the copies made before moves and renames |
 | Summarize this lecture note | Re-runs the summary on the open note (Transcript, or My notes when there is no transcript, plus Slides) |
 | Catch up waiting lectures now | Finishes the lectures that wait for the battery (transcript from the recording, slides, summary) right away, whatever the battery level (see [Battery](#battery)) |
-| Show lectures waiting for battery | One notice: which lectures wait, for what, and the battery level as the plugin sees it |
+| Show lectures waiting for battery | Opens the panel with its list of waiting lectures unfolded: for each lecture what is still to do, and what is being done or what it waits for. With nothing waiting, one notice says so and names the battery level as the plugin sees it |
 | Start / Stop whisper-server | Manual control of the local transcription server |
 | Add lecture conventions to AGENT.md | Writes the Local Vault Agent block now (it also happens on startup when the setting is on) |
 
@@ -504,22 +506,69 @@ holds them back when it is low. Pressing Record always records.
   has stretches waiting, at any level: transcript first, then the summary.
 - **The waiting list.** A lecture that owes its transcript, its slides or its summary is put on
   a list kept on this device (it survives restarts and plugin updates). One notice says so when
-  the recording ends, and the idle panel shows *2 lectures waiting for battery (transcript above
-  50%, summary from 80%)*.
+  the recording ends, and the panel shows one line for the list (below).
 - **Catching up by itself.** When Obsidian starts, when the battery level changes, when a
   recording ends, and every five minutes, the plugin looks at the list: above 50% it fills in
   the transcript from the recording (the same work as *Transcribe the missing parts*), then
   matches and links slides, and from 80% it writes the summary with everything a summary after
-  Stop has (the sentence in the course note, a meeting's action items, flashcards). One lecture
-  at a time, oldest first; one notice when a lecture is finished. Between 50% and 80% the
-  transcript is written and the summary goes on waiting.
-- **It gives way.** Pressing Record (or Summarize, transcribing a file, or *Transcribe the
-  missing parts*) cancels the background work at once and starts normally; the lecture stays on
-  the list and is taken up again afterwards. Of the stretch that was being transcribed at that
-  moment, what Whisper had done is kept only when the recording goes into another note;
-  otherwise that stretch starts again from its beginning. The work also stops when the battery
+  Stop has (the sentence in the course note, a meeting's action items, flashcards). One notice
+  when a lecture is finished. Between 50% and 80% the transcript is written and the summary
+  goes on waiting.
+- **Two things at once.** Whisper and the chat model are two programs, so the list uses both:
+  one lecture's transcript is filled in (then its slides) while another lecture's summary is
+  written, the lecture that has waited longest first in each. A lecture is never in both at
+  once (its summary waits for its own transcript), and two lectures in one note are never
+  worked on at the same time. It stays at one of each: whisper-server holds one model and
+  transcribes one thing at a time, so a second transcription would not be faster and a second
+  server would take the memory twice; and the list sends the chat model one request at a time,
+  and none while a request of yours is running, so one Ollama is enough.
+- **While you record.** With *Catch up while recording* on (the default), the list keeps moving
+  while you record into another note. The live recording goes first: a chunk of a waiting
+  lecture is sent to Whisper only when no live chunk is waiting or being transcribed and the
+  live transcript is at most 10 seconds behind. A live chunk that is cut while a background
+  chunk is with Whisper waits for that one request. That happens often, not only on a slow
+  computer (live chunks are cut at pauses, every 4 to 20 seconds), and the panel's *N s behind*
+  shows it. So the wait is bounded by what a background request takes: one that took more than
+  10 seconds while you record is the last one sent beside that recording, for any lecture on
+  the list. A lecture that had more to send is put down until the recording has ended (what was
+  transcribed is kept in the note, with a line for the rest), and no other transcript is begun
+  until then. The same happens when the gate stays closed for a minute. No waiting lecture is begun while the
+  live transcript is more than a minute behind or while a file is being transcribed. And a
+  waiting lecture whose recording is larger than 16 MB (about 45 minutes) is not begun while
+  you record at all: a recording is read and decoded in one piece, which for a whole lecture
+  takes a lot of memory, and a window that dies of it would take the recording in progress
+  with it. Such a lecture is begun when the recording has ended (one whose transcript was
+  already being written when you pressed Record goes on). Summaries go on beside a recording
+  and beside a file. A recording that is audio only (low battery, or no Whisper) holds the
+  list's transcripts too. Turn the setting off and the whole list waits for the recording to
+  end, as it did before 0.6.0.
+- **What you start goes first.** Summarize, *Catch me up*, translating, importing notes with a
+  summary and the summary after Stop take the chat model at once: a summary the list was
+  writing is cancelled (that is not a failed run) and written again when yours is done. If the
+  list's summary was in the note already and its flashcards were being made, only the
+  flashcards are made again; the summary is not written a second time. Cancelling is closing
+  the connection: Ollama stops when it notices. A known limit, accepted as it is: where the
+  plugin has to reach Ollama through Obsidian's own request (the rare case that `fetch` is
+  blocked), a request cannot be cancelled, so the list's summary goes on inside Ollama while
+  yours is sent. For that time the model has two requests from the plugin and yours is answered
+  later for it; the list's late answer is thrown away, and its summary is written again
+  afterwards.
+  *Transcribe the missing parts* run by hand takes Whisper in the same way. A note you record
+  into, summarize or fill by hand is left alone by the list for that time, and only that note:
+  the rest of the list goes on. Of a stretch the list was transcribing in that note, nothing is
+  written; it starts again from its beginning afterwards. The work also stops when the battery
   falls to the threshold again, and what was transcribed up to there is kept in the note, with
   a line for the rest.
+- **The list in the panel.** While lectures wait, the panel has one small line under the
+  status: *2 lectures waiting · transcribing Algorithms 2026-12-03 (34%) · summarizing
+  Bioinformatics 2026-12-02*, or, with nothing in progress, *2 lectures waiting for battery
+  (transcript above 50%, summary from 80%)*. Click it (or press Enter on it) to unfold one row
+  per lecture: what is still to do, and what is being done or what it waits for in plain words
+  (*being transcribed, 12:15 of 36:00 (34%)*, *waiting for the battery to be at 80% or more*,
+  *waiting for your recording or transcription to end*, *will be tried again in 10 min*). On
+  the one line, a reason that holds only the lecture that has waited longest is named with that
+  lecture; when all of them wait to be tried again, the minutes are those of the next attempt. The lecture's name opens its note. With an empty list there is nothing there at all.
+  **Show lectures waiting for battery** opens the panel with the list unfolded.
 - **Finished by hand.** *Transcribe the missing parts* and Summarize run by hand on a waiting
   lecture count: once the note has no `⚠ Not transcribed` line left, the transcript is not owed
   any more, and a summary you then write is not written a second time later.
@@ -529,13 +578,19 @@ holds them back when it is low. Pressing Record always records.
 - **What you start yourself always runs**, whatever the level: Summarize (button and command),
   *Transcribe the missing parts*, *Transcribe an audio file* or a link (with its summary), *Catch
   me up*, translating, importing notes with a summary, and the API for other plugins. **Catch up
-  waiting lectures now** runs the whole list at once.
+  waiting lectures now** runs the whole list at once. What of it has to wait for something you
+  are doing (a recording, a summary or a question of yours to the chat model, *Transcribe the
+  missing parts*) is done when that has ended, still whatever the level; that is remembered
+  until Obsidian is closed, and only for the lectures that were on the list while the command
+  was at work (one recorded afterwards keeps to the battery).
 - **Slides in the background never ask.** With slide matching set to *Ask*, a lecture finished
   from the list gets no deck (choose one with *Choose slides for this lecture note*); with
   *Automatic* a deck is attached only when the match is clear; *Always* attaches the best match.
 - **If the note is gone.** A lecture whose note was moved out, renamed outside Obsidian or
-  deleted is taken off the list with one notice; the note is never created again. A note renamed
-  or moved inside Obsidian, and *Rename a course*, take the entry along.
+  deleted is taken off the list with one notice when its turn comes; the note is never created
+  again. Until then (the battery may keep its turn away) its row in the panel says that the
+  note is no longer there, and its name shows a notice saying so. A note renamed or moved
+  inside Obsidian, and *Rename a course*, take the entry along.
 - **If it does not get done.** A stretch the recording does not hold, or that fails again, is
   tried in at most three runs, at least ten minutes apart; then the lecture is taken off the
   list with one notice that names the note and the command to run by hand. A run in which
@@ -551,8 +606,12 @@ holds them back when it is low. Pressing Record always records.
   cannot be read, is not restricted in any way: everything runs as before 0.5.0.
 
 None of this has been tried in a real Obsidian, and none of it on a real battery; it is covered
-by unit tests against a fake battery, recorder, vault and Whisper. `release-notes/0.5.0.md` says
-what is assumed about real hardware and what to try by hand.
+by unit tests against a fake battery, recorder, vault, Whisper and chat model. In particular,
+transcribing a waiting lecture while another is recorded has not been run on any computer: the
+10 seconds (behind, and per background request), the 16 MB, and the minute after which a
+lecture is put down, are reasoned, not measured.
+`release-notes/0.5.0.md` and `release-notes/0.6.0.md` say what is assumed about real hardware
+and what to try by hand.
 
 ### Long lectures
 
@@ -681,6 +740,12 @@ interface LectureCompanionApi {
 }
 ```
 
+The waiting list (see [Battery](#battery)) does not see what goes through this API. A
+`transcribe()` call is sent to whisper-server whatever the list is doing there, and waits inside
+the server if a chunk of the list is being transcribed; the list does not hold its chunks back
+for it. `ollama()` hands out the URL and the model only: a request another plugin sends to that
+Ollama does not cancel a summary the list is writing, and the list does not wait for it.
+
 The "Sections in the course note" layout is not listed by `lectures()`. In the other
 direction, *Ask about this lecture* calls Local Vault Agent's `api.openChatAbout(path)`, and
 *Use Local Vault Agent's Ollama settings* reads its `api.ollama()`; without Local Vault Agent
@@ -717,7 +782,10 @@ the button is hidden and the command says the plugin is needed.
   (default 80; the summary after Stop only at this level or above, 0 = always) and *No limits
   while charging* (off by default: the level decides also on the charger). The first row shows
   the battery as the plugin reads it. With the saver on and a battery in the computer, the audio
-  is kept even when *Keep the audio* is off. See [Battery](#battery).
+  is kept even when *Keep the audio* is off. *Catch up while recording* (on by default): waiting
+  lectures are still finished while you record. A chunk of theirs is sent to Whisper only while
+  no live chunk is waiting, so a live chunk can be later by one background request; off, the
+  list waits until the recording has ended. See [Battery](#battery).
 - **Recording the same lecture twice** appends to the Transcript section rather than
   replacing it, so a quick test recording before class does not wipe the real one.
 - **Attachment folder** — recordings and downloaded decks go to `Courses/<course>/attachments`
@@ -770,6 +838,7 @@ the button is hidden and the command says the plugin is needed.
 | Server stays on *Loading model…* for a long time | Large models take 10–60 s to load from a slow disk the first time; the plugin waits up to two minutes. A smaller model (`large-v3-turbo-q8_0`, `small`) loads faster. |
 | Record button does nothing / *"Could not start: Permission denied"* | Obsidian was refused microphone access. Windows: Settings → Privacy & security → Microphone → allow desktop apps. macOS: System Settings → Privacy & Security → Microphone → Obsidian. |
 | Transcript falls further and further behind | The CPU cannot keep up with the model. Use `large-v3-turbo-q8_0` or `small`, make sure *Threads* is 0 (one thread per physical core), and close other heavy programs. The bar turns orange when the lag passes a minute. |
+| The live transcript is some seconds behind while the panel says a waiting lecture is being transcribed | Whisper does one thing at a time, so a live chunk waits for the one chunk of a waiting lecture that is already with it. That happens often, on any computer; a background request that took more than 10 seconds is the last one sent during that recording. If that is more than you want, or the live transcript keeps falling behind, turn off Settings → Battery → *Catch up while recording*: the list then waits until the recording has ended. |
 | Transcript is empty while the audio level moves | Wrong microphone selected (Settings → Recording → Microphone), or the language setting does not match the lecture (`auto` detects it). |
 | A line `⚠ Not transcribed (12:30–12:50)` in the transcript | Whisper did not answer for that stretch, or the recording was cut off. Open the note and run **Transcribe the missing parts of this note's transcript again** (needs *Keep the audio*). |
 | No live transcript; the panel says *Recording audio only: battery at …%* | The battery saver: at or below 50% only the audio is recorded, and the transcript is written from it once the battery is above 50% (see [Battery](#battery)). To have it now, run **Catch up waiting lectures now** after Stop; to change the levels or turn it off, Settings → Battery. |

@@ -125,6 +125,72 @@
 	display: none;
 }
 
+/* 0.6.0: the lectures waiting to be finished. One quiet line, folded; one row per lecture when
+   unfolded. Muted and small like the line above, nothing moves, nothing is coloured. */
+.lc-queue {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.lc-queue.is-hidden {
+	display: none;
+}
+
+.lc-queue-line {
+	cursor: pointer;
+}
+
+.lc-queue-rows {
+	margin: var(--size-2-1) 0 0;
+	padding-inline-start: var(--size-4-4);
+}
+
+.lc-queue-row {
+	margin: var(--size-2-1) 0;
+}
+
+/* The lecture's name opens its note: a button that reads as a link. */
+.lc-queue-open {
+	display: inline;
+	height: auto;
+	padding: 0;
+	margin-inline-end: var(--size-2-2);
+	border: none;
+	background: none;
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: inherit;
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+.lc-queue-open:hover {
+	color: var(--text-normal);
+	background: none;
+	box-shadow: none;
+}
+
+/* The keyboard focus stays visible (the theme's own ring is taken off with the button look above). */
+.lc-queue-open:focus-visible {
+	color: var(--text-normal);
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.lc-queue-owed::after {
+	content: " · ";
+}
+
+/* What a screen reader is told about the list; not shown. */
+.lc-queue-live {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
 .lc-error {
 	color: var(--text-error);
 	font-size: var(--font-ui-small);

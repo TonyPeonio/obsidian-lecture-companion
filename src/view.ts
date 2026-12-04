@@ -3,8 +3,8 @@ import { LcNotice as Notice } from "./report-modal";
 import type { TranscriptSegment } from "./core/audio/pipeline";
 import { formatTimestamp, SECTION_MY_NOTES, toISODate } from "./core/notes";
 import { MARK_LABELS } from "./core/transcript";
-import { batteryPolicy, batteryRulesApply, HOLD_RELEASE_MARGIN } from "./core/battery";
-import { lectureCount, lectureLabel } from "./core/waiting";
+import { HOLD_RELEASE_MARGIN } from "./core/battery";
+import { owedText, queueLine, queueLiveText, queueSignature, reconcileRows, rowKey, stateText } from "./core/waiting-view";
 import { decodeAudioFile } from "./recorder";
 import { AUDIO_SOURCES, AUDIO_SOURCE_SHORT_LABELS, parseAudioSource } from "./core/audio/sources";
 import type LectureCompanionPlugin from "./main";
@@ -49,6 +49,17 @@ export class LectureView extends ItemView {
 	private statusText!: HTMLElement;
 	private errorEl!: HTMLElement;
 	private batteryEl!: HTMLElement;
+	/** The waiting list: hidden when it is empty, otherwise one line that unfolds into one row per lecture. */
+	private queueEl!: HTMLDetailsElement;
+	private queueLineEl!: HTMLElement;
+	private queueRowsEl!: HTMLElement;
+	/** Read out by a screen reader when the line changes in substance; not seen. */
+	private queueLiveEl!: HTMLElement;
+	/** The rows that are built (see `queueSignature`); "" when none are. */
+	private queueBuilt = "";
+	private queueRenderedAt = 0;
+	/** The plugin said the list or the battery changed: the next render looks at the list at once. */
+	private queueDirty = true;
 	private transcriptEl!: HTMLElement;
 	private summaryEl!: HTMLElement;
 	private unsubscribe: (() => void)[] = [];
@@ -134,9 +145,23 @@ export class LectureView extends ItemView {
 		const progressRow = root.createDiv({ cls: "lc-progress-row" });
 		this.progressBar = progressRow.createEl("progress", { cls: "lc-progress", attr: { max: "1", value: "0", "aria-label": t("panel.progress") } });
 		this.progressText = progressRow.createSpan({ cls: "lc-progress-text", attr: { "aria-live": "polite" } });
-		// The battery saver's line: audio only while recording, lectures that wait when idle. Plain
-		// information, so it is not the error line and not an alert.
+		// The battery saver's line while recording: audio only, and why. Plain information, so it is
+		// not the error line and not an alert.
 		this.batteryEl = root.createDiv({ cls: "lc-battery-note is-hidden", attr: { "aria-live": "polite" } });
+		// The lectures that wait to be finished: nothing at all while there are none, otherwise one
+		// quiet line, folded. A <details>, so Tab reaches it and Enter or Space unfolds it without
+		// any code of ours. The line itself is not a live region: its percent ticks. What a screen
+		// reader is told stands in the element after it, and changes only when the sentence does
+		// (a lecture is begun, finished or put down; not a chunk that waits for the live recording).
+		this.queueEl = root.createEl("details", { cls: "lc-queue is-hidden" });
+		this.queueLineEl = this.queueEl.createEl("summary", { cls: "lc-queue-line" });
+		this.queueRowsEl = this.queueEl.createEl("ul", { cls: "lc-queue-rows", attr: { "aria-label": t("panel.queueLabel") } });
+		this.queueLiveEl = root.createDiv({ cls: "lc-queue-live", attr: { "aria-live": "polite" } });
+		this.queueEl.addEventListener("toggle", () => this.renderQueue(true));
+		// "Will be tried again in 7 min" counts down without anything else happening.
+		this.registerInterval(window.setInterval(() => {
+			if (!this.queueEl.hasClass("is-hidden")) this.renderQueue(true);
+		}, 30_000));
 		this.errorEl = root.createDiv({ cls: "lc-error", attr: { role: "alert" } });
 		this.setupHint = root.createDiv({ cls: "lc-setup-hint is-hidden" });
 		this.setupHint.createSpan({ text: t("panel.setupHint") });
@@ -185,7 +210,19 @@ export class LectureView extends ItemView {
 
 	/** The battery or the waiting list changed (the plugin says so): the panel shows it. */
 	refresh(): void {
+		this.queueDirty = true;
 		if (this.batteryEl) this.render();
+	}
+
+	/** Unfolds the list of waiting lectures and brings it into view ("Show lectures waiting for battery"). */
+	showQueue(): void {
+		if (!this.queueEl) return;
+		this.renderQueue(true);
+		if (this.queueEl.hasClass("is-hidden")) return;
+		this.queueEl.open = true;
+		this.renderQueue(true);
+		this.queueEl.scrollIntoView({ block: "nearest" });
+		this.queueLineEl.focus();
 	}
 
 	/** Pre-fills the course picker (used by commands). */
@@ -522,6 +559,7 @@ export class LectureView extends ItemView {
 		const note = this.batteryNote(capturing);
 		this.batteryEl.setText(note);
 		this.batteryEl.toggleClass("is-hidden", !note);
+		this.renderQueue(this.queueDirty);
 		this.errorEl.setText(session.error ?? "");
 		this.errorEl.toggleClass("is-hidden", !session.error);
 	}
@@ -537,19 +575,111 @@ export class LectureView extends ItemView {
 			if (percent > above) return t("panel.audioOnlyBatteryRising", { percent, resumeAt: Math.min(100, above + HOLD_RELEASE_MARGIN) });
 			return t("panel.audioOnlyBattery", { percent, above });
 		}
-		const waiting = this.plugin.waiting;
-		if (!waiting || session.isLive) return "";
-		const working = waiting.current;
-		if (working) {
-			const step = working.step === "transcript" ? t("panel.stepTranscript") : working.step === "slides" ? t("panel.stepSlides") : t("panel.stepSummary");
-			return t("panel.waitingWorking", { lecture: lectureLabel(working.entry), step });
+		// The lectures that wait have their own line (`renderQueue`), also during a recording.
+		return "";
+	}
+
+	/**
+	 * The list of waiting lectures. Nothing is shown for an empty list. The list is read at most
+	 * once a second unless `force` (this runs with every audio-level tick of a recording, and the
+	 * list is read from local storage). The rows exist only while the list is unfolded. A row's
+	 * element is kept for as long as its lecture is on the list (`reconcileRows`) and what it says
+	 * is updated in place, so the list stays unfolded and a button that has the keyboard focus
+	 * keeps it while a percent ticks and when another lecture is finished or added. When the
+	 * focused row's own lecture leaves the list, the focus goes to the line; when the whole list
+	 * goes, to the next control of the panel.
+	 */
+	private renderQueue(force = false): void {
+		if (!this.queueEl) return;
+		const now = Date.now();
+		if (!force && now - this.queueRenderedAt < 1000) return;
+		this.queueRenderedAt = now;
+		this.queueDirty = false;
+		const snapshot = this.plugin.waiting?.snapshot() ?? { rows: [], levels: null };
+		if (snapshot.rows.length === 0) {
+			if (this.queueEl.hasClass("is-hidden")) return;
+			const hadFocus = this.queueEl.contains(this.queueEl.ownerDocument.activeElement);
+			this.queueEl.addClass("is-hidden");
+			this.queueEl.open = false;
+			this.queueRowsEl.empty();
+			this.queueBuilt = "";
+			this.queueLineEl.setText("");
+			this.queueLiveEl.setText("");
+			// The list had the focus and is gone: not left on an element that is no longer shown.
+			if (hadFocus) this.focusAfterQueue();
+			return;
 		}
-		const count = waiting.count;
-		if (count === 0) return "";
-		const policy = batteryPolicy(this.plugin.settings);
-		// The battery is named only where its rules apply: on a computer without one, a lecture on
-		// the list waits for something else (Whisper that did not start).
-		return batteryRulesApply(policy, this.plugin.battery?.reading() ?? null) ? t("panel.waitingBattery", { lectures: lectureCount(count), above: policy.transcribeAbove, atLeast: policy.summaryAtLeast }) : t("panel.waiting", { lectures: lectureCount(count) });
+		this.queueEl.removeClass("is-hidden");
+		setTextIfChanged(this.queueLineEl, queueLine(snapshot, t));
+		// Only when the sentence changes: a ticking percent or minute count is never read out, and
+		// neither is a chunk that waits a moment for the live recording.
+		setTextIfChanged(this.queueLiveEl, queueLiveText(snapshot, t));
+		if (!this.queueEl.open) {
+			if (this.queueBuilt) {
+				this.queueRowsEl.empty();
+				this.queueBuilt = "";
+			}
+			return;
+		}
+		const signature = queueSignature(snapshot);
+		if (signature !== this.queueBuilt) {
+			const list = this.queueRowsEl;
+			let lostFocus = false;
+			reconcileRows<HTMLElement>(
+				{
+					rows: () => Array.from(list.children) as HTMLElement[],
+					keyOf: (li) => li.getAttribute("data-lecture") ?? "",
+					create: (row) => {
+						const li = list.createEl("li", { cls: "lc-queue-row", attr: { "data-lecture": rowKey(row) } });
+						const open = li.createEl("button", { cls: "lc-queue-open", attr: { type: "button" } });
+						open.addEventListener("click", () => this.openWaitingNote(row.path, open.textContent || row.label));
+						li.createSpan({ cls: "lc-queue-owed" });
+						li.createSpan({ cls: "lc-queue-state" });
+						return li;
+					},
+					place: (li, before) => list.insertBefore(li, before),
+					remove: (li) => {
+						if (li.contains(li.ownerDocument.activeElement)) lostFocus = true;
+						li.remove();
+					},
+				},
+				snapshot.rows,
+			);
+			// The lecture whose row had the focus has left the list: the focus stays with the list.
+			if (lostFocus) this.queueLineEl.focus();
+			this.queueBuilt = signature;
+		}
+		const items = Array.from(this.queueRowsEl.children);
+		snapshot.rows.forEach((row, index) => {
+			const li = items[index];
+			if (!li) return;
+			const open = li.querySelector<HTMLElement>(".lc-queue-open");
+			const owed = li.querySelector<HTMLElement>(".lc-queue-owed");
+			const state = li.querySelector<HTMLElement>(".lc-queue-state");
+			// A renamed course: the same lecture, the same element, another name.
+			if (open) {
+				setTextIfChanged(open, row.label);
+				const label = t("panel.queueOpenNote", { lecture: row.label });
+				if (open.getAttribute("aria-label") !== label) open.setAttribute("aria-label", label);
+			}
+			if (owed) setTextIfChanged(owed, owedText(row.owed, t));
+			if (state) setTextIfChanged(state, stateText(row.state, t));
+		});
+	}
+
+	/** A click on a waiting lecture's name: its note, or one sentence when the note is not there any more. */
+	private openWaitingNote(path: string, lecture: string): void {
+		if (this.plugin.vault.file(path)) void this.plugin.vault.open(path);
+		else new Notice(t("notice.waitingNoteGone", { lecture }), 8000);
+	}
+
+	/** Moves the focus to where Tab would have gone from the list: the first control after it that is shown. */
+	private focusAfterQueue(): void {
+		const controls = Array.from(this.contentEl.querySelectorAll<HTMLElement>("button, input, select, textarea, summary, a[href], [tabindex]"));
+		const next = controls.find(
+			(el) => (this.queueEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && !this.queueEl.contains(el) && el.tabIndex >= 0 && !el.hasAttribute("disabled") && el.closest(".is-hidden") === null,
+		);
+		next?.focus();
 	}
 
 	private rebuildTranscript(): void {
@@ -603,6 +733,11 @@ export class LectureView extends ItemView {
 		if (!markdown.trim()) return;
 		await MarkdownRenderer.render(this.app, markdown, this.summaryEl, this.plugin.session.target?.path ?? "", this);
 	}
+}
+
+/** Sets the text only when it differs, so the page (and a screen reader's live region) is not touched for nothing. */
+function setTextIfChanged(el: HTMLElement, text: string): void {
+	if (el.textContent !== text) el.setText(text);
 }
 
 function iconButton(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLButtonElement {

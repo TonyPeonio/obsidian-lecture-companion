@@ -164,6 +164,29 @@ export class VaultIO {
 		);
 	}
 
+	/**
+	 * Rewrites one section of a note that exists, from the note as it is at the moment of writing.
+	 * `change` is handed a reader of the note's sections and returns the new body of `heading`, or
+	 * null to leave the note as it is. Unlike `writeSection` this never creates a note: when none
+	 * is at the path, nothing is written and the answer is false. The look for the note and the
+	 * write are one step (nothing is awaited between them), so a note that is deleted, renamed or
+	 * moved meanwhile is not made again at its old path; a renamed note is written where it is
+	 * now. And the section is worked out from what `Vault.process` hands over, not from an earlier
+	 * read, so an edit made in between is kept. For everything written without the user having
+	 * asked for it just now (the waiting list).
+	 */
+	async rewriteSection(target: NoteTarget, heading: string, change: (section: (heading: string) => string | null) => string | null): Promise<boolean> {
+		const f = this.file(target.path);
+		if (!f) return false;
+		const parent = target.parentHeading;
+		await this.app.vault.process(f, (md) => {
+			const body = change((h) => (parent ? nestedSectionBody(md, parent, h) : sectionBody(md, h)));
+			if (body === null) return md;
+			return parent ? upsertNestedSection(md, parent, heading, body, "replace") : upsertSection(md, heading, body, "replace");
+		});
+		return true;
+	}
+
 	async readSection(target: NoteTarget, heading: string): Promise<string | null> {
 		const f = this.file(target.path);
 		if (!f) return null;

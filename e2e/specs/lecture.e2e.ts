@@ -130,6 +130,45 @@ describe("Lecture Companion in Obsidian", function () {
 		await browser.waitUntil(async () => (await select.getValue()) === "both", { timeout: 10_000, timeoutMsg: "the panel did not follow the setting" });
 	});
 
+	it("shows the lectures that wait as one line in the panel, a row each when unfolded, and nothing with an empty list", async function () {
+		type Waiting = { add(e: { path: string; course: string; date: string; owed: { transcript: boolean; slides: boolean; summary: boolean } }): void; summaryWritten(target: { path: string }, transcriptWhole: boolean): void; count: number };
+		type WithList = Lc & { waiting: Waiting; battery: { reading(): unknown }; refreshViews(): void };
+		const note = "Courses/Algo/2026-09-01.md";
+		await browser.waitUntil(() => exists(note), { timeout: 30_000 });
+		await browser.executeObsidianCommand("lecture-companion:open-panel");
+		const queue = await browser.$("details.lc-queue");
+		await queue.waitForExist({ timeout: 10_000 });
+		// Nothing waits: nothing is shown.
+		expect(await queue.isDisplayed()).toBe(false);
+
+		// One lecture that waits for its summary, on a battery too low for it: nothing is asked of
+		// Whisper or of a chat model, so the line stays as it is for as long as the test looks.
+		await browser.executeObsidian(({ app }, path) => {
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, WithList> } }).plugins.plugins["lecture-companion"];
+			plugin.battery.reading = () => ({ level: 0.3, charging: false });
+			plugin.waiting.add({ path, course: "Algo", date: "2026-09-01", owed: { transcript: false, slides: false, summary: true } });
+			plugin.refreshViews();
+		}, note);
+		const line = await browser.$("details.lc-queue > summary");
+		await browser.waitUntil(async () => (await queue.isDisplayed()) && (await line.getText()).includes("1 lecture waiting for battery"), { timeout: 10_000, timeoutMsg: "the panel shows no line for the waiting lecture" });
+		expect(await browser.$("details.lc-queue .lc-queue-row").isExisting()).toBe(false); // folded: no rows
+
+		await browser.executeObsidianCommand("lecture-companion:show-waiting");
+		const row = await browser.$("details.lc-queue .lc-queue-row");
+		await row.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the command did not unfold the list" });
+		expect(await (await row.$(".lc-queue-open")).getText()).toBe("Algo 2026-09-01");
+		expect(await (await row.$(".lc-queue-owed")).getText()).toContain("still to do: summary");
+		expect(await (await row.$(".lc-queue-state")).getText()).toBe("waiting for the battery to be at 80% or more");
+
+		// The summary is written by hand (as Summarize says it): the lecture waits no more, and the line is gone.
+		await browser.executeObsidian(({ app }, path) => {
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, WithList> } }).plugins.plugins["lecture-companion"];
+			plugin.waiting.summaryWritten({ path }, true);
+			plugin.refreshViews();
+		}, note);
+		await browser.waitUntil(async () => !(await queue.isDisplayed()), { timeout: 10_000, timeoutMsg: "the line stayed with an empty list" });
+	});
+
 	it("imports a note as a lecture", async function () {
 		await browser.executeObsidian(async ({ app, obsidian }) => {
 			const file = app.vault.getAbstractFileByPath("Inbox/class-notes.md");

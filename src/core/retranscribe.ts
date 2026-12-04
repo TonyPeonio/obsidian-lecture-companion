@@ -17,6 +17,11 @@ export interface GapFillDeps {
 	/** Called before each gap: its index and how many there are. */
 	onProgress?(index: number, total: number): void;
 	/**
+	 * Called while a stretch is transcribed, after each of its chunks: the stretch's index, how many
+	 * there are, the seconds of this stretch that are done, and its length in seconds.
+	 */
+	onStretchProgress?(index: number, total: number, doneSec: number, lengthSec: number): void;
+	/**
 	 * Stops the work: nothing more is sent to Whisper (the request in flight ends on its own), and
 	 * the stretch that was being transcribed is given back as far as it got, with a line for the rest.
 	 */
@@ -126,6 +131,14 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 				{
 					onSegments: (segs) => segments.push(...segs.map((s) => ({ ...s, start: s.start + offset, end: s.end + offset }))),
 					onGap: (g) => failed.push({ start: g.start + offset, end: g.end + offset }),
+					// A pass that sends nothing reports nothing when a second pass can follow it (the first
+					// one of a stretch that does not begin the recording): every chunk judged silent counts
+					// as done at once, and the stretch would read 100% for as long as the pass that really
+					// asks Whisper then takes. A first pass that does send something reports from its first
+					// chunk with speech on (`sent` is counted before the chunk is queued), and to its end.
+					onProgress: (p) => {
+						if (withHistory || from === 0 || sent > 0) deps.onStretchProgress?.(index, gaps.length, Math.min(p.transcribedSec, (to - from) / rate), (to - from) / rate);
+					},
 				},
 				{ sampleRate: rate },
 			);

@@ -151,6 +151,30 @@ export function nextRunnable(list: WaitingEntry[], allowed: Allowed, skip: (entr
 }
 
 /**
+ * The two kinds of work, which run side by side (0.6.0). "whisper": the transcript is filled in
+ * from the recording, then slides are matched and linked. "chat": the summary is written by the
+ * chat model. Each lane works on one lecture at a time, and a lecture is in one lane at a time.
+ */
+export type Lane = "whisper" | "chat";
+
+export const LANES: readonly Lane[] = ["whisper", "chat"];
+
+/**
+ * The lane a lecture is in now. Slides belong to the Whisper lane although they need no Whisper:
+ * they are matched against the transcript and linked into it, and the summary reads the Slides
+ * section, so the order transcript, slides, summary is kept for every lecture.
+ */
+export function laneOf(entry: WaitingEntry): Lane {
+	return entry.owed.transcript || entry.owed.slides ? "whisper" : "chat";
+}
+
+/** Whether this lane can do something for the lecture now (the same rules as `isRunnable`, per lane). */
+export function runnableIn(lane: Lane, entry: WaitingEntry, allowed: Allowed): boolean {
+	if (lane === "whisper") return entry.owed.transcript ? allowed.transcribe : entry.owed.slides;
+	return !entry.owed.transcript && !entry.owed.slides && entry.owed.summary && allowed.summarize;
+}
+
+/**
  * A note or a folder was renamed or moved: entries of that note, and of every note inside that
  * folder, follow it. `course` renames the course of the entries that moved (Rename a course).
  */

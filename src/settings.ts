@@ -130,6 +130,12 @@ export interface LectureCompanionSettings {
 	batterySummaryAtLeast: number;
 	/** A battery that is charging is not restricted, whatever its level. Off: the level decides, plugged in or not. */
 	batteryIgnoreWhenCharging: boolean;
+	// 0.6.0
+	/**
+	 * Lectures on the waiting list are finished while another lecture is being recorded or a file is
+	 * being transcribed (the live recording goes first). Off: the list waits until that has ended.
+	 */
+	catchUpWhileRecording: boolean;
 }
 
 export const DEFAULT_SETTINGS: LectureCompanionSettings = {
@@ -200,6 +206,7 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	batteryTranscribeAbove: 50,
 	batterySummaryAtLeast: 80,
 	batteryIgnoreWhenCharging: false,
+	catchUpWhileRecording: true,
 };
 
 /**

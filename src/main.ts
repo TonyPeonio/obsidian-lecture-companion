@@ -42,6 +42,8 @@ import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, describeBattery, isSummaryPlaceholder, type BatterySource } from "./core/battery";
 import { lectureCount, lectureLabel, type WaitingEntry } from "./core/waiting";
 import { WaitingRunner, type StepContext } from "./core/waiting-runner";
+import { waitingGates, type WaitingGates } from "./core/waiting-gates";
+import { ChatOwner } from "./core/chat-owner";
 import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
 import { migrateSettings, addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
@@ -83,11 +85,25 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** Set once start-up is through (after the look for a cut-off recording): from then on the waiting list is worked on. */
 	private waitingStarted = false;
 	/**
-	 * "Transcribe the missing parts" runs that the user started and that have not ended. While
-	 * there is one, the waiting list is not worked on: there is one Whisper, and a battery event
-	 * would otherwise start the background fill again beside the user's own, also on the same note.
+	 * Who may ask the chat model: everything the user starts takes it (`llm()`), the waiting list
+	 * borrows it (`backgroundLlm()`), so this plugin never has two requests with the model on the
+	 * list's account. Optional on purpose, like `battery`: without it nothing is shared or recalled.
 	 */
-	private manualFills = 0;
+	chatOwner?: ChatOwner;
+	/**
+	 * The notes "Transcribe the missing parts" is running on, for the runs the user started that
+	 * have not ended. While there is one, no transcript of the waiting list is filled (there is one
+	 * Whisper, and a battery event would otherwise start the background fill again beside the
+	 * user's own), and the notes named here are left alone entirely.
+	 */
+	private manualFillPaths: string[] = [];
+	/** What the waiting list is told about the user's own work (see core/waiting-gates). */
+	private gates: WaitingGates = waitingGates({
+		session: () => this.session,
+		journalTaken: () => this.journalTaken(),
+		manualFillPaths: () => this.manualFillPaths,
+		catchUpWhileRecording: () => this.settings.catchUpWhileRecording,
+	});
 	/** The plugin was unloaded: nothing is started and nothing is written any more. */
 	private unloaded = false;
 
@@ -470,7 +486,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				return true;
 			},
 		});
-		this.addCommand({ id: "show-waiting", name: t("cmd.showWaiting"), callback: () => new Notice(this.waitingSummary(), 12_000) });
+		this.addCommand({ id: "show-waiting", name: t("cmd.showWaiting"), callback: () => void this.showWaiting() });
 		this.addCommand({ id: "start-whisper-server", name: t("cmd.startServer"), callback: () => void this.startServer().catch((e: Error) => new Notice(e.message, 8000)) });
 		this.addCommand({ id: "stop-whisper-server", name: t("cmd.stopServer"), callback: () => this.server.stop() });
 		this.addCommand({ id: "agent-conventions", name: t("cmd.agentConventions"), callback: () => void this.syncAgentConventions(true) });
@@ -512,16 +528,19 @@ export default class LectureCompanionPlugin extends Plugin {
 		const monitor = new BatteryMonitor();
 		this.batteryMonitor = monitor;
 		this.battery = monitor;
+		const chatOwner = new ChatOwner();
+		this.chatOwner = chatOwner;
 		const waiting = new WaitingRunner({
 			store: this.vault.waitingStore(),
 			battery: () => monitor.reading(),
 			policy: () => batteryPolicy(this.settings),
-			busy: () => this.waitingMustWait(),
-			// A recording or file transcription into another note leaves this one alone, so the
-			// stretch that was in flight when it started may still be written. Until its note is
-			// known (the fill waits for that before it asks), and for everything else the user
-			// starts, every note counts as in use.
-			busyWith: (path) => this.waitingMustWait() && !(this.manualFills === 0 && this.session.isLive && this.session.target !== undefined && this.session.target.path !== path),
+			// Whether the list must leave everything alone, which notes the user's own work uses, and
+			// what the live recording asks of Whisper: all four are worked out in core/waiting-gates.
+			busy: () => this.gates.busy(),
+			busyWith: (path) => this.gates.busyWith(path),
+			targetPending: () => this.gates.targetPending(),
+			live: () => this.gates.live(),
+			chat: chatOwner,
 			noteExists: (path) => this.vault.file(path) !== null,
 			fillTranscript: async (entry, ctx) => {
 				const target = waitingTarget(entry);
@@ -542,6 +561,13 @@ export default class LectureCompanionPlugin extends Plugin {
 			commands: { transcript: t("cmd.retranscribeMissing"), summary: t("cmd.summarize") },
 		});
 		this.waiting = waiting;
+		// The user's request to the chat model has ended: a summary of the list that gave way to it
+		// (or waited for it) has its turn again.
+		this.register(
+			chatOwner.onFree(() => {
+				if (this.waitingStarted && !this.unloaded) waiting.nudge();
+			}),
+		);
 		// A falling battery stops background work at once; a rising one starts it (once start-up is through).
 		monitor.subscribe(() => {
 			if (this.waitingStarted) waiting.onBatteryChange();
@@ -554,17 +580,26 @@ export default class LectureCompanionPlugin extends Plugin {
 	}
 
 	/**
-	 * Whether the waiting list must leave everything alone for now: the user's own work is running
-	 * (a session, or a gap fill started by hand), or the recording journal's slot is taken. That
-	 * slot is empty unless a recording is open, is being saved by an unload, or was cut off and has
-	 * not been dealt with yet (the look is put off by half a minute after a quick restart), and
-	 * such a recording owns its note until then. A fourth case does not count: the slot is still
-	 * this session's own although the session is not busy, which is a Stop that failed. Nothing
-	 * writes that note until the next Record (which makes the list give way, and deals with the
-	 * entry) or a restart, and the list would otherwise stand still until then.
+	 * Whether the waiting list must leave everything alone for now: the recording journal's slot is
+	 * taken by a recording that is not this session's, or a session is live and "Catch up while
+	 * recording" is off. What else the user does (a recording into another note, a summary or gap
+	 * fill by hand) holds back only the work it touches: see core/waiting-gates.
 	 */
 	private waitingMustWait(): boolean {
-		if (this.session.isBusy || this.manualFills > 0) return true;
+		return this.gates.busy();
+	}
+
+	/**
+	 * Whether the recording journal's slot is taken by a recording that is not this session's own.
+	 * The slot is empty unless a recording is open, is being saved by an unload, or was cut off and
+	 * has not been dealt with yet (the look is put off by half a minute after a quick restart), and
+	 * such a recording owns its note until then. One case does not count: the slot is this
+	 * session's own, which is a recording that runs (its note is kept free by `busyWith`) or a Stop
+	 * that failed. Nothing writes the note of a failed Stop until the next Record (which deals with
+	 * the entry, with the list held back meanwhile) or a restart, and the list would otherwise
+	 * stand still until then.
+	 */
+	private journalTaken(): boolean {
 		if (this.session.ownsJournal) return false;
 		try {
 			return this.vault.journal().read() !== null;
@@ -600,14 +635,30 @@ export default class LectureCompanionPlugin extends Plugin {
 		// Resolves when the work has really ended, also when a run was already in progress. Nothing
 		// is said when it was cancelled (a recording, a gap fill by hand): then more could be done.
 		// Nor while a later pass is at work (the command was run twice): `lastRunCancelled` is then
-		// that pass's, and the later call says what is true once it has ended.
+		// that pass's, and the later call says what is true once it has ended. Nor when what is left
+		// waits for the user's own work and is owed still (`owesNow`): the first notice has said
+		// that it goes on by itself, and "nothing more could be done" would say the opposite.
 		void waiting.run(true).then((finished) => {
 			const left = waiting.count;
-			if (finished === 0 && left > 0 && !waiting.isRunning && !this.waitingMustWait() && !waiting.lastRunCancelled) new Notice(t("notice.stillWaiting", { lectures: lectureCount(left) }), 10_000);
+			if (finished === 0 && left > 0 && !waiting.isRunning && !this.waitingMustWait() && !waiting.lastRunCancelled && !waiting.owesNow) new Notice(t("notice.stillWaiting", { lectures: lectureCount(left) }), 10_000);
 		});
 	}
 
-	/** One sentence on the battery and the lectures that wait, for "Show lectures waiting for battery". */
+	/**
+	 * "Show lectures waiting for battery": opens the panel with its list of waiting lectures
+	 * unfolded. With nothing waiting, or where there is no panel to open, the one notice says it.
+	 */
+	private async showWaiting(): Promise<void> {
+		if ((this.waiting?.count ?? 0) === 0) {
+			new Notice(this.waitingSummary(), 12_000);
+			return;
+		}
+		const view = await this.activateView().catch(() => null);
+		if (view) view.showQueue();
+		else new Notice(this.waitingSummary(), 12_000);
+	}
+
+	/** One sentence on the battery and the lectures that wait: the notice of "Show lectures waiting for battery" when there is no list to show. */
 	waitingSummary(): string {
 		const list = this.waiting?.list() ?? [];
 		const battery = `Battery: ${describeBattery(this.battery?.reading() ?? null)}.`;
@@ -643,18 +694,29 @@ export default class LectureCompanionPlugin extends Plugin {
 			if (transcript && !existing) {
 				if (this.courses.length === 0) await this.refreshCourses();
 				const canvasCourse = this.canvasCourseFor(course);
+				// A recording that is starting says first which note it goes into: until then every
+				// note counts as in use, and this step would be put off for nothing.
+				await this.session.targetSettled();
 				if (canvasCourse && ctx.canWrite()) {
 					await this.matcher.run({ canvasCourse, course, date: entry.date || toISODate(), target, transcript, windowOnly: false, mode, replace: false, noPicker: true, canWrite: () => ctx.canWrite() });
 				}
 			}
 		}
+		await this.session.targetSettled();
 		if (this.settings.alignSlides && ctx.canWrite()) await this.alignSlidesInNote(target, false);
 	}
 
 	/** Puts "no summary yet" back where the note still says a summary is coming and none will be written. */
 	private async clearSummaryPlaceholder(target: NoteTarget, ctx: StepContext): Promise<void> {
 		if (!ctx.canWrite()) return;
-		if (isSummaryPlaceholder((await this.vault.readSection(target, SECTION_SUMMARY)) ?? "")) await this.vault.writeSection(target, SECTION_SUMMARY, "_No summary yet._", "replace");
+		// One step that never makes a note (nothing is awaited between the check and the write): a
+		// note deleted or renamed meanwhile is not created again holding only a Summary section.
+		try {
+			await this.vault.rewriteSection(target, SECTION_SUMMARY, (section) => (isSummaryPlaceholder(section(SECTION_SUMMARY) ?? "") ? "_No summary yet._" : null));
+		} catch (err) {
+			// The note went away while it was being written: nothing to clear, and not an error.
+			if (this.vault.file(target.path)) throw err;
+		}
 	}
 
 	/** Appends the conventions block to AGENT.md when the setting is on and the note exists. */
@@ -707,8 +769,19 @@ export default class LectureCompanionPlugin extends Plugin {
 		}
 	}
 
-	/** The chat server for summaries, flashcards, catch-up, review notes and translation. */
+	/**
+	 * The chat server for everything the user starts: summaries, flashcards, catch-up, review notes,
+	 * translation, the test in the settings. Each request takes the chat model for as long as it
+	 * runs, and a summary the waiting list is writing at that moment is cancelled first (it is
+	 * written again afterwards): see core/chat-owner.
+	 */
 	llm(): ChatClient {
+		const client = this.backgroundLlm();
+		return this.chatOwner ? this.chatOwner.forUser(client) : client;
+	}
+
+	/** The same chat server for the waiting list's summaries, which borrow the model instead of taking it. */
+	backgroundLlm(): ChatClient {
 		return this.settings.llmProvider === "openai" ? this.openai : this.ollama;
 	}
 
@@ -1016,8 +1089,8 @@ export default class LectureCompanionPlugin extends Plugin {
 		const newDir = `${root}/${safeFileName(to)}`;
 		// A lecture of this course is being finished in the background: its note is being written
 		// to, and it must not move under that. The work is short; the user tries again.
-		const inWork = this.waiting?.current?.entry;
-		if (inWork && (inWork.course.toLowerCase() === from.toLowerCase() || this.waiting?.isWorkingUnder(oldDir))) throw new Error("A lecture of this course is being finished in the background right now. Try again in a moment.");
+		const inWork = this.waiting?.working ?? [];
+		if (inWork.some(({ entry }) => entry.course.toLowerCase() === from.toLowerCase()) || this.waiting?.isWorkingUnder(oldDir)) throw new Error("A lecture of this course is being finished in the background right now. Try again in a moment.");
 		const folder = this.app.vault.getAbstractFileByPath(oldDir);
 		if (oldDir.toLowerCase() !== newDir.toLowerCase() && this.app.vault.getAbstractFileByPath(newDir)) throw new Error(`${newDir} already exists.`);
 		if (folder instanceof TFolder) {
@@ -1236,16 +1309,27 @@ export default class LectureCompanionPlugin extends Plugin {
 		return buildVocabulary({ names: names.filter(Boolean), defined, slideText: calloutText });
 	}
 
-	/** Adds slide links to the note's transcript paragraphs (see core/align). Returns how many. */
+	/**
+	 * Adds slide links to the note's transcript paragraphs (see core/align). Returns how many.
+	 * The note is read and written in one step and is never created: the waiting list calls this
+	 * right after it asked whether it may write, and a note that is deleted or renamed in that
+	 * moment must not be made again at its old path from a transcript read earlier.
+	 */
 	async alignSlidesInNote(target: NoteTarget, verbose: boolean): Promise<number> {
-		const transcript = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
-		const slides = (await this.vault.readSection(target, SECTION_SLIDES)) ?? "";
-		if (!/--- (?:Page|Slide) \d+ ---/.test(slides)) {
+		const found: { links: number | null } = { links: null };
+		await this.vault.rewriteSection(target, SECTION_TRANSCRIPT, (section) => {
+			const transcript = section(SECTION_TRANSCRIPT) ?? "";
+			const slides = section(SECTION_SLIDES) ?? "";
+			if (!/--- (?:Page|Slide) \d+ ---/.test(slides)) return null;
+			const aligned = alignTranscriptToSlides(transcript, slides);
+			found.links = aligned.links;
+			return aligned.text.trim() !== transcript.trim() ? aligned.text : null;
+		});
+		const links = found.links;
+		if (links === null) {
 			if (verbose) new Notice("No slide text in this note's Slides section to link to (attach a PDF or PowerPoint deck first).", 8000);
 			return 0;
 		}
-		const { text, links } = alignTranscriptToSlides(transcript, slides);
-		if (text.trim() !== transcript.trim()) await this.vault.writeSection(target, SECTION_TRANSCRIPT, text, "replace");
 		if (verbose) new Notice(links ? `${links} transcript paragraph${links === 1 ? "" : "s"} linked to the slide being discussed.` : "No paragraph matched a slide closely enough to link.", 6000);
 		return links;
 	}
@@ -1461,11 +1545,12 @@ export default class LectureCompanionPlugin extends Plugin {
 	 */
 	async retranscribeMissing(target: NoteTarget, onStatus?: (m: string) => void, background?: StepContext): Promise<GapFillResult> {
 		if (background) return this.fillMissing(target, onStatus, background);
-		// Run by hand, it is the user's own request: the battery is not looked at, and lectures
-		// being finished in the background give way (there is one Whisper, and it does one thing at
-		// a time). Counted before the interrupt, and for as long as this runs: the run that is
-		// cancelled already sees the user's work, and no battery event starts another beside it.
-		this.manualFills++;
+		// Run by hand, it is the user's own request: the battery is not looked at, and a transcript
+		// being filled in the background gives way (there is one Whisper, and it does one thing at a
+		// time; the stretch it had in flight is kept unless it is in this very note). Summaries of
+		// other notes go on. Said before the interrupt, and for as long as this runs: the work that is
+		// cancelled already sees the user's, and no battery event starts another fill beside it.
+		this.manualFillPaths.push(target.path);
 		this.waiting?.interrupt();
 		try {
 			const result = await this.fillMissing(target, onStatus);
@@ -1474,9 +1559,10 @@ export default class LectureCompanionPlugin extends Plugin {
 			if (!this.unloaded && this.vault.file(target.path) && !hasGaps((await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "")) this.waiting?.transcriptWritten(target);
 			return result;
 		} finally {
-			this.manualFills--;
-			// The user's work is done: lectures that wait have their turn again (the battery is looked at there).
-			if (!this.unloaded && this.manualFills === 0 && this.waitingStarted) void this.waiting?.run();
+			const at = this.manualFillPaths.indexOf(target.path);
+			if (at >= 0) this.manualFillPaths.splice(at, 1);
+			// The user's work is done: lectures that gave way to it have their turn again (the battery is looked at there).
+			if (!this.unloaded && this.waitingStarted) this.waiting?.nudge();
 		}
 	}
 
@@ -1511,21 +1597,34 @@ export default class LectureCompanionPlugin extends Plugin {
 				// For the waiting list, this is the step that is counted against the lecture while it
 				// lasts: the whole recording is in memory here, and if that kills the window the next
 				// start must find it counted. Only this step, not the transcription that follows.
-				return background?.decoding ? background.decoding(decode) : decode();
+				// The list is told the file's size first (known without reading it): while a recording
+				// runs it does not let a long one be decoded, because a window that dies here would
+				// take that recording with it. The fill is then cancelled and waits for its end.
+				return background?.decoding ? background.decoding(decode, file.stat.size) : decode();
 			},
 			transcribe: async (wav, request) => {
+				// For the waiting list: the live recording goes first. This waits while a live chunk is
+				// queued or with Whisper, or the live transcript is behind, and ends the fill (with the
+				// signal cancelled) when Whisper is not to be shared at all. See `whisperTurn`.
+				await background?.turn?.();
 				stillWanted();
 				const baseUrl = await this.server.ensureRunning();
 				stillWanted();
-				const res = await transcribeWav(this.http, baseUrl, wav, {
-					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
-					prompt: requestPrompt(vocab, request),
-					language: settings.language === "auto" ? undefined : settings.language,
-				});
+				const send = (): ReturnType<typeof transcribeWav> =>
+					transcribeWav(this.http, baseUrl, wav, {
+						// `plain`: the first answer looped or repeated the prompt, so this request carries none.
+						prompt: requestPrompt(vocab, request),
+						language: settings.language === "auto" ? undefined : settings.language,
+					});
+				// For the waiting list the request itself is timed: a live chunk that is cut meanwhile
+				// waits for it, and one that took too long is the last one sent beside a recording.
+				const res = await (background?.timed ? background.timed(send) : send());
 				this.server.touch();
 				return res;
 			},
 			onProgress: (index, total) => onStatus?.(`Transcribing missing part ${index + 1} of ${total}…`),
+			// For the panel's list of waiting lectures: how far the stretch in progress is.
+			onStretchProgress: (index, total, doneSec, lengthSec) => background?.progress?.({ part: index + 1, parts: total, doneSec, totalSec: lengthSec }),
 			signal,
 			// Each stretch goes into the note as soon as it is done: a lecture recorded on a low battery
 			// has many of them (or one very long one), and work that is interrupted keeps what was finished.
@@ -1539,9 +1638,21 @@ export default class LectureCompanionPlugin extends Plugin {
 					unwritten++;
 					return;
 				}
-				// Read again: the note may have been edited while Whisper worked.
-				const now = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
-				await this.vault.writeSection(target, SECTION_TRANSCRIPT, applyGapFills(now, [fill]), "replace");
+				// The fill is put into the transcript as the note holds it at the moment of writing (it
+				// may have been edited while Whisper worked), and only into a note that is there: asked
+				// above, and looked for once more in the same step as the write, with nothing awaited in
+				// between. A note deleted or renamed in that moment is not made again at the old path.
+				let written = false;
+				try {
+					written = await this.vault.rewriteSection(target, SECTION_TRANSCRIPT, (section) => {
+						const now = section(SECTION_TRANSCRIPT);
+						return now === null ? null : applyGapFills(now, [fill]);
+					});
+				} catch (err) {
+					// The note went away while it was being written: not written, and not an error.
+					if (this.vault.file(target.path)) throw err;
+				}
+				if (!written) unwritten++;
 			},
 		});
 		// What was transcribed but not written is not done: the lines are still in the note.
@@ -1556,10 +1667,17 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (chunks.length === 0) throw new Error(t("notice.noTranscript"));
 		const language = this.settings.translateLanguage.trim() || "English";
 		const out: string[] = [];
-		for (const [i, chunk] of chunks.entries()) {
-			onStatus?.(`Translating to ${language}: part ${i + 1} of ${chunks.length}…`);
-			const text = await this.llm().chat({ model: this.chatModel(), messages: buildTranslateMessages(language, chunk), options: { num_ctx: this.settings.numCtx, temperature: 0.1 }, keep_alive: "10m", think: false });
-			out.push(cleanTranslation(stripThinkTags(text)));
+		// One request per part: the chat model is held for all of them, so that a summary of the
+		// waiting list does not slip in between two parts.
+		const releaseModel = this.chatOwner?.hold();
+		try {
+			for (const [i, chunk] of chunks.entries()) {
+				onStatus?.(`Translating to ${language}: part ${i + 1} of ${chunks.length}…`);
+				const text = await this.llm().chat({ model: this.chatModel(), messages: buildTranslateMessages(language, chunk), options: { num_ctx: this.settings.numCtx, temperature: 0.1 }, keep_alive: "10m", think: false });
+				out.push(cleanTranslation(stripThinkTags(text)));
+			}
+		} finally {
+			releaseModel?.();
 		}
 		const heading = translatedHeading(language);
 		await this.vault.writeSection(target, heading, out.filter(Boolean).join("\n\n"), "replace");

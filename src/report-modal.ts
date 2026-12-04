@@ -75,6 +75,7 @@ function diagnosticSettings(plugin: LectureCompanionPlugin): Record<string, unkn
 		batteryTranscribeAbove: s.batteryTranscribeAbove,
 		batterySummaryAtLeast: s.batterySummaryAtLeast,
 		batteryIgnoreWhenCharging: s.batteryIgnoreWhenCharging,
+		catchUpWhileRecording: s.catchUpWhileRecording,
 	};
 }
 

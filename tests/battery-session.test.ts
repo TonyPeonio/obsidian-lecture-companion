@@ -12,9 +12,14 @@ import { parseOpenRecording, recoverInterrupted, type AudioSink, type RecordingJ
 import { looksLikeError } from "../src/core/report";
 import { applyGapFills, fillGaps, type GapFillResult } from "../src/core/retranscribe";
 import { gapLine, hasGaps } from "../src/core/transcript";
+import { abortError } from "../src/core/abort";
+import { ChatOwner } from "../src/core/chat-owner";
 import { parseWaitingList, type WaitingEntry } from "../src/core/waiting";
-import { RETRY_PAUSE_MS, WaitingRunner, type StepContext, type WaitingRunnerDeps } from "../src/core/waiting-runner";
+import { waitingGates } from "../src/core/waiting-gates";
+import { LIVE_DECODE_MAX_BYTES, RETRY_PAUSE_MS, WaitingRunner, type StepContext, type WaitingRunnerDeps } from "../src/core/waiting-runner";
+import { queueLine, queueLiveText, type Translate } from "../src/core/waiting-view";
 import { transcribeWav } from "../src/core/whisper/client";
+import { translate } from "../src/i18n";
 import type LectureCompanionPlugin from "../src/main";
 import type { LectureRecorder, RecorderCallbacks, RecorderOptions } from "../src/recorder";
 import { pluginLog } from "../src/report-modal";
@@ -22,6 +27,7 @@ import { LectureSession } from "../src/session";
 import { DEFAULT_SETTINGS, type LectureCompanionSettings } from "../src/settings";
 
 const RATE = 16000;
+const tr: Translate = (key, vars) => translate("en", key, vars);
 const NOTE = "Courses/Bio/2026-11-18.md";
 const SKELETON = "## Summary\n\n_No summary yet._\n\n## Transcript\n\n_No transcript yet._\n";
 /** Long enough that twelve of them are a transcript worth summarizing. */
@@ -113,8 +119,21 @@ class World {
 	notices: string[] = [];
 	steps: string[] = [];
 	clock = 1_000_000;
-	/** As in main.ts: "Transcribe the missing parts" runs the user started that have not ended. */
-	manualFills = 0;
+	/** As in main.ts: the notes "Transcribe the missing parts" runs on, for the runs the user started that have not ended. */
+	manualFillPaths: string[] = [];
+	/** As in main.ts: the one owner of the chat model, shared by the session and every runner of this world. */
+	chatOwner = new ChatOwner();
+	/** Requests that are with the chat model at this moment, and the most there ever were at once. */
+	chatsInFlight = 0;
+	maxChatsInFlight = 0;
+	/** The chat model's answer to its n-th request. A test makes it slow. */
+	chat: (n: number) => Promise<string> = async () => "### In one sentence\nA lecture about cells.";
+	/** Background chunks that were sent to Whisper while a chunk of the live recording was waiting or with it. */
+	backgroundBesideLive = 0;
+	/** Requests to Whisper made by the list's transcript fill (the live recording's are the rest of `httpCalls`). */
+	backgroundCalls = 0;
+	/** The note a session's recording goes into. */
+	sessionNote = NOTE;
 	/** A test holds this open: a session that starts waits here, before its note is known (as on a slow course list). */
 	aliasGate: Promise<void> = Promise.resolve();
 	/** The chat model does not answer this many times. */
@@ -125,6 +144,10 @@ class World {
 	recording: Float32Array = tone(60);
 	/** Reading and decoding the recording (main.ts: readBinary, then decodeAudioFile). A test makes it slow, or fail. */
 	decode: () => Promise<Float32Array> = async () => this.recording;
+	/** The size of the recording's file, which main.ts tells the list before it reads it: a minute at 48 kbit/s. A test makes it a whole lecture. */
+	recordingBytes = 360_000;
+	/** How often the recording was read and decoded. */
+	decodes = 0;
 	whisper: (n: number) => Promise<{ status: number; text: string }> = async (n) => ({ status: 200, text: JSON.stringify({ text: ` Part ${n} ${WORDS}.`, segments: [{ start: 0, end: 2, text: ` Part ${n} ${WORDS}.` }] }) });
 	session?: LectureSession;
 	runner!: WaitingRunner;
@@ -146,6 +169,15 @@ class World {
 		writeSection: async (target: { path: string }, heading: string, body: string, mode: "append" | "replace") => {
 			if (this.writeFails(target.path, heading)) throw new Error("EBUSY: the note could not be written");
 			this.notes.set(target.path, upsertSection(this.notes.get(target.path) ?? "", heading, body, mode));
+		},
+		// As the real one (VaultIO.rewriteSection, tested on its own in tests/vault.test.ts): one step, and never a new note.
+		rewriteSection: async (target: { path: string }, heading: string, change: (section: (heading: string) => string | null) => string | null) => {
+			const md = this.notes.get(target.path);
+			if (md === undefined) return false;
+			if (this.writeFails(target.path, heading)) throw new Error("EBUSY: the note could not be written");
+			const body = change((h) => sectionBody(md, h));
+			if (body !== null) this.notes.set(target.path, upsertSection(md, heading, body, "replace"));
+			return true;
 		},
 		attachmentPath: async (name: string) => `Courses/Bio/attachments/${name}`,
 		createBinary: async (path: string, data: ArrayBuffer) => {
@@ -170,6 +202,15 @@ class World {
 		return { status: res.status, headers: {}, text: res.text, arrayBuffer: new ArrayBuffer(0) };
 	};
 
+	/** As main.ts (clearSummaryPlaceholder): one step that never makes a note; a write that fails because the note went away is not an error. */
+	async clearSummaryPlaceholder(path: string): Promise<void> {
+		try {
+			await this.vault.rewriteSection({ path }, SECTION_SUMMARY, (section) => (isSummaryPlaceholder(section(SECTION_SUMMARY) ?? "") ? "_No summary yet._" : null));
+		} catch (err) {
+			if (this.notes.has(path)) throw err;
+		}
+	}
+
 	/** What main.ts gives the runner, with the fakes in place of Obsidian (the gap fill itself is the real one). */
 	runnerDeps(): WaitingRunnerDeps {
 		return {
@@ -181,9 +222,13 @@ class World {
 			},
 			battery: () => this.battery.reading(),
 			policy: () => batteryPolicy(this.settings),
-			busy: () => this.mustWait(),
-			// As in main.ts: only a recording (or file transcription) known to go into another note leaves this one free.
-			busyWith: (path) => this.mustWait() && !(this.manualFills === 0 && this.session?.isLive === true && this.session.target !== undefined && this.session.target.path !== path),
+			// As in main.ts: the four answers about the user's own work come from core/waiting-gates,
+			// read from the real session; only the journal check and the list of gap fills are the fakes'.
+			busy: () => this.gates.busy(),
+			busyWith: (path) => this.gates.busyWith(path),
+			targetPending: () => this.gates.targetPending(),
+			live: () => this.gates.live(),
+			chat: this.chatOwner,
 			noteExists: (path) => this.notes.has(path),
 			fillTranscript: (entry, ctx) => this.fillTranscript(entry, ctx),
 			matchSlides: async () => {
@@ -198,16 +243,60 @@ class World {
 			notify: (message) => this.notices.push(message),
 			commands: { transcript: "Transcribe the missing parts", summary: "Summarize this lecture note" },
 			now: () => this.clock,
+			// A background chunk that waits for the live recording looks again after 2 ms here, not after
+			// half a second. The clock stands still, so no wait runs out of patience in these tests.
+			sleep: () => new Promise((resolve) => setTimeout(resolve, 2)),
 		};
 	}
 
 	/**
-	 * main.ts's waitingMustWait: the user's own work runs, or a recording still has the journal's
-	 * slot. Not a slot this session still owns while it is not busy: that is a Stop that failed.
+	 * What main.ts builds: the answers about the user's own work. main.ts's journalTaken: a
+	 * recording that is not this session's still has the journal's slot (a slot this session owns
+	 * does not count: that is its own recording, or a Stop that failed).
 	 */
-	mustWait(): boolean {
-		return (this.session?.isBusy ?? false) || this.manualFills > 0 || (this.journalStored !== null && this.session?.ownsJournal !== true);
-	}
+	gates = waitingGates({
+		session: () => this.session,
+		journalTaken: () => this.journalStored !== null && this.session?.ownsJournal !== true,
+		manualFillPaths: () => this.manualFillPaths,
+		catchUpWhileRecording: () => this.settings.catchUpWhileRecording,
+	});
+
+	/** The chat server itself (main.ts's backgroundLlm): it counts what is with it, and a request that is cancelled ends as fetch ends it. */
+	private chatServer = {
+		baseUrl: "http://127.0.0.1:2",
+		version: async () => "fake",
+		listModels: async () => [],
+		chat: async (req: { signal?: AbortSignal }): Promise<string> => {
+			this.chats++;
+			const n = this.chats;
+			if (this.chatFailures > 0) {
+				this.chatFailures--;
+				throw new Error("the chat model is not reachable");
+			}
+			this.chatsInFlight++;
+			this.maxChatsInFlight = Math.max(this.maxChatsInFlight, this.chatsInFlight);
+			// A request leaves the model once: when it is answered, or at the moment it is cancelled
+			// (the connection is closed then; nothing of it is waited for).
+			let counted = true;
+			const left = (): void => {
+				if (counted) this.chatsInFlight--;
+				counted = false;
+			};
+			try {
+				return await new Promise<string>((resolve, reject) => {
+					const cancelled = (): void => {
+						left();
+						reject(abortError());
+					};
+					if (req.signal?.aborted) cancelled();
+					req.signal?.addEventListener("abort", cancelled);
+					this.chat(n).then(resolve, reject);
+				});
+			} finally {
+				left();
+			}
+		},
+	};
 
 	/** main.ts's retranscribeMissing, on the fakes. */
 	private async fillTranscript(entry: WaitingEntry, ctx: StepContext): Promise<GapFillResult | null> {
@@ -219,12 +308,27 @@ class World {
 		const result = await fillGaps(section, {
 			sampleRate: RATE,
 			chunker: { maxChunkSec: 5 },
-			// As in main.ts: the decode, and only the decode, is what the runner counts while it lasts.
-			loadAudio: () => (ctx.decoding ? ctx.decoding(() => this.decode()) : this.decode()),
-			transcribe: async (wav) => {
-				if (this.serverFails) throw new Error("whisper-server is not installed");
-				return transcribeWav(this.http as never, "http://127.0.0.1:1", wav, {});
+			// As in main.ts: the decode, and only the decode, is what the runner counts while it lasts,
+			// and the runner is told the file's size before anything is read.
+			loadAudio: () => {
+				const decode = (): Promise<Float32Array> => {
+					this.decodes++;
+					return this.decode();
+				};
+				return ctx.decoding ? ctx.decoding(decode, this.recordingBytes) : decode();
 			},
+			transcribe: async (wav) => {
+				// As in main.ts: the live recording goes first.
+				await ctx.turn?.();
+				if (this.serverFails) throw new Error("whisper-server is not installed");
+				const live = this.session?.isLive ? this.session.progress : undefined;
+				if (live && (live.queued > 0 || live.busy)) this.backgroundBesideLive++;
+				this.backgroundCalls++;
+				// As in main.ts: the request itself is what the runner times.
+				const send = (): ReturnType<typeof transcribeWav> => transcribeWav(this.http as never, "http://127.0.0.1:1", wav, {});
+				return ctx.timed ? ctx.timed(send) : send();
+			},
+			onStretchProgress: (index, total, doneSec, lengthSec) => ctx.progress?.({ part: index + 1, parts: total, doneSec, totalSec: lengthSec }),
 			signal: ctx.signal,
 			onFill: async (fill) => {
 				// As in main.ts: a session that is starting says first which note it goes into.
@@ -233,8 +337,12 @@ class World {
 					unwritten++;
 					return;
 				}
-				const now = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
-				await this.vault.writeSection(target, SECTION_TRANSCRIPT, applyGapFills(now, [fill]), "replace");
+				// As in main.ts: into the note as it is at the moment of writing, and only into one that is there.
+				const written = await this.vault.rewriteSection(target, SECTION_TRANSCRIPT, (section) => {
+					const now = section(SECTION_TRANSCRIPT);
+					return now === null ? null : applyGapFills(now, [fill]);
+				});
+				if (!written) unwritten++;
 			},
 		});
 		if (unwritten > 0) result.aborted = true;
@@ -246,6 +354,8 @@ class World {
 		this.runner = new WaitingRunner(this.runnerDeps());
 		// As in main.ts: the battery wakes the runner, and stops it.
 		this.battery.subscribe(() => this.runner.onBatteryChange());
+		// As in main.ts: when the user's request to the chat model has ended, the list has its turn again.
+		this.chatOwner.onFree(() => this.runner.nudge());
 		const fake = {
 			settings: this.settings,
 			vault: this.vault,
@@ -258,8 +368,8 @@ class World {
 			},
 			learnCourseAlias: async () => this.aliasGate,
 			ensureLectureNote: async () => {
-				if (!this.notes.has(NOTE)) this.notes.set(NOTE, SKELETON);
-				return { path: NOTE };
+				if (!this.notes.has(this.sessionNote)) this.notes.set(this.sessionNote, SKELETON);
+				return { path: this.sessionNote };
 			},
 			courseVocabulary: async () => [],
 			server: { ensureRunning: async () => "http://127.0.0.1:1", touch: () => undefined },
@@ -271,16 +381,10 @@ class World {
 			recoverInterruptedRecording: async (force = false) => {
 				await recoverInterrupted(this.journal, { fileSize: this.vault.fileSize, readSection: this.vault.readSection, writeSection: (t, h, b) => this.vault.writeSection(t, h, b, "replace"), removeFile: this.vault.removeFile }, Date.now(), { force });
 			},
-			llm: () => ({
-				chat: async () => {
-					this.chats++;
-					if (this.chatFailures > 0) {
-						this.chatFailures--;
-						throw new Error("the chat model is not reachable");
-					}
-					return "### In one sentence\nA lecture about cells.";
-				},
-			}),
+			// As in main.ts: what the user starts takes the chat model, the list borrows it.
+			chatOwner: this.chatOwner,
+			llm: () => this.chatOwner.forUser(this.chatServer),
+			backgroundLlm: () => this.chatServer,
 			chatModel: () => "fake-model",
 			noteKind: () => "lecture",
 			seriesOfNote: async () => "Bio",
@@ -790,6 +894,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 
 	it("gives way to a recording that starts: Record works at once, nothing more is asked of Whisper, and the stretch in flight is kept", async () => {
 		const world = new World();
+		world.settings.catchUpWhileRecording = false; // the list waits for recordings, as up to 0.5.1
 		const recorder = new FakeRecorder();
 		const session = world.start(recorder);
 		world.battery.set(90);
@@ -851,6 +956,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 	it("an answer that comes back before the new recording's note is known waits for it: kept for another note, not written into the same one", async () => {
 		for (const same of [false, true]) {
 			const world = new World();
+			world.settings.catchUpWhileRecording = false; // the list waits for recordings, as up to 0.5.1
 			const session = world.start(new FakeRecorder());
 			world.battery.set(90);
 			const filled = same ? NOTE : "Courses/Bio/2026-11-11.md";
@@ -886,6 +992,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 
 	it("a start that fails before its note is known does not hold the answer back, or throw it away", async () => {
 		const world = new World();
+		world.settings.catchUpWhileRecording = false; // the list waits for recordings, as up to 0.5.1
 		const session = world.start(new FakeRecorder());
 		world.battery.set(90);
 		world.waitingLecture();
@@ -941,21 +1048,32 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		}
 	});
 
-	it("stays away while a gap fill the user started runs, and has its turn when it has ended", async () => {
+	// Twice: left to itself, and with "Catch up waiting lectures now" run while the gap fill is at
+	// work. The command does not start anything beside it either; but what was asked for "now" is
+	// owed when the fill has ended, so the summary is then written at 61% too.
+	it.each([
+		{ asked: false, name: "the summary waits for 80%" },
+		{ asked: true, name: "asked for “now” meanwhile, the summary is written too" },
+	])("stays away while a gap fill the user started runs, and has its turn when it has ended: $name", async ({ asked }) => {
 		const world = new World();
 		world.start(new FakeRecorder());
 		world.battery.set(60);
 		world.waitingLecture();
-		world.manualFills = 1; // main.ts counts "Transcribe the missing parts" from before its interrupt to its end
+		world.manualFillPaths = [NOTE]; // main.ts names the note of "Transcribe the missing parts" from before its interrupt to its end
 		world.battery.set(61); // on the charger there is a battery event for every percent
 		expect(world.runner.isRunning).toBe(false);
 		expect(await world.runner.run()).toBe(0);
-		expect(await world.runner.run(true)).toBe(0);
+		if (asked) expect(await world.runner.run(true)).toBe(0);
 		expect(world.steps).toEqual([]);
-		world.manualFills = 0;
+		world.manualFillPaths = [];
 		await world.runner.run();
-		expect(world.steps).toEqual(["transcript", "slides"]);
-		expect(world.waiting()).toMatchObject([{ owed: { transcript: false, slides: false, summary: true } }]);
+		if (asked) {
+			expect(world.steps).toEqual(["transcript", "slides", "summary"]);
+			expect(world.waiting()).toEqual([]);
+		} else {
+			expect(world.steps).toEqual(["transcript", "slides"]);
+			expect(world.waiting()).toMatchObject([{ owed: { transcript: false, slides: false, summary: true } }]);
+		}
 	});
 
 	it("stays away while a cut-off recording still has the journal's slot, and runs once it has been dealt with", async () => {
@@ -1435,7 +1553,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 			summarize: async (entry, ctx) => {
 				const written = await deps.summarize(entry, ctx);
 				// As main.ts does when nothing was written.
-				if (written === false) await world.vault.writeSection({ path: entry.path }, SECTION_SUMMARY, "_No summary yet._", "replace");
+				if (written === false) await world.clearSummaryPlaceholder(entry.path);
 				return written;
 			},
 		});
@@ -1444,6 +1562,32 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		expect(world.chats).toBe(0);
 		expect(world.summary()).toBe("_No summary yet._");
 		expect(world.notices).toEqual(["Bio 2026-11-18 is finished."]);
+	});
+
+	it("putting “no summary yet” back never makes a note: one that was deleted meanwhile stays deleted, and a summary that is there is left alone", async () => {
+		const world = new World();
+		// The note is gone (deleted, or renamed away) by the time the placeholder would be cleared.
+		world.notes.delete(NOTE);
+		await world.clearSummaryPlaceholder(NOTE);
+		expect(world.notes.has(NOTE)).toBe(false);
+		// A note that promises a summary is put right; one with a summary of its own is not touched.
+		world.notes.set(NOTE, "## Summary\n\n_The summary will be written when the battery is at 80% or more._\n\n## Transcript\n\n**[0:00]** Hello.\n");
+		await world.clearSummaryPlaceholder(NOTE);
+		expect(world.summary()).toBe("_No summary yet._");
+		const own = "## Summary\n\nWritten by hand.\n\n## Transcript\n\n**[0:00]** Hello.\n";
+		world.notes.set(NOTE, own);
+		await world.clearSummaryPlaceholder(NOTE);
+		expect(world.notes.get(NOTE)).toBe(own);
+		// A write that fails while the note stands is an error; one that fails because the note went away is not.
+		world.notes.set(NOTE, "## Summary\n\n_The summary will be written when the battery is at 80% or more._\n");
+		world.writeFails = () => true;
+		await expect(world.clearSummaryPlaceholder(NOTE)).rejects.toThrow("EBUSY");
+		world.writeFails = (path) => {
+			world.notes.delete(path);
+			return true;
+		};
+		await expect(world.clearSummaryPlaceholder(NOTE)).resolves.toBeUndefined();
+		expect(world.notes.has(NOTE)).toBe(false);
 	});
 
 	it("“Catch up waiting lectures now” runs whatever the battery says", async () => {
@@ -1458,7 +1602,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		expect(world.waiting()).toEqual([]);
 	});
 
-	it("asked for during a run, it ends when the work has ended, and a second pass writes the summary that had waited", async () => {
+	it("asked for during a run, it ends when the work has ended, and the summary that had waited is written in that run, beside the transcript", async () => {
 		const world = new World();
 		world.start(new FakeRecorder());
 		world.battery.set(60);
@@ -1483,9 +1627,14 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		});
 		await new Promise((r) => setTimeout(r, 5));
 		expect(ended).toBe(false); // not "nothing more could be done" while the work is running
+		// 0.6.0: the run became a forced one, and its summary lane wrote the older lecture's summary
+		// at once, while the newer lecture's chunk was still with Whisper. (Up to 0.5.1 that summary
+		// had to wait for a second pass.)
+		expect(world.summary(older)).toContain("A lecture about cells.");
+		expect(world.waiting()).toMatchObject([{ path: NOTE, owed: { transcript: true } }]);
 		answer(await ok(first));
-		expect(await running).toBe(1); // it went on as a forced run: the newer lecture got its summary at 60%
-		expect(await forced).toBe(1); // the second pass: the older lecture's summary
+		expect(await running).toBe(2); // it went on as a forced run: both lectures were finished in it, at 60%
+		expect(await forced).toBe(0); // the pass that follows found nothing left to do
 		expect(world.summary(older)).toContain("A lecture about cells.");
 		expect(world.summary()).toContain("A lecture about cells.");
 		expect(world.waiting()).toEqual([]);
@@ -1507,14 +1656,17 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		world.whisper = (n) => (n === first ? new Promise((resolve) => (answer = resolve)) : ok(n));
 		const running = world.runner.run();
 		await until(() => world.httpCalls === first, "the newer lecture's second chunk to be with Whisper");
-		world.chatFailures = 1; // the chat model is away for the newer lecture's summary
+		// 0.6.0: the chat model is away for the first summary that is asked for, and that is now the
+		// older lecture's (the summary lane takes it the moment the run is made a forced one; up to
+		// 0.5.1 the first summary was the newer lecture's, at the end of its own work).
+		world.chatFailures = 1;
 		const forced = world.runner.run(true);
 		answer(await ok(first));
-		expect(await running).toBe(0);
-		expect(await forced).toBe(1); // the second pass: the older lecture's summary, which had waited for 80%
-		expect(world.summary(older)).toContain("A lecture about cells.");
+		expect(await running).toBe(1); // the newer lecture: its transcript, then its summary
+		expect(await forced).toBe(0); // the pass that follows leaves the lecture that has just failed alone
+		expect(world.summary()).toContain("A lecture about cells.");
 		// One command, one run counted against the lecture that failed: the second pass left it alone.
-		expect(world.waiting()).toMatchObject([{ path: NOTE, owed: { transcript: false, summary: true }, attempts: 1 }]);
+		expect(world.waiting()).toMatchObject([{ path: older, owed: { transcript: false, summary: true }, attempts: 1 }]);
 		expect(world.waiting()).toHaveLength(1);
 		expect(world.steps.filter((s) => s === "summary")).toHaveLength(2);
 		expect(world.chats).toBe(2);
@@ -1539,8 +1691,11 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		});
 		await until(() => world.httpCalls === 2, "the second chunk to be with Whisper");
 		const second = world.runner.run(true);
-		// Something of the user's that is over at once (a gap fill by hand on a note without gaps).
+		// Something of the user's that is over at once (a gap fill by hand on a note without gaps),
+		// as main.ts does it: the note is named, the list is told, the note is taken off again.
+		world.manualFillPaths.push("Courses/Bio/another-note.md");
 		world.runner.interrupt();
+		world.manualFillPaths.pop();
 		answer(await ok(2));
 		expect(await first).toBe(0);
 		// "Still waiting: nothing more could be done" would be false here, and main.ts does not say it.
@@ -1554,6 +1709,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 
 	it("does nothing while a session is busy, and nothing at all with an empty list", async () => {
 		const world = new World();
+		world.settings.catchUpWhileRecording = false; // the list waits for recordings, as up to 0.5.1
 		const session = world.start(new FakeRecorder());
 		world.battery.set(90);
 		world.plugin();
@@ -1570,5 +1726,468 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		world.settings.summarizeOnStop = false;
 		await session.stop();
 		await world.runner.idle();
+	});
+});
+
+// ------------------------------------------- two lanes beside the user's own work
+
+/** Twelve transcribed parts: a whole transcript, long enough to summarize. */
+const WHOLE = Array.from({ length: 12 }, (_, i) => `**[${Math.floor((i * 5) / 60)}:${String((i * 5) % 60).padStart(2, "0")}]** Part ${i} ${WORDS}.`).join("\n\n");
+const OLD = "Courses/Bio/2026-11-11.md";
+const SUMMARY_ONLY = { transcript: false, slides: false, summary: true };
+type WhisperAnswer = { status: number; text: string };
+
+/** A lecture whose transcript is whole and whose summary waits (recorded between 50% and 80%). */
+function summaryWaits(world: World, path: string, date = "2026-11-11"): void {
+	world.notes.set(path, `## Summary\n\n_The summary will be written when the battery is at 80% or more._\n\n## Transcript\n\n![[rec.webm]]\n\n${WHOLE}\n`);
+	world.plugin();
+	world.runner.add({ path, course: "Bio", date, owed: SUMMARY_ONLY });
+}
+
+describe("the list keeps moving while you record", () => {
+	it("a recording into another note does not stop the list: the live chunk goes first, no background chunk is sent beside it, and the waiting lecture is finished meanwhile", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		world.waitingLecture(undefined, OLD);
+		const ok = world.whisper;
+		let answerBackground!: (r: WhisperAnswer) => void;
+		let answerLive!: (r: WhisperAnswer) => void;
+		world.whisper = (n) => (n === 2 ? new Promise((resolve) => (answerBackground = resolve)) : n === 3 ? new Promise((resolve) => (answerLive = resolve)) : ok(n));
+		const running = world.runner.run();
+		await until(() => world.httpCalls === 2, "the second background chunk to be with Whisper");
+
+		await session.start("Bio", "2026-11-18"); // another note
+		expect(session.status).toBe("recording");
+		expect(world.runner.isRunning).toBe(true);
+		expect(world.runner.current).toMatchObject({ step: "transcript" });
+		expect(world.runner.lastRunCancelled).toBe(false);
+
+		// A chunk of the live recording is with Whisper, and Whisper is slow with it.
+		recorder.speak(5);
+		await until(() => world.httpCalls === 3, "the live chunk to be with Whisper");
+		answerBackground(await ok(2)); // the background request that was in flight ends on its own
+		await new Promise((r) => setTimeout(r, 40));
+		expect(world.backgroundCalls).toBe(2); // the third background chunk waits for the live one
+		expect(world.httpCalls).toBe(3);
+		// Still "being transcribed": the wait for one live chunk is said in the unfolded row only, and
+		// the line and the screen reader's text are the ones of a lecture that is being transcribed.
+		const waitingRow = world.runner.snapshot();
+		expect(waitingRow.rows[0]?.state).toEqual({ kind: "transcribing", progress: { part: 1, parts: 1, doneSec: 10, totalSec: 60 }, waitingForLive: true });
+		expect(queueLine(waitingRow, tr)).toBe("1 lecture waiting · transcribing Bio 2026-11-18 (16%)");
+		expect(queueLiveText(waitingRow, tr)).toBe("1 lecture waiting · transcribing Bio 2026-11-18");
+
+		answerLive(await ok(3));
+		expect(await running).toBe(1);
+		expect(world.backgroundBesideLive).toBe(0);
+		expect(world.backgroundCalls).toBe(12); // every chunk once
+		expect(world.httpCalls).toBe(13);
+		expect(hasGaps(world.transcript(OLD))).toBe(false);
+		expect(world.summary(OLD)).toContain("A lecture about cells."); // the summary too, during the recording
+		expect(world.waiting()).toEqual([]);
+		expect(world.notices).toEqual(["Bio 2026-11-18 is finished: the transcript was written from the recording and the summary was written."]);
+		expect(world.runner.lastRunCancelled).toBe(false);
+		// The recording never noticed.
+		expect(session.status).toBe("recording");
+		expect(session.error).toBeUndefined();
+		recorder.speak(5);
+		await idle(session);
+		world.settings.summarizeOnStop = false;
+		await session.stop();
+		expect(world.transcript().split("\n\n").slice(1)).toEqual([`**[0:00]** Part 3 ${WORDS}.`, `**[0:05]** Part 14 ${WORDS}.`]);
+		expect(world.transcript()).not.toContain("Part 2 ");
+	});
+
+	it("a waiting lecture is summarized while another lecture is recorded, and the panel's own summary stays as it is", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(5);
+		await idle(session);
+		summaryWaits(world, OLD);
+		let answer!: (text: string) => void;
+		world.chat = () => new Promise((resolve) => (answer = resolve));
+		const running = world.runner.run();
+		await until(() => world.chatsInFlight === 1, "the summary to be with the chat model");
+		expect(world.runner.working.map((w) => `${w.lane}:${w.entry.path}`)).toEqual([`chat:${OLD}`]);
+		expect(session.status).toBe("recording");
+		// The recording goes on meanwhile, and its chunks are transcribed.
+		recorder.speak(5);
+		await idle(session);
+		expect(world.httpCalls).toBe(2);
+		answer("### In one sentence\nAn older lecture.");
+		expect(await running).toBe(1);
+		expect(world.summary(OLD)).toContain("An older lecture.");
+		expect(world.summary()).toBe("_No summary yet._"); // nothing was written into the note being recorded
+		expect(session.status).toBe("recording");
+		expect(session.summary).toBe("");
+		expect(world.maxChatsInFlight).toBe(1);
+		world.settings.summarizeOnStop = false;
+		await session.stop();
+		expect(world.transcript()).toContain(`**[0:05]** Part 2 ${WORDS}.`);
+	});
+
+	it("a recording into the very note a lane works on stops that lane only", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		world.waitingLecture({ transcript: true, slides: false, summary: false }, OLD); // the Whisper lane's
+		summaryWaits(world, NOTE, "2026-11-18"); // the chat lane's: the note the recording will go into
+		const ok = world.whisper;
+		let answerChunk!: (r: WhisperAnswer) => void;
+		world.whisper = (n) => (n === 2 ? new Promise((resolve) => (answerChunk = resolve)) : ok(n));
+		world.chat = () => new Promise(() => undefined); // the summary is with the model and stays there
+		const running = world.runner.run();
+		await until(() => world.httpCalls === 2 && world.chatsInFlight === 1, "both lanes to be at work");
+		expect(world.runner.working.map((w) => w.lane)).toEqual(["whisper", "chat"]);
+
+		await session.start("Bio", "2026-11-18");
+		expect(world.chatsInFlight).toBe(0); // the summary of the recorded note was taken back
+		expect(world.runner.working.map((w) => `${w.lane}:${w.entry.path}`)).toEqual([`whisper:${OLD}`]);
+		answerChunk(await ok(2));
+		expect(await running).toBe(1); // the other note's transcript, during the recording
+		expect(hasGaps(world.transcript(OLD))).toBe(false);
+		expect(world.backgroundCalls).toBe(12);
+		// The recorded note's summary is still owed, and not as a failed run.
+		expect(world.waiting()).toMatchObject([{ path: NOTE, owed: SUMMARY_ONLY, attempts: 0 }]);
+		expect(world.summary()).toBe("_The summary will be written when the battery is at 80% or more._");
+		expect(world.runner.snapshot().rows[0]?.state).toEqual({ kind: "recording", audioOnly: false });
+		expect(world.chats).toBe(1);
+		// Nothing starts it again while the recording runs.
+		world.battery.set(91);
+		expect(await world.runner.run()).toBe(0);
+		expect(await world.runner.run(true)).toBe(0);
+		expect(world.chats).toBe(1);
+		world.runner.dispose();
+		await session.dispose();
+	});
+
+	// Twice: with only the clock looking at the list, and with "Catch up waiting lectures now" run
+	// while the recording is still held. The command does not lift the hold either; but what the
+	// user asked for "now" is owed when the hold has come off, whatever the battery level.
+	it.each([
+		{ asked: false, name: "the summary waits for 80%" },
+		{ asked: true, name: "asked for “now” during the hold, the summary is written too" },
+	])("a recording on a low battery sends no background chunk, and the lane goes on when the recording is transcribed again at 52%: $name", async ({ asked }) => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(40);
+		world.waitingLecture(undefined, OLD);
+		await session.start("Bio", "2026-11-18");
+		expect(session.audioOnly).toMatchObject({ reason: "battery" });
+		recorder.speak(5);
+
+		// 51%: the battery rule alone would let the list transcribe, but the recording is still held
+		// (two points of slack), and one Whisper does not transcribe for the list what it does not for the lecture.
+		world.battery.set(51);
+		expect(session.audioOnly).toMatchObject({ reason: "battery", percent: 51 });
+		expect(await world.runner.run()).toBe(0);
+		if (asked) expect(await world.runner.run(true)).toBe(0); // "Catch up waiting lectures now" does not lift it either
+		expect(world.httpCalls).toBe(0);
+		expect(world.steps).toEqual([]); // the recording was not even read
+		expect(world.runner.snapshot().rows[0]?.state).toEqual({ kind: "recording", audioOnly: true });
+		expect(world.waiting()).toMatchObject([{ attempts: 0 }]);
+
+		world.battery.set(52); // the hold comes off by itself, and the list hears of it from the session
+		expect(session.audioOnly).toBeNull();
+		await until(() => !hasGaps(world.transcript(OLD)), "the waiting lecture's transcript");
+		await world.runner.idle();
+		expect(world.backgroundCalls).toBe(12);
+		expect(world.backgroundBesideLive).toBe(0);
+		if (asked) {
+			// It was asked for now, whatever the battery level, and could not be done because of the
+			// recording: it is done when the recording lets it, at 52% as at any level.
+			expect(world.waiting()).toEqual([]);
+			expect(world.chats).toBe(1);
+		} else {
+			expect(world.waiting()).toMatchObject([{ path: OLD, owed: SUMMARY_ONLY, attempts: 0 }]); // 52%: the summary waits for 80%
+			expect(world.chats).toBe(0);
+		}
+		expect(session.status).toBe("recording");
+		world.runner.dispose();
+		await session.dispose();
+	});
+
+	it("Summarize by hand while a background summary is with the model: never two requests, the user's is written, the other is tried again and not counted", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		world.battery.set(90);
+		summaryWaits(world, OLD);
+		world.notes.set(NOTE, `## Summary\n\n_No summary yet._\n\n## Transcript\n\n${WHOLE}\n`);
+		const texts = ["never answered", "### In one sentence\nThe one asked for by hand.", "### In one sentence\nThe one that waited."];
+		let attemptsAtRetry: number | undefined;
+		world.chat = (n) => {
+			if (n === 1) return new Promise(() => undefined);
+			if (n === 3) attemptsAtRetry = world.waiting()[0]?.attempts;
+			return Promise.resolve(texts[n - 1] ?? "");
+		};
+		const running = world.runner.run();
+		await until(() => world.chatsInFlight === 1, "the background summary to be with the chat model");
+
+		expect(await session.summarize({ path: NOTE }, { course: "Bio", date: "2026-11-18" })).toContain("The one asked for by hand.");
+		expect(world.maxChatsInFlight).toBe(1);
+		expect(world.summary()).toContain("The one asked for by hand.");
+		expect(await running).toBe(0); // the run in which the background summary was taken back
+		await until(() => world.waiting().length === 0, "the summary that waited");
+		expect(world.summary(OLD)).toContain("The one that waited.");
+		expect(world.chats).toBe(3);
+		expect(attemptsAtRetry).toBe(0);
+		expect(world.maxChatsInFlight).toBe(1);
+		expect(world.notices).toEqual(["Bio 2026-11-11 is finished: the summary was written."]);
+		expect(said().filter(looksLikeError)).toEqual([]);
+	});
+
+	it("Catch me up during a recording takes the model from the background summary", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(10);
+		await idle(session);
+		summaryWaits(world, OLD);
+		const texts = ["never answered", "The last minutes were about membranes.", "### In one sentence\nThe one that waited."];
+		world.chat = (n) => (n === 1 ? new Promise(() => undefined) : Promise.resolve(texts[n - 1] ?? ""));
+		void world.runner.run();
+		await until(() => world.chatsInFlight === 1, "the background summary to be with the chat model");
+
+		expect(await session.catchUp(5)).toBe("The last minutes were about membranes.");
+		expect(world.maxChatsInFlight).toBe(1);
+		await until(() => world.waiting().length === 0, "the summary that waited");
+		expect(world.summary(OLD)).toContain("The one that waited.");
+		expect(world.chats).toBe(3);
+		expect(world.maxChatsInFlight).toBe(1);
+		expect(session.status).toBe("recording");
+		expect(said().filter(looksLikeError)).toEqual([]);
+		world.settings.summarizeOnStop = false;
+		await session.stop();
+	});
+
+	it("Catch me up while the list has the flashcards made: the summary that is in the note is not asked for again and not written over, only the flashcards are made", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.settings.flashcards = true;
+		world.battery.set(90);
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(10);
+		await idle(session);
+		summaryWaits(world, OLD);
+		// The chat model's requests: 1 the summary, 2 its flashcards (never answered), 3 Catch me up, 4 the flashcards again.
+		const texts = ["### In one sentence\nThe one that waited.\n\n### Questions to review\n\n1. What surrounds the cell?", "", "The last minutes were about membranes.", "1. A membrane."];
+		world.chat = (n) => (n === 2 ? new Promise(() => undefined) : Promise.resolve(texts[n - 1] ?? ""));
+		void world.runner.run();
+		await until(() => world.chats === 2 && world.chatsInFlight === 1, "the flashcards request to be with the chat model");
+		expect(world.summary(OLD)).toContain("The one that waited.");
+		// The user reads the summary and corrects it while the flashcards are being made.
+		world.notes.set(OLD, (world.notes.get(OLD) ?? "").replace("The one that waited.", "The one that waited, corrected by hand."));
+
+		expect(await session.catchUp(5)).toBe("The last minutes were about membranes.");
+		await until(() => world.waiting().length === 0, "the flashcards");
+		expect(world.chats).toBe(4); // not 5: the summary was not asked for a second time
+		expect(world.maxChatsInFlight).toBe(1);
+		expect(world.summary(OLD)).toContain("The one that waited, corrected by hand.");
+		expect(sectionBody(world.notes.get(OLD) ?? "", "Flashcards")).toContain("What surrounds the cell?::A membrane.");
+		expect(world.notices).toEqual(["Bio 2026-11-11 is finished: the summary was written."]);
+		expect(said().filter(looksLikeError)).toEqual([]);
+		world.settings.summarizeOnStop = false;
+		await session.stop();
+	});
+
+	it("a whole lecture's recording is not read and decoded while another lecture is recorded, and is as soon as that recording has ended", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.settings.summarizeOnStop = false;
+		world.battery.set(90);
+		world.waitingLecture({ transcript: true, slides: false, summary: false }, OLD);
+		world.recordingBytes = LIVE_DECODE_MAX_BYTES + 1; // three quarters of an hour of recording, and a little more
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(10);
+		await idle(session);
+		await world.runner.run();
+		await world.runner.idle();
+		expect(world.steps).toEqual(["transcript"]); // begun once: the size of the file is known only then
+		expect(world.decodes).toBe(0); // and the file was not read
+		expect(world.backgroundCalls).toBe(0);
+		expect(hasGaps(world.transcript(OLD))).toBe(true);
+		expect(world.waiting()).toMatchObject([{ path: OLD, attempts: 0 }]); // put off, not failed
+		expect(world.runner.snapshot().rows[0]?.state).toEqual({ kind: "recording", audioOnly: false });
+		expect(world.notices).toEqual([]);
+		expect(said().filter(looksLikeError)).toEqual([]);
+		// Not begun again while that recording runs, whatever looks at the list.
+		expect(await world.runner.run()).toBe(0);
+		world.battery.set(91);
+		await world.runner.idle();
+		expect(world.steps).toEqual(["transcript"]);
+		expect(session.status).toBe("recording");
+
+		await session.stop();
+		await until(() => world.waiting().length === 0, "the waiting lecture's transcript");
+		expect(world.decodes).toBe(1);
+		expect(hasGaps(world.transcript(OLD))).toBe(false);
+		expect(world.notices).toEqual(["Bio 2026-11-18 is finished: the transcript was written from the recording."]);
+	});
+
+	it("the summary after Stop goes before the background one", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(60);
+		await idle(session);
+		summaryWaits(world, OLD);
+		const texts = ["never answered", "### In one sentence\nThe lecture that was just recorded.", "### In one sentence\nThe one that waited."];
+		world.chat = (n) => (n === 1 ? new Promise(() => undefined) : Promise.resolve(texts[n - 1] ?? ""));
+		void world.runner.run();
+		await until(() => world.chatsInFlight === 1, "the background summary to be with the chat model");
+
+		await session.stop();
+		// The second request to the model was the one for the lecture the user has just stopped.
+		expect(world.summary()).toContain("The lecture that was just recorded.");
+		await until(() => world.waiting().length === 0, "the summary that waited");
+		expect(world.summary(OLD)).toContain("The one that waited.");
+		expect(world.chats).toBe(3);
+		expect(world.maxChatsInFlight).toBe(1);
+		expect(session.error).toBeUndefined();
+	});
+
+	it("a summary that comes back while a recording is starting waits for its note: written into another note, not into the one being recorded", async () => {
+		for (const same of [false, true]) {
+			const world = new World();
+			const session = world.start(new FakeRecorder());
+			world.battery.set(90);
+			const waited = same ? NOTE : OLD;
+			summaryWaits(world, waited);
+			let answer!: (text: string) => void;
+			world.chat = () => new Promise((resolve) => (answer = resolve));
+			const running = world.runner.run();
+			await until(() => world.chatsInFlight === 1, "the summary to be with the chat model");
+
+			// Record is pressed, and the start is held up before its note is known.
+			let known!: () => void;
+			world.aliasGate = new Promise((resolve) => (known = resolve));
+			const starting = session.start("Bio", "2026-11-18");
+			expect(world.chatsInFlight, String(same)).toBe(1); // not cancelled: it may be for another note
+			answer("### In one sentence\nThe one that waited.");
+			await new Promise((r) => setTimeout(r, 5));
+			expect(session.status).toBe("starting");
+			expect(world.runner.isRunning).toBe(true); // the answer is there; where it may go is not known yet
+			expect(world.summary(waited)).not.toContain("The one that waited.");
+
+			known();
+			await starting;
+			expect(await running, String(same)).toBe(same ? 0 : 1);
+			expect(world.summary(waited).includes("The one that waited."), String(same)).toBe(!same);
+			if (same) expect(world.waiting()).toMatchObject([{ path: NOTE, owed: SUMMARY_ONLY, attempts: 0 }]);
+			else expect(world.waiting()).toEqual([]);
+			expect(said().filter(looksLikeError)).toEqual([]);
+			world.runner.dispose();
+			await session.dispose();
+		}
+	});
+
+	it("a file being transcribed: the list's transcripts wait for it, its summaries go on", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		world.battery.set(90);
+		const second = "Courses/Bio/2026-11-04.md";
+		world.clock = 1_000;
+		world.waitingLecture({ transcript: true, slides: false, summary: false }, OLD);
+		world.clock = 2_000;
+		summaryWaits(world, second, "2026-11-04");
+		const ok = world.whisper;
+		let answerFile!: (r: WhisperAnswer) => void;
+		world.whisper = (n) => (n === 1 ? new Promise((resolve) => (answerFile = resolve)) : ok(n));
+		const transcribing = session.transcribeAudio("Bio", "2026-11-18", tone(120));
+		await until(() => world.httpCalls === 1, "the file's first chunk to be with Whisper");
+		expect(session.status).toBe("transcribing");
+
+		// Two minutes are queued at once: the summary is written beside them, the transcript is not begun.
+		await until(() => world.waiting().length === 1, "the summary that waited");
+		expect(world.summary(second)).toContain("A lecture about cells.");
+		expect(world.steps).toEqual(["summary"]); // the waiting recording was not read
+		expect(world.backgroundCalls).toBe(0);
+		// It waits for the file to end; there is no live transcript that could "keep up".
+		expect(world.runner.snapshot().rows[0]?.state).toEqual({ kind: "recording", audioOnly: false });
+		expect(world.httpCalls).toBe(1);
+
+		world.settings.summarizeOnStop = false;
+		answerFile(await ok(1));
+		await transcribing;
+		await until(() => world.waiting().length === 0, "the waiting lecture's transcript");
+		expect(world.backgroundBesideLive).toBe(0);
+		expect(world.backgroundCalls).toBe(12);
+		expect(hasGaps(world.transcript(OLD))).toBe(false);
+		expect(hasGaps(world.transcript())).toBe(false);
+	});
+
+	it("with “Catch up while recording” off, Record stops both lanes, and they go on after Stop", async () => {
+		const world = new World();
+		world.settings.catchUpWhileRecording = false;
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		const second = "Courses/Bio/2026-11-04.md";
+		world.clock = 1_000;
+		world.waitingLecture({ transcript: true, slides: false, summary: false }, OLD);
+		world.clock = 2_000;
+		summaryWaits(world, second, "2026-11-04");
+		const ok = world.whisper;
+		let answerChunk!: (r: WhisperAnswer) => void;
+		world.whisper = (n) => (n === 2 ? new Promise((resolve) => (answerChunk = resolve)) : ok(n));
+		world.chat = (n) => (n === 1 ? new Promise(() => undefined) : Promise.resolve("### In one sentence\nThe one that waited."));
+		const running = world.runner.run();
+		await until(() => world.httpCalls === 2 && world.chatsInFlight === 1, "both lanes to be at work");
+
+		await session.start("Bio", "2026-11-18"); // another note: with the setting off that makes no difference
+		expect(world.chatsInFlight).toBe(0);
+		answerChunk(await ok(2));
+		expect(await running).toBe(0);
+		expect(world.runner.isRunning).toBe(false);
+		expect(world.runner.lastRunCancelled).toBe(true);
+		expect(world.backgroundCalls).toBe(2);
+		expect(world.waiting()).toMatchObject([{ path: OLD, owed: { transcript: true }, attempts: 0 }, { path: second, owed: SUMMARY_ONLY, attempts: 0 }]);
+		expect(world.runner.snapshot().rows.map((r) => r.state)).toEqual([{ kind: "recording", audioOnly: false }, { kind: "recording", audioOnly: false }]);
+		expect(await world.runner.run(true)).toBe(0);
+		expect(world.chats).toBe(1);
+
+		world.settings.summarizeOnStop = false;
+		await session.stop();
+		await until(() => world.waiting().length === 0, "both waiting lectures");
+		expect(world.backgroundCalls).toBe(12); // the ten chunks that were left, none a second time
+		expect(world.summary(second)).toContain("The one that waited.");
+	});
+
+	it("the setting is read each time: turned on during a recording, the list starts; turned off, it stops", async () => {
+		const world = new World();
+		world.settings.catchUpWhileRecording = false;
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		await session.start("Bio", "2026-11-18");
+		summaryWaits(world, OLD);
+		world.chat = () => new Promise(() => undefined);
+		expect(await world.runner.run()).toBe(0);
+		expect(world.chats).toBe(0);
+		// As the settings tab does it on a change.
+		world.settings.catchUpWhileRecording = true;
+		world.runner.interrupt();
+		world.runner.nudge();
+		await until(() => world.chatsInFlight === 1, "the summary to be with the chat model");
+		world.settings.catchUpWhileRecording = false;
+		world.runner.interrupt();
+		world.runner.nudge();
+		await world.runner.idle();
+		expect(world.chatsInFlight).toBe(0);
+		expect(world.waiting()).toMatchObject([{ path: OLD, owed: SUMMARY_ONLY, attempts: 0 }]);
+		world.runner.dispose();
+		await session.dispose();
 	});
 });

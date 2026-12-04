@@ -283,6 +283,16 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						desc: "Off: the level decides, plugged in or not, so a laptop at 40% on its charger still records audio only until it is above the threshold. On: a battery that is charging is never held back.",
 						render: this.toggle("batteryIgnoreWhenCharging", () => this.plugin.waiting?.onBatteryChange()),
 					},
+					{
+						name: "Catch up while recording",
+						desc: "On: while you record, lectures on the waiting list are still finished (while a file is transcribed, only their summaries). A piece of a waiting lecture is sent to Whisper only while no piece of the live recording is waiting, so the live transcript can be later by one background request; that happens often, on any computer. A background request that took more than 10 seconds is the last one sent during that recording, and a waiting recording larger than 16 MB (about 45 minutes) is begun only when you are not recording. If the live transcript falls behind more than you want, turn this off. Off: the list waits until the recording has ended.",
+						// Told at once: switched off during a recording, the work in progress stops now;
+						// switched on, the list is looked at now and not at the next slow look.
+						render: this.toggle("catchUpWhileRecording", () => {
+							this.plugin.waiting?.interrupt();
+							this.plugin.waiting?.nudge();
+						}),
+					},
 				],
 			},
 			{
