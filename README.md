@@ -40,6 +40,17 @@ summaries through [Ollama](https://ollama.com).
   review questions, each pointing back to `[mm:ss]` in the transcript. A lecture too long for
   one call to the model is read in parts and nothing is cut without a word (see
   [Long lectures](#long-lectures)).
+- **Deadlines go to the course TODO list.** After a lecture is summarized, each line under the
+  summary's *Announcements and deadlines* is also added as an unchecked checkbox under `## TODO`
+  in the course note, in the summary's own words, with its `[mm:ss]` and a link back to the
+  lecture: `- [ ] Homework 3 is due Friday at noon [02:15] ([[Courses/ML/2026-10-12|2026-10-12]])`.
+  Open the lecture and click that time in its summary to hear what was said. No date is worked
+  out or rewritten ("next Friday" stays "next Friday"), and a section that is empty or says
+  "None" adds nothing. Summarizing the lecture again adds only what is new, and an item you
+  ticked or deleted does not come back. Summaries written later by themselves (a lecture that
+  waited for the battery) add theirs too. Turn it off with **Add deadlines to the course TODO
+  list** under Settings → Summaries. The rule, and what it cannot do, is under
+  [Limits of the deadline list](#limits-of-the-deadline-list).
 - **Flashcards (opt-in).** Turn on **Flashcards for Spaced Repetition** under Settings →
   Summaries and each summary is followed by one more model call that answers its review
   questions from the transcript. The answers are written to a `## Flashcards` section as
@@ -63,6 +74,14 @@ summaries through [Ollama](https://ollama.com).
   commands you can give hotkeys) drop a line like `**[23:10]** ⭐ Important` into the transcript.
   The summary gives important parts priority and explains confusing parts more thoroughly, with
   a review question about them.
+- **Type a note while recording.** While a recording runs (or is paused), the panel has a one-line
+  box, *Type a note…*. Type and press Enter, and the line goes into the transcript at that moment
+  of the recording, like `**[23:10]** ✏ this proof is on the exam`; click its time later and the
+  recording plays from there. The time is the moment you began typing, not the moment you pressed
+  Enter (see [Notes typed while recording](#notes-typed-while-recording)). A typed note is your
+  words, not the lecturer's: the summary is told you flagged that moment and why, and nothing else
+  takes it for something that was said. To write straight into *My notes* instead, the command
+  *Insert the current recording time* puts a clickable `**[23:10]**` at the cursor.
 - **Catch me up.** Drifted off for a moment? The panel's *Catch me up* button summarizes the
   last 5 minutes (configurable) of the live transcript in a few bullets and says what the
   lecturer is on right now. It stays in the panel unless you click *Add to My notes*.
@@ -75,7 +94,11 @@ summaries through [Ollama](https://ollama.com).
 - **Exam review notes.** *Make a review note* gathers a course's lectures in a date range into
   `Courses/<course>/Review <from>–<to>.md`: each lecture's one-sentence summary and key points,
   every term and definition, the review questions and the questions from class, each linked back
-  to its lecture, with an overview from the model on top if you want one.
+  to its lecture, with an overview from the model on top if you want one. The moments you marked
+  while recording come last, under *Marked confusing* and *Marked important*: the lecture's date
+  (a link to its note), the time of the mark, and the paragraph spoken right after it (for a mark
+  at the very end of a recording, or one followed by a stretch that was not transcribed, the
+  paragraph before it). A section with nothing in it is left out.
 - **Reminders at class time.** Type your weekly schedule (`Machine Learning = Mon Wed Fri
   10:00-10:50`) or let the plugin read the Canvas calendar, and two minutes before class it asks
   "Machine Learning starts in 2 min. Record?". Record fills in the course and date and starts;
@@ -293,11 +316,19 @@ Click the microphone in the ribbon or run **Lecture Companion: Open panel**.
 1. Type or pick the course, check the date, press **record**. The first start loads the model
    (10–30 s for large models); the status pill turns green when Whisper is ready.
 2. Watch the transcript grow. The bar underneath shows *transcribed 12:34 of 12:50* and how
-   many seconds behind it is. Pause and resume as needed.
+   many seconds behind it is. Pause and resume as needed. With the panel hidden, the recording
+   still shows in Obsidian's status bar at the bottom of the window: *● 23:10 Machine Learning*,
+   *⏸* instead of *●* while paused, and *audio only* in it while the transcript is held back (see
+   [Battery](#battery)). It is there only while a session runs (a recording, or a file being
+   transcribed); the waiting list's own work shows in the panel's line, not there. Click it to
+   open the panel.
 3. Press **stop**. The plugin finishes the last chunk, closes the audio file (Opus, about 20 MB
    per hour, written while you record), writes the transcript into the lecture note, then
    streams a summary from Ollama into the Summary section. For the next class, press **new recording** (or just type the other
    course and press record): the panel clears and the previous lecture stays in its note.
+   **Summarize** and **Open lecture note** work on the note for the course and date in the
+   panel. While there is no such note (nothing recorded or imported for that day yet, or no
+   course typed) they are greyed out, and their tooltip says what is missing.
 4. Before the summary, the plugin **matches slides to the lecture**: it ranks every deck in the
    Canvas course (from the Files area, Modules, and links on the course's Pages, such as a
    "slides" link on a weekly overview page) by how much its text overlaps the transcript and by
@@ -338,10 +369,85 @@ works anywhere the desktop capture is not available, and the plugin names the fi
 
 ### Already have a recording?
 
-Press the **audio file** button in the panel (or run **Transcribe an audio file**), pick the
+Type or pick the course first (the panel asks for it before the file picker opens, and before
+the box for a link). Press the **audio file** button in the panel (or run **Transcribe an audio file**), pick the
 recording, and it is transcribed in chunks with the same progress bar, then matched to slides and
 summarized exactly like a live session. The file is copied into the attachment folder and embedded
 in the transcript. Anything Chromium can decode works: webm, m4a, mp3, wav, ogg, flac, mp4.
+
+### Recordings from a phone
+
+Recorded the class on your phone? Choose a vault folder under **Settings → Recording →
+Recording inbox folder** (for example `Phone recordings`; empty = off) and let the recordings
+arrive there: copy them in, or point a sync tool (Syncthing, iCloud Drive, Dropbox, OneDrive…) at
+it. When an audio file appears, the plugin asks. It never transcribes one by itself:
+
+> Recording from Mon 10:02, 51 min. Machine Learning? **Transcribe** · **Other course…** · **Not now**
+
+- **The course is a guess from the *Weekly class schedule*** (Settings → Class reminders) and the
+  time of the recording. The time is read from the file name where the recorder writes it there
+  (`2026-11-02 10.02.12`, `Recording_20261102_100212`, `Voice 261102_100212`,
+  `Nov 2 at 10-02 AM`…), otherwise it is the file's modified time, taken as the moment the
+  recording ended. Most sync tools keep that time; a file that came through a browser download or
+  a chat app usually carries the time it was saved instead, and then the guess is wrong or
+  missing. When no class fits, or two fit about equally, the notice asks *Which course is it?*
+  instead of guessing. **Other course…** lets you set the course and the lecture date yourself.
+  The length is read from the file's header; when the header does not say, the notice leaves it
+  out.
+- **Transcribe** does what the audio file button does (transcript, slides, summary), into that
+  course's lecture note for the day of the recording, with the panel showing the progress. The
+  file is then moved, not copied, out of the inbox into the course's attachment folder as
+  `<course> <date> <time>.<ext>` and embedded in the transcript, so timestamps play it. The
+  course and date typed in the panel are left as they are: Record, pressed while the file is read
+  or the next day, goes where the panel says, not into the phone recording's lecture.
+- **One at a time, and only when nothing of yours is running.** While something you started runs
+  (a recording, also while it starts or is paused, a transcription, a summary, *Transcribe the
+  missing parts*, a translation or another request of yours to the chat model, importing notes
+  with *Paste notes* or *Import this note*, or a cut-off recording that has not been dealt with
+  yet), nothing is offered. If you click *Transcribe* in
+  such a moment, or start one of those while the file is being read, nothing is transcribed: the
+  plugin says so and asks again when that has ended. There is no queue: several recordings are
+  transcribed one after the other, each on your click. The [waiting list](#battery) is not
+  waited for: a transcription from the inbox is one of yours, and the list gives way to it as it
+  does to the audio file button (its summaries go on, its transcripts wait until the file is done).
+- **A file that is still being copied waits.** It is offered once its size has not changed for
+  six seconds. Files with the temporary names sync tools and browsers use (`~…`, `.…`, `….tmp`,
+  `….partial`, `….part`, `….crdownload`) are ignored until they get their real name. A notice or
+  the list can be old by the time you click *Transcribe*: if the file has grown since it was
+  offered (a sync tool that went on after a pause), it is not read, the plugin says it is still
+  arriving and asks again once its size has stayed the same. A file the plugin has not watched
+  arrive (one listed in the first seconds after start-up) is read only when it was last written
+  at least six seconds ago, by its modified time on disk. If it grows while it is read, nothing
+  is transcribed; if it grows while it is transcribed, it is left in the inbox (not moved while it
+  may still be written) and offered again, and that run writes its transcript in place of the
+  part. A file deleted or moved out of the inbox meanwhile is not read, or, during the
+  transcription, the note is written without an embed of it, and the plugin says so.
+- **A transcription cut off by a crash is not added twice.** The note gets the part that is
+  transcribed every minute, and the file stays in the inbox until the end, so after a crash (or
+  closing Obsidian) the file is offered again at the next start; its offer, and its row under
+  *Look*, say that an earlier transcription was cut off. *Transcribe* then writes the transcript in place of the part the
+  cut-off run wrote. That is remembered on this computer, outside `data.json`, until the file has
+  been moved to its place. When something was recorded or transcribed into that note since, only
+  the cut-off part (the text before that recording's embed) is replaced, and the later recording's
+  transcript is kept. It is not done when the transcript before the part was edited; then the
+  whole transcript is added after what is there, as before.
+- **Turning the plugin off** (or updating it) while a file is being read, or while Whisper is
+  being started, starts nothing afterwards: no transcript, no note, no move, and no whisper-server
+  is left running.
+- **Not now** is remembered for that file (its path and size, on this computer), so it is not
+  asked about again at every start. **Look at the recording inbox** in the command palette lists
+  everything that is there, those files included, and offers each again.
+- **At start-up** the recordings already in the inbox are not asked about one by one: one notice
+  says how many are waiting, with *Look* and *Not now*.
+- **Long recordings.** Like every audio file, a recording is decoded whole in memory before it
+  is transcribed: about 230 MB per hour as 16 kHz samples (0.7 GB for three hours), plus the file
+  itself and what Chromium needs while it decodes. On a computer with little free memory, cut a
+  very long recording into parts first.
+- Picked up: webm, m4a, mp3, wav, ogg, opus, flac, aac, mp4 (the types the audio file button
+  lists). Other phone formats (`.amr`, `.3gp`, `.caf`) are left alone; set the phone's recorder to
+  m4a or mp3. Use a folder that holds nothing else. If it holds your course folders anyway, the
+  lectures' own recordings are never offered: a live recording's audio, the copy the audio file
+  button made, and any audio file a note embeds under its *Transcript* heading.
 
 ### Already have notes from class?
 
@@ -398,6 +504,7 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Open panel | Opens the sidebar panel |
 | Start recording | Opens the panel with the course picker focused |
 | Transcribe an audio file | Pick a recording you already have (webm, m4a, mp3, wav, ogg, mp4…); it goes through the same transcript → slides → summary steps |
+| Look at the recording inbox | Lists the recordings in the *Recording inbox folder* with the course guessed for each, and offers to transcribe them (see [Recordings from a phone](#recordings-from-a-phone)) |
 | Pause or resume recording | |
 | Stop recording and write the note | |
 | Pull today's course slides | Fetches today's new PDF/PPTX files from every active course |
@@ -405,10 +512,11 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Rename a course | Renames the course folder and course note, updates `course:` in its notes, renames recordings named after the course (`<course> <date> <time>.webm`) and repoints their embeds, keeps links working, and saves the new name for the Canvas course |
 | Repair links that still point at a course's old folder name | In notes inside course and meeting folders, points broken links to `<old folder>/<name>` at the note's own course folder when `<name>` exists there (backed up first). Runs once by itself after updating to 0.3.2 |
 | Mark this moment as important / as confusing | While recording: adds `**[m:ss]** ⭐ Important` or `❓ Confusing` to the transcript (give them hotkeys in Settings → Hotkeys) |
+| Insert the current recording time | While recording (or paused), in a note you are editing: writes `**[23:10]** ` at the cursor, a timestamp you can click later to play the recording from there. Give it a hotkey in Settings → Hotkeys. Without a recording it says so and writes nothing |
 | Catch me up | While recording: summarizes the last few minutes in the panel |
 | Transcribe the missing parts of this note's transcript again | Replaces each `⚠ Not transcribed (…)` line with the transcript of that stretch of the recording embedded above it (see [If something goes wrong while recording](#if-something-goes-wrong-while-recording)) |
 | Link transcript paragraphs to slides in this note | Adds `[[deck.pdf#page=N\|slide N]]` links to the open note's transcript where the slide changes (replaces earlier links) |
-| Make a review note | Pick a course and a date range; writes `Review <from>–<to>.md` in the course folder |
+| Make a review note | Pick a course and a date range; writes `Review <from>–<to>.md` in the course folder, with the moments you marked confusing or important at the end |
 | Ask about this lecture (Local Vault Agent) | Opens Local Vault Agent's chat about the open lecture note (needs that plugin) |
 | Setup checklist | What is installed and what is missing, with fixes and model recommendations |
 | Try a sample lecture | Writes a sample lecture note (no setup needed) |
@@ -576,8 +684,9 @@ holds them back when it is low. Pressing Record always records.
   charger still records audio only until it is above 50%. Turn on *No limits while charging* if
   a charging battery should never be held back.
 - **What you start yourself always runs**, whatever the level: Summarize (button and command),
-  *Transcribe the missing parts*, *Transcribe an audio file* or a link (with its summary), *Catch
-  me up*, translating, importing notes with a summary, and the API for other plugins. **Catch up
+  *Transcribe the missing parts*, *Transcribe an audio file* or a link (with its summary), a
+  recording from the [recording inbox](#recordings-from-a-phone) on your click, *Catch me up*,
+  translating, importing notes with a summary, and the API for other plugins. **Catch up
   waiting lectures now** runs the whole list at once. What of it has to wait for something you
   are doing (a recording, a summary or a question of yours to the chat model, *Transcribe the
   missing parts*) is done when that has ended, still whatever the level; that is remembered
@@ -707,6 +816,49 @@ small sample of a model that varies from run to run, on one synthetic transcript
 runs of this transcript with joined notes nothing in the first part is cited after 3:10 of its
 37 minutes (`bench/README.md` says why that says little about a real lecture).
 
+### Notes typed while recording
+
+The box *Type a note…* is in the panel only while a recording runs or is paused. Enter adds the
+line; the box is hidden again when the recording ends. What is still in the box then, typed and
+not entered, is added first, however the recording ends: the panel's Stop button, the *Stop
+recording* command or its hotkey, a stop on its own (silence, the maximum length, the computer's
+sleep, a lost microphone), closing the panel, or turning the plugin off.
+
+- **The time** is the recording time when you began to type the note, not when you pressed Enter:
+  the lecturer says something, you start typing, and Enter comes ten or twenty seconds later. If
+  you empty the box and start again, the time starts again; if you leave a few words in the box
+  for more than a minute and then go on, the time is when you went on. In the transcript the line
+  stands after the paragraph that was being spoken, like a ⭐ mark. During a pause it gets the time
+  the recording stands at.
+- **It works without a transcript.** While the battery saver records audio only (or Whisper did
+  not start), the note is written all the same, between the `⚠ Not transcribed` lines, and it
+  stays where it is, as you typed it, when the transcript is written from the recording later
+  (by the waiting list or by *Transcribe the missing parts*); nothing of it is sent to Whisper or
+  taken for speech. After that it can stand up to one chunk (20 seconds by default) later than
+  the paragraph it belongs to. In the panel the box sits below the line of waiting lectures, whose
+  rows scroll in a box of their own when unfolded, so neither hides the other.
+- **What is written.** One line: line breaks and tabs become spaces, and the text is cut at 500
+  characters. `**`, `[`, `]` and times like `[12:30]` stay as you typed them. `%%` and `$$` are
+  written `% %` and `$ $`, because in Obsidian they would hide or garble everything below them.
+- **It is yours, not the lecture's.** The summary gets the line and is told that you flagged the
+  moment and that the words are yours, so "this is on the exam" can be said with the material it
+  is about and is never given as something the lecturer said. Flashcard answers, the translated
+  copy, slide matching, slide links, question detection and `api.transcript()` leave typed notes
+  out; *Transcribe the missing parts again* writes around them; a note does not count as speech
+  when the plugin decides whether a transcript is long enough to summarize. The block that *Add
+  lecture conventions to AGENT.md* writes for Local Vault Agent now says that `✏`, `⭐` and `❓`
+  lines are yours and not the professor's (an existing block is replaced the next time the plugin
+  writes it, or when you run the command).
+- **It is saved at once.** The note is written into the lecture note when you press Enter, not at
+  the next minute, and it is also kept in the plugin's small record of the open recording. If
+  Obsidian crashes, the next start puts back any typed note that had not reached the lecture
+  note, in front of the `⚠ Not transcribed` line for the rest of the recording.
+
+*Insert the current recording time* is for writing in the note itself: it puts `**[23:10]** ` at
+the cursor of the note you are editing. The time is clickable when that note holds the recording
+(the lecture note does, from the first second, whenever the audio is kept). Type under *My notes*:
+the *Transcript* section is rewritten while the recording runs, and what you type there is lost.
+
 ### Limits of the question detection
 
 There is no speaker recognition. A paragraph is marked `**Q:**` when it is short (3 to 45 words),
@@ -716,6 +868,61 @@ So a question the lecturer puts to the room can be marked too, a student's quest
 merges with the answer (no pause between them) is missed, and so is a question the microphone
 barely picked up. The summary is told the marks are a guess and keeps only real questions under
 *Questions from class*. Turn it off under Settings → Recording → *Mark questions from class*.
+
+### Limits of the deadline list
+
+The lines added to a course note's *TODO* list are the bullets the model wrote under
+*Announcements and deadlines*, copied as they are. The plugin does not read dates, set due dates
+or reminders, and a deadline the summary missed or got wrong is missed or wrong in the list too:
+the `[mm:ss]` on each line is there so you can check it against the recording.
+
+A bullet is not added when one of these holds:
+
+1. the *TODO* list already has a line with the same words (the time, the link back, capitals,
+   punctuation and spacing are not compared; a link in the text counts by the words it shows, so
+   "chapter [[Ch5]]" and "chapter [[Ch6]]" differ), unless that line is ticked and links back to
+   another lecture: that deadline is done, and the same words in a later lecture ("Quiz on
+   Friday" in week 1 and again in week 2) are a new one;
+2. the *TODO* list has a line that links to this lecture (also in the shorter form Obsidian
+   writes after a rename) and carries the same time (the same announcement, worded differently by
+   a second summary);
+3. an earlier summary of this lecture already listed it, by the same two tests: the summary that
+   is being replaced, and every summary of the lecture whose deadlines were offered since 0.7.0
+   (the plugin keeps their words and times on this computer, outside `data.json`, for the last
+   400 lectures, and follows a renamed note). It was offered then, so if it is not in the list
+   now, you removed it, even when a summary in between left it out.
+
+What follows from that:
+
+- A summary that words an announcement differently **and** cites another paragraph for it adds
+  it a second time.
+- An announcement found only by a second summary, in a paragraph an earlier line of this lecture
+  already cites, is not added. It is in the summary.
+- While a line of an earlier lecture is not ticked yet, a later lecture's line in the same words
+  is not added beside it ("Quiz on Friday" while last week's quiz is still open). The later one
+  counts as offered for its lecture, so tick or delete the old line and add the new one by hand.
+- The record behind rule 3 is on this computer: on another device that syncs the vault, an item
+  you deleted can come back with a summary whose predecessor left it out.
+- A lecture summarized before this version, or while the setting was off, gets no deadlines for
+  the bullets its old summary already had when you summarize it again (rule 3 cannot tell that
+  they were never added). Clear its *Announcements and deadlines* section first, or copy the
+  lines by hand.
+- A summary from the [waiting list](#battery) asks before it writes the course note, like every
+  write of the list: if its work is stopped after the summary is in the lecture note and before
+  the deadlines are added (you start recording into that lecture, the battery falls, or the note
+  is gone), the
+  course note is not touched. The next summary of that lecture, the list's or yours, then adds
+  them, because the plugin remembers that they were never offered. That is remembered until
+  Obsidian is closed (it follows the note when you rename it); after a restart rule 3 takes
+  them for offered, as above.
+- A note with two recordings has two sets of times that both start at 0:00, so rule 2 can take
+  an announcement of the second for one of the first.
+- The section is found by its English heading. If the model writes the heading in another
+  language, nothing is added. "None" is recognized in English and as a single word in a few
+  other languages.
+- In the "Sections in the course note" layout the list is the *TODO* section of the note that
+  holds the lecture's date section, and the link back points at that date heading.
+- Meetings are not affected: their *Action items* go to the list as before.
 
 ### API for other plugins
 
@@ -730,8 +937,8 @@ interface LectureCompanionApi {
    *  one-line summary from the Summary section (null until summarized, or while the index is
    *  still reading the note right after startup). */
   lectures(course?: string): { path: string; course: string; date: string; kind: "lecture" | "meeting"; sentence: string | null }[];
-  /** Transcript paragraphs, `start` in seconds (from `**[m:ss]**`); marks are left out,
-   *  `**Q:**` prefixes and slide links are stripped from `text`. */
+  /** Transcript paragraphs, `start` in seconds (from `**[m:ss]**`); marks and the notes the
+   *  student typed (`✏`) are left out, `**Q:**` prefixes and slide links are stripped from `text`. */
   transcript(path: string): Promise<{ start: number; text: string }[]>;
   /** Transcribes a 16 kHz mono WAV file with the plugin's whisper-server (started if needed). */
   transcribe(wav16kMono: ArrayBuffer): Promise<string>;
@@ -749,7 +956,8 @@ Ollama does not cancel a summary the list is writing, and the list does not wait
 The "Sections in the course note" layout is not listed by `lectures()`. In the other
 direction, *Ask about this lecture* calls Local Vault Agent's `api.openChatAbout(path)`, and
 *Use Local Vault Agent's Ollama settings* reads its `api.ollama()`; without Local Vault Agent
-the button is hidden and the command says the plugin is needed.
+the panel's button is hidden (it shows once that plugin is enabled, and is greyed out like
+Summarize while there is no lecture note) and the command says the plugin is needed.
 
 ## Settings worth knowing
 
@@ -764,6 +972,9 @@ the button is hidden and the command says the plugin is needed.
   (**Test** shows them) and, only if the server needs one, an API key. Set the context length when
   you load the model in that server; *Context window* applies to Ollama only.
 - **Summary language / Translate transcripts to** — empty summary language keeps the lecture's.
+- **Add deadlines to the course TODO list** (Summaries) — on by default. After a lecture's
+  summary, also one written later by the waiting list, its *Announcements and deadlines* go to
+  the course note's TODO list; see [Limits of the deadline list](#limits-of-the-deadline-list).
 - **Context window (num_ctx)** (Summaries and chat model) — tokens the model may read, default
   32768. A lecture that does not fit one call is summarized in parts, see
   [Long lectures](#long-lectures).
@@ -792,6 +1003,10 @@ the button is hidden and the command says the plugin is needed.
   by default (`{{notefolder}}/attachments`). Set any vault path, or leave it empty to follow
   Obsidian's "Default location for new attachments". Obsidian cannot embed files from hidden
   (dot) folders, so the folder is a normal one; collapse it in the file explorer.
+- **Recording inbox folder** (Recording section) — empty by default, which is off. A vault folder
+  where recordings from a phone arrive; each new audio file is offered for transcription into the
+  course the weekly schedule has at that time, and moved to the course's attachment folder
+  afterwards. See [Recordings from a phone](#recordings-from-a-phone).
 - **Course names** — notes are filed under `Courses/<name>/…`. By default `<name>` is the
   course's full Canvas title ("Fall 2026 BIOINFORMATICS (CSCI-578-A, …)"). To use a short name
   instead, either:

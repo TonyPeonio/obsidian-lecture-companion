@@ -2,7 +2,8 @@ import { type App, ItemView, MarkdownRenderer, Modal, setIcon, type WorkspaceLea
 import { LcNotice as Notice } from "./report-modal";
 import type { TranscriptSegment } from "./core/audio/pipeline";
 import { formatTimestamp, SECTION_MY_NOTES, toISODate } from "./core/notes";
-import { MARK_LABELS } from "./core/transcript";
+import { MARK_LABELS, TYPED_NOTE_MAX_CHARS } from "./core/transcript";
+import { NoteDraft } from "./core/typed-note";
 import { HOLD_RELEASE_MARGIN } from "./core/battery";
 import { owedText, queueLine, queueLiveText, queueSignature, reconcileRows, rowKey, stateText } from "./core/waiting-view";
 import { decodeAudioFile } from "./recorder";
@@ -12,6 +13,8 @@ import type { ServerState } from "./core/whisper/server";
 import { locateWhisperServer } from "./core/whisper/locate";
 import { nodeLocateDeps } from "./node/deps";
 import { t } from "./i18n";
+import { noteButtons, type NoteBlock } from "./core/panel-state";
+import type { NoteTarget } from "./vault";
 
 export const VIEW_TYPE = "lecture-companion-view";
 
@@ -32,6 +35,12 @@ export class LectureView extends ItemView {
 	private noteBtn!: HTMLButtonElement;
 	private urlBtn!: HTMLButtonElement;
 	private pullBtn!: HTMLButtonElement;
+	private summarizeBtn!: HTMLButtonElement;
+	private openNoteBtn!: HTMLButtonElement;
+	private askBtn!: HTMLButtonElement;
+	/** What the note buttons were last decided for (session status, its note, course and date typed). */
+	private noteButtonsKey = "";
+	private noteCheckTimer?: number;
 	private setupHint!: HTMLElement;
 	private importantBtn!: HTMLButtonElement;
 	private confusingBtn!: HTMLButtonElement;
@@ -41,6 +50,10 @@ export class LectureView extends ItemView {
 	private catchUpAbort?: AbortController;
 	private catchUpText = "";
 	private renderedMarks = 0;
+	/** "Type a note…": shown while a recording runs; Enter puts the line into the transcript. */
+	private noteInput!: HTMLInputElement;
+	/** Remembers when the note in the box was begun: that is the time it gets. */
+	private noteDraft = new NoteDraft();
 	private fileInput!: HTMLInputElement;
 	private serverPill!: HTMLElement;
 	private levelMeter!: HTMLProgressElement;
@@ -131,9 +144,28 @@ export class LectureView extends ItemView {
 		this.pasteBtn = iconButton(buttons, "clipboard-paste", t("panel.paste"), () => void this.pasteNotes());
 		this.noteBtn = iconButton(buttons, "file-input", t("panel.importNote"), () => void this.plugin.importActiveNote());
 		this.pullBtn = iconButton(buttons, "download", t("panel.pull"), () => void this.pullSlides());
-		iconButton(buttons, "sparkles", t("panel.summarize"), () => void this.summarize());
-		iconButton(buttons, "file-text", t("panel.openNote"), () => void this.openNote());
-		iconButton(buttons, "message-circle", t("panel.ask"), () => this.askAboutLecture());
+		this.summarizeBtn = iconButton(buttons, "sparkles", t("panel.summarize"), () => void this.summarize());
+		this.summarizeBtn.addClass("lc-summarize");
+		this.openNoteBtn = iconButton(buttons, "file-text", t("panel.openNote"), () => void this.openNote());
+		this.openNoteBtn.addClass("lc-open-note");
+		this.askBtn = iconButton(buttons, "message-circle", t("panel.ask"), () => this.askAboutLecture());
+		this.askBtn.addClass("lc-ask", "is-hidden");
+		// Summarize, Open note and Ask follow the course and date typed: one look whether the note
+		// is there (a path lookup, the vault is not read), also when a note is created, renamed or
+		// deleted, and when the pointer or the keyboard reaches the toolbar (Local Vault Agent may
+		// have been switched on or off since).
+		this.courseInput.addEventListener("input", () => this.syncNoteButtons());
+		this.dateInput.addEventListener("input", () => this.syncNoteButtons());
+		this.dateInput.addEventListener("change", () => this.syncNoteButtons());
+		buttons.addEventListener("pointerenter", () => this.syncNoteButtons());
+		buttons.addEventListener("focusin", () => this.syncNoteButtons());
+		// After the layout is ready: before that, "create" is called for every file in the vault.
+		this.app.workspace.onLayoutReady(() => {
+			this.registerEvent(this.app.vault.on("create", () => this.noteButtonsSoon()));
+			this.registerEvent(this.app.vault.on("delete", () => this.noteButtonsSoon()));
+			this.registerEvent(this.app.vault.on("rename", () => this.noteButtonsSoon()));
+			this.syncNoteButtons();
+		});
 
 		// Status
 		const status = root.createDiv({ cls: "lc-status" });
@@ -179,6 +211,16 @@ export class LectureView extends ItemView {
 		iconButton(catchUpActions, "x", t("panel.close"), () => this.closeCatchUp());
 		this.catchUpBody = this.catchUpEl.createDiv({ cls: "lc-catchup-body markdown-rendered", attr: { "aria-live": "polite" } });
 
+		// A note typed while recording (hidden otherwise): one line, Enter adds it to the transcript.
+		this.noteInput = root.createEl("input", { cls: "lc-note-input is-hidden", type: "text", attr: { placeholder: t("panel.notePlaceholder"), "aria-label": t("panel.noteLabel"), title: t("panel.noteLabel"), maxlength: String(TYPED_NOTE_MAX_CHARS), enterkeyhint: "done" } });
+		this.noteInput.addEventListener("input", () => this.noteDraft.input(this.noteInput.value, this.plugin.session.recordedSec));
+		this.noteInput.addEventListener("keydown", (e) => {
+			// Enter that only confirms a word being composed (Chinese, Japanese, Korean input) is not the end of the note.
+			if (e.key !== "Enter" || e.isComposing) return;
+			e.preventDefault();
+			this.addTypedNote();
+		});
+
 		// Transcript + summary
 		const body = root.createDiv({ cls: "lc-body" });
 		body.createEl("h5", { text: t("panel.transcript"), cls: "lc-heading" });
@@ -192,6 +234,9 @@ export class LectureView extends ItemView {
 				this.render();
 				this.appendMarks();
 			}),
+			// However the recording is stopped (Stop here, the command or its hotkey, a stop on its own,
+			// an unload), a note typed into the box and not entered yet goes into the transcript first.
+			session.onBeforeStop(() => this.addTypedNote()),
 			session.onSegments((segs) => this.appendSegments(segs)),
 			session.onSummaryDelta((delta) => this.appendSummary(delta)),
 			this.plugin.onServerState(() => this.render()),
@@ -203,9 +248,77 @@ export class LectureView extends ItemView {
 	}
 
 	onClose(): Promise<void> {
+		// The panel is closed during a recording: a note left in the box is not lost with it.
+		this.addTypedNote();
 		for (const u of this.unsubscribe) u();
 		this.unsubscribe = [];
+		window.clearTimeout(this.noteCheckTimer);
+		this.noteCheckTimer = undefined;
 		return Promise.resolve();
+	}
+
+	/** The note Summarize, Open note and Ask work on: the session's own, else the one for the course and date typed. None without a course. */
+	private noteInQuestion(): NoteTarget | undefined {
+		const course = this.courseInput.value.trim();
+		return this.plugin.session.target ?? (course ? this.plugin.noteTargetFor(course, this.dateInput.value || toISODate()) : undefined);
+	}
+
+	/** Greys out Summarize, Open note and Ask while their note is not there, and shows Ask only with Local Vault Agent. */
+	private syncNoteButtons(): void {
+		const session = this.plugin.session;
+		const target = this.noteInQuestion();
+		this.noteButtonsKey = this.noteButtonsNow();
+		const state = noteButtons({
+			sessionHasNote: !!session.target,
+			course: this.courseInput.value,
+			noteExists: !!target && this.plugin.vault.exists(target.path),
+			summarizing: session.status === "summarizing",
+			agentAvailable: typeof this.plugin.localVaultAgentApi()?.openChatAbout === "function",
+		});
+		setBlocked(this.summarizeBtn, t("panel.summarize"), state.summarize);
+		setBlocked(this.openNoteBtn, t("panel.openNote"), state.openNote);
+		setBlocked(this.askBtn, t("panel.ask"), state.ask);
+		this.askBtn.toggleClass("is-hidden", !state.askVisible);
+	}
+
+	private noteButtonsNow(): string {
+		const session = this.plugin.session;
+		return [session.status, session.target?.path ?? "", this.courseInput.value, this.dateInput.value].join("\n");
+	}
+
+	/** Notes came or went: one look shortly, however many files it was (a sync client brings hundreds). */
+	private noteButtonsSoon(): void {
+		if (this.noteCheckTimer !== undefined) return;
+		this.noteCheckTimer = window.setTimeout(() => {
+			this.noteCheckTimer = undefined;
+			this.syncNoteButtons();
+		}, 200);
+	}
+
+	/** The note in question when it exists; otherwise says what is missing and returns null. */
+	private existingNote(): NoteTarget | null {
+		const target = this.noteInQuestion();
+		if (!target) {
+			new Notice(t("notice.needCourse"));
+			this.courseInput.focus();
+			return null;
+		}
+		if (!this.plugin.vault.exists(target.path)) {
+			new Notice(t("notice.noLectureNote", { path: target.path }));
+			this.syncNoteButtons();
+			return null;
+		}
+		return target;
+	}
+
+	/** The course typed, or "" after asking for one: before a file or a link is chosen, not after. */
+	private courseOrAsk(): string {
+		const course = this.courseInput.value.trim();
+		if (!course) {
+			new Notice(t("notice.needCourse"));
+			this.courseInput.focus();
+		}
+		return course;
 	}
 
 	/** The battery or the waiting list changed (the plugin says so): the panel shows it. */
@@ -228,6 +341,7 @@ export class LectureView extends ItemView {
 	/** Pre-fills the course picker (used by commands). */
 	setCourse(course: string): void {
 		this.courseInput.value = course;
+		this.syncNoteButtons();
 	}
 
 	refreshCourses(): void {
@@ -235,6 +349,7 @@ export class LectureView extends ItemView {
 		for (const name of this.plugin.courseNames()) this.courseList.createEl("option", { attr: { value: name } });
 		if (!this.courseInput.value && this.plugin.session.course) this.courseInput.value = this.plugin.session.course;
 		this.syncMeeting();
+		this.syncNoteButtons();
 	}
 
 	/** A name already known as a meeting ticks (and locks) the box; otherwise it follows the user's choice. */
@@ -255,7 +370,7 @@ export class LectureView extends ItemView {
 		if (session.isBusy) return;
 		const course = this.courseInput.value.trim();
 		if (!course) {
-			new Notice("Type or choose a course first.");
+			new Notice(t("notice.needCourse"));
 			this.courseInput.focus();
 			return;
 		}
@@ -277,6 +392,18 @@ export class LectureView extends ItemView {
 		this.meetingTouched = false;
 		this.syncMeeting();
 		await this.startRecording();
+	}
+
+	/**
+	 * Clears the last session's text, for a transcription that is started outside the panel (the
+	 * recording inbox), right before it starts. The course and date typed here are left as they are:
+	 * the panel's status line names the file's course and date while it runs, and Record (pressed
+	 * while the file was being read, or the next day) still goes into what the user typed.
+	 */
+	showFor(): void {
+		if (this.plugin.session.isBusy) return;
+		if (this.plugin.session.status === "done" || this.plugin.session.status === "error") this.plugin.session.reset();
+		this.rebuildTranscript();
 	}
 
 	/** "Catch me up": streams a short summary of the last N minutes into the panel. */
@@ -333,12 +460,8 @@ export class LectureView extends ItemView {
 	}
 
 	private askAboutLecture(): void {
-		const session = this.plugin.session;
-		const target = session.target ?? this.plugin.noteTargetFor(this.courseInput.value.trim(), this.dateInput.value || toISODate());
-		if (!this.plugin.vault.exists(target.path)) {
-			new Notice(`No lecture note at ${target.path} yet.`);
-			return;
-		}
+		const target = this.existingNote();
+		if (!target) return;
 		this.plugin.askAboutLecture(target.path);
 	}
 
@@ -352,16 +475,18 @@ export class LectureView extends ItemView {
 	/** Asks for a link to a media file, downloads it and transcribes it like a picked file. */
 	pickUrl(): void {
 		if (this.plugin.session.isBusy) {
-			new Notice("Wait for the current session to finish.");
+			new Notice(t("notice.sessionBusy"));
 			return;
 		}
+		// The course is asked for before the link, not after it.
+		if (!this.courseOrAsk()) return;
 		new UrlModal(this.app, (url) => void this.transcribeUrl(url)).open();
 	}
 
 	private async transcribeUrl(url: string): Promise<void> {
 		const course = this.courseInput.value.trim();
 		if (!course) {
-			new Notice("Type or choose a course first.");
+			new Notice(t("notice.needCourse"));
 			this.courseInput.focus();
 			return;
 		}
@@ -384,9 +509,11 @@ export class LectureView extends ItemView {
 	/** Opens the OS file picker for an existing recording (used by the panel button and the command). */
 	pickAudioFile(): void {
 		if (this.plugin.session.isBusy) {
-			new Notice("Wait for the current session to finish.");
+			new Notice(t("notice.sessionBusy"));
 			return;
 		}
+		// The course is asked for before the file picker opens, not after a file was picked.
+		if (!this.courseOrAsk()) return;
 		this.fileInput.value = "";
 		this.fileInput.click();
 	}
@@ -396,7 +523,7 @@ export class LectureView extends ItemView {
 		if (!file) return;
 		const course = this.courseInput.value.trim();
 		if (!course) {
-			new Notice("Type or choose a course first.");
+			new Notice(t("notice.needCourse"));
 			this.courseInput.focus();
 			return;
 		}
@@ -418,7 +545,7 @@ export class LectureView extends ItemView {
 	/** Paste box for notes that exist only as text (another app, an old file, a chat export). */
 	private async pasteNotes(): Promise<void> {
 		if (this.plugin.session.isBusy) {
-			new Notice("Wait for the current session to finish.");
+			new Notice(t("notice.sessionBusy"));
 			return;
 		}
 		const text = await new PasteModal(this.app).ask();
@@ -450,7 +577,17 @@ export class LectureView extends ItemView {
 		else if (session.status === "paused") session.resume();
 	}
 
+	/** Enter in the note box: the line goes into the transcript at the time it was begun, and the box is empty again. */
+	private addTypedNote(): void {
+		const text = this.noteInput.value;
+		if (!text.trim()) return;
+		// Not taken (nothing that can be seen was typed, or the recording has just ended): the box is left as it is.
+		if (!this.plugin.typeNote(text, this.noteDraft.take(this.plugin.session.recordedSec))) return;
+		this.noteInput.value = "";
+	}
+
 	private async stopRecording(): Promise<void> {
+		// A note that was typed and not yet entered is kept: `session.stop` asks for it first (`onBeforeStop`).
 		try {
 			const target = await this.plugin.session.stop();
 			if (target) new Notice(`Lecture note written: ${target.path}`);
@@ -471,14 +608,11 @@ export class LectureView extends ItemView {
 			return;
 		}
 		if (session.isLive) {
-			new Notice("Stop the recording first.");
+			new Notice(t("notice.stopFirst"));
 			return;
 		}
-		const target = session.target ?? this.plugin.noteTargetFor(this.courseInput.value.trim(), this.dateInput.value || toISODate());
-		if (!this.plugin.vault.exists(target.path)) {
-			new Notice(`No lecture note at ${target.path} yet.`);
-			return;
-		}
+		const target = this.existingNote();
+		if (!target) return;
 		this.summaryStreaming = "";
 		this.summaryEl.empty();
 		try {
@@ -490,11 +624,8 @@ export class LectureView extends ItemView {
 	}
 
 	private async openNote(): Promise<void> {
-		const target = this.plugin.session.target ?? this.plugin.noteTargetFor(this.courseInput.value.trim(), this.dateInput.value || toISODate());
-		if (!this.plugin.vault.exists(target.path)) {
-			new Notice(`No lecture note at ${target.path} yet.`);
-			return;
-		}
+		const target = this.existingNote();
+		if (!target) return;
 		await this.plugin.vault.open(target.path);
 	}
 
@@ -520,12 +651,20 @@ export class LectureView extends ItemView {
 		this.importantBtn.toggleClass("is-hidden", !capturing);
 		this.confusingBtn.toggleClass("is-hidden", !capturing);
 		this.catchUpBtn.toggleClass("is-hidden", !capturing);
+		this.noteInput.toggleClass("is-hidden", !capturing);
+		// The recording is over: what was left in the box belongs to no recording time any more.
+		if (!capturing && this.noteInput.value) {
+			this.noteInput.value = "";
+			this.noteDraft.reset();
+		}
 		this.stopBtn.toggleClass("is-hidden", !(session.status === "recording" || session.status === "paused"));
 		setIcon(this.pauseBtn, session.status === "paused" ? "play" : "pause");
 		this.pauseBtn.setAttribute("aria-label", session.status === "paused" ? t("panel.resume") : t("panel.pause"));
 		this.courseInput.disabled = live;
 		this.dateInput.disabled = live;
 		this.syncMeeting();
+		// Only when something they depend on changed: this runs many times a second while recording.
+		if (this.noteButtonsNow() !== this.noteButtonsKey) this.syncNoteButtons();
 
 		this.serverPill.setText(serverLabel(server));
 		this.serverPill.className = `lc-pill lc-pill-${server.status}`;
@@ -548,9 +687,9 @@ export class LectureView extends ItemView {
 			this.progressBar.toggleClass("lc-lagging", false);
 		} else if (recorded > 0) {
 			const lag = Math.max(0, recorded - p.transcribedSec);
-			const bits = [`transcribed ${formatTimestamp(p.transcribedSec)} of ${formatTimestamp(recorded)}`];
-			if (lag >= 1) bits.push(`${Math.round(lag)} s behind`);
-			if (p.queued > 0) bits.push(`${p.queued} queued`);
+			const bits = [t("panel.transcribed", { done: formatTimestamp(p.transcribedSec), total: formatTimestamp(recorded) })];
+			if (lag >= 1) bits.push(t("panel.behind", { seconds: Math.round(lag) }));
+			if (p.queued > 0) bits.push(t("panel.queued", { count: p.queued }));
 			this.progressText.setText(bits.join(" · "));
 			this.progressBar.toggleClass("lc-lagging", lag > 60);
 		} else {
@@ -715,7 +854,7 @@ export class LectureView extends ItemView {
 		for (const m of marks.slice(this.renderedMarks)) {
 			const p = this.transcriptEl.createEl("p", { cls: `lc-segment lc-mark lc-mark-${m.kind}` });
 			p.createSpan({ cls: "lc-ts", text: formatTimestamp(m.at) });
-			p.appendText(` ${MARK_LABELS[m.kind]}`);
+			p.appendText(` ${MARK_LABELS[m.kind]}${m.text ? ` ${m.text}` : ""}`);
 			this.transcriptEl.querySelector(".lc-placeholder")?.remove();
 			this.transcriptEl.scrollTop = this.transcriptEl.scrollHeight;
 		}
@@ -745,6 +884,19 @@ function iconButton(parent: HTMLElement, icon: string, label: string, onClick: (
 	setIcon(btn, icon);
 	btn.addEventListener("click", onClick);
 	return btn;
+}
+
+/**
+ * Greys a button out without hiding it, so the toolbar keeps its shape, and says why in its
+ * tooltip. It is marked `aria-disabled` and not `disabled`: it can still be reached and hovered,
+ * so the reason can be read, and a click says the reason instead of doing nothing.
+ */
+function setBlocked(btn: HTMLButtonElement, label: string, block: NoteBlock): void {
+	const blocked = block !== "none";
+	btn.toggleClass("is-disabled", blocked);
+	if (blocked) btn.setAttribute("aria-disabled", "true");
+	else btn.removeAttribute("aria-disabled");
+	btn.setAttribute("aria-label", block === "no-course" ? t("panel.needsCourse", { action: label }) : block === "no-note" ? t("panel.needsNote", { action: label }) : label);
 }
 
 function serverLabel(s: ServerState): string {
@@ -786,22 +938,22 @@ class PasteModal extends Modal {
 
 	onOpen(): void {
 		this.modalEl.addClass("lc-paste-modal");
-		this.titleEl.setText("Paste your notes");
+		this.titleEl.setText(t("paste.title"));
 		this.contentEl.createEl("p", {
 			cls: "lc-picker-hint",
-			text: "Paste the notes for one lecture, or a whole run of dated entries (\"Lecture 2 - 8.26.26 …\"): several dates open the split preview. Next you choose the course and date, then the deck is matched and a summary written from the notes.",
+			text: t("paste.hint"),
 		});
-		const area = this.contentEl.createEl("textarea", { cls: "lc-paste-area", attr: { placeholder: "Paste here…", spellcheck: "false" } });
+		const area = this.contentEl.createEl("textarea", { cls: "lc-paste-area", attr: { placeholder: t("paste.placeholder"), spellcheck: "false" } });
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
-		const ok = buttons.createEl("button", { text: "Continue", cls: "mod-cta" });
+		const ok = buttons.createEl("button", { text: t("paste.continue"), cls: "mod-cta" });
 		ok.addEventListener("click", () => {
 			if (!area.value.trim()) {
-				new Notice("Nothing pasted yet.");
+				new Notice(t("paste.empty"));
 				return;
 			}
 			this.finish(area.value);
 		});
-		buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.finish(null));
+		buttons.createEl("button", { text: t("paste.cancel") }).addEventListener("click", () => this.finish(null));
 		window.setTimeout(() => area.focus(), 0);
 	}
 
@@ -830,9 +982,9 @@ class UrlModal extends Modal {
 		this.titleEl.setText(t("cmd.transcribeUrl"));
 		this.contentEl.createEl("p", {
 			cls: "lc-picker-hint",
-			text: "Paste a direct link to an audio or video file: a lecture-capture download link, a podcast episode, an .mp4 or .mp3 on a course page. Pages that only play video in the browser (YouTube, most lecture-capture players) do not give such a link; download the recording there and use Transcribe an audio file, or record the computer's audio while it plays. Uses the course and date in the panel.",
+			text: t("url.hint"),
 		});
-		const input = this.contentEl.createEl("input", { type: "url", cls: "lc-url-input", attr: { placeholder: "https://…/lecture.mp4", "aria-label": "Link to an audio or video file", spellcheck: "false" } });
+		const input = this.contentEl.createEl("input", { type: "url", cls: "lc-url-input", attr: { placeholder: t("url.placeholder"), "aria-label": t("url.label"), spellcheck: "false" } });
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
 		const go = () => {
 			const url = input.value.trim();
@@ -840,8 +992,8 @@ class UrlModal extends Modal {
 			this.close();
 			this.onUrl(url);
 		};
-		buttons.createEl("button", { text: "Download and transcribe", cls: "mod-cta" }).addEventListener("click", go);
-		buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
+		buttons.createEl("button", { text: t("url.go"), cls: "mod-cta" }).addEventListener("click", go);
+		buttons.createEl("button", { text: t("url.cancel") }).addEventListener("click", () => this.close());
 		input.addEventListener("keydown", (e) => {
 			if (e.key === "Enter") go();
 		});

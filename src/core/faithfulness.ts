@@ -3,6 +3,7 @@
 // Pure string functions, shared by `scripts/check-summaries.ts` and the unit tests.
 
 import { findSection } from "./notes";
+import { typedNoteOfLine } from "./transcript";
 
 export interface TranscriptLine {
 	/** Start time in seconds, from the `**[m:ss]**` marker. */
@@ -51,11 +52,16 @@ export function parseTimestamp(raw: string): number | null {
 	return c === null ? a * 60 + b : a * 3600 + b * 60 + c;
 }
 
-/** Paragraphs of a Transcript section: lines that start with `**[m:ss]**` (or a bare `[m:ss]`). */
+/**
+ * Paragraphs of a Transcript section: lines that start with `**[m:ss]**` (or a bare `[m:ss]`).
+ * A note the student typed (`**[m:ss]** ✏ …`) is not one: its words were not said, so they
+ * support no citation.
+ */
 export function parseTranscriptLines(transcript: string): TranscriptLine[] {
 	const out: TranscriptLine[] = [];
 	for (const raw of transcript.split("\n")) {
-		const m = /^\s*(?:\*\*)?\[(\d{1,2}:\d{2}(?::\d{2})?)\](?:\*\*)?\s*(.*)$/.exec(raw);
+		if (typedNoteOfLine(raw)) continue;
+		const m =/^\s*(?:\*\*)?\[(\d{1,2}:\d{2}(?::\d{2})?)\](?:\*\*)?\s*(.*)$/.exec(raw);
 		if (!m) continue;
 		const sec = parseTimestamp(m[1] ?? "");
 		if (sec === null) continue;

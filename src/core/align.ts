@@ -5,7 +5,7 @@
 // the slide changes, the paragraph gets a page link: ` · [[deck.pdf#page=12|slide 12]]`.
 
 import { tfidfSimilarities, tokenize } from "./match";
-import { parseTranscript, SLIDE_LINK_TAIL } from "./transcript";
+import { parseTranscript, SLIDE_LINK_TAIL, typedNoteOfLine } from "./transcript";
 
 export interface SlidePage {
 	/** File name as embedded in the Slides section, e.g. `Lecture 5.pdf`. */
@@ -110,11 +110,13 @@ export function slideLink(p: SlidePage): string {
 /**
  * Adds a slide link to each transcript paragraph where the slide changes, replacing links from
  * an earlier run. Paragraphs too unlike any slide keep the current slide and get no link. Mark
- * lines are left alone. Returns the new section and how many links it holds.
+ * lines are left alone, and so is a note the student typed: it is compared with no slide, gets no
+ * link, and what it ends in stays (also when that reads like a slide link). Returns the new
+ * section and how many links it holds.
  */
 export function alignTranscriptToSlides(transcriptSection: string, slidesSection: string, opts: Partial<AlignOptions> = {}): { text: string; links: number } {
 	const minSim = opts.minSimilarity ?? DEFAULT_ALIGN.minSimilarity;
-	const lines = transcriptSection.split("\n").map((l) => l.replace(/\s+$/, "").replace(SLIDE_LINK_TAIL, ""));
+	const lines = transcriptSection.split("\n").map((l) => (typedNoteOfLine(l) ? l.replace(/\s+$/, "") : l.replace(/\s+$/, "").replace(SLIDE_LINK_TAIL, "")));
 	const pages = parseSlidePages(slidesSection);
 	const paragraphs = parseTranscript(transcriptSection).filter((p) => !p.mark && !p.gap);
 	if (pages.length === 0 || paragraphs.length === 0) return { text: lines.join("\n"), links: 0 };

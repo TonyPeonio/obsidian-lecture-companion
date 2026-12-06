@@ -7,12 +7,13 @@ import { TranscriptionPipeline, type PipelineProgress, type TranscriptSegment } 
 import { generateFlashcards, renderFlashcards, SECTION_FLASHCARDS, type FlashcardInput } from "./core/flashcards";
 import { extractTodos, safeFileName, sectionBody, SECTION_MY_NOTES, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
+import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
 import { AudioCopyWriter } from "./core/recording";
 import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, isSummaryPlaceholder, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
 import { lectureLabel, owesAnything, type Owed } from "./core/waiting";
 import { waitingNotice } from "./core/waiting-runner";
-import { gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
+import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { transcribeWav } from "./core/whisper/client";
@@ -40,6 +41,18 @@ export interface BackgroundWrite {
 	extrasOnly?: boolean;
 }
 
+/** A recording that is in the vault already (the recording inbox): moved next to the note, not copied. */
+export interface MovedRecording {
+	name: string;
+	/** Moves the file to `path`; answers where the recording is now, or null when there is none to embed. */
+	moveTo: (path: string) => Promise<string | null>;
+	/**
+	 * Told the note's transcript before this run (cleaned) once the note is known; answers the
+	 * transcript to start from (see core/inbox `priorForRun`). Left out: the transcript as it is.
+	 */
+	prior?: (current: string, target: NoteTarget) => string;
+}
+
 /**
  * At Stop, a file that cannot be appended to is tried this often, this far apart (2.25 s in all):
  * long enough for a sync client or a virus scanner to let go of it, short enough not to be felt.
@@ -59,7 +72,7 @@ export class LectureSession {
 	summaryProgress = "";
 	audioPath?: string;
 	readonly segments: TranscriptSegment[] = [];
-	/** ⭐/❓ marks set during this recording (seconds on the recording timeline). */
+	/** ⭐/❓ marks set during this recording, and the notes typed during it (seconds on the recording timeline). */
 	readonly marks: TranscriptMark[] = [];
 	/** Stretches with speech that were not transcribed (a request failed, or the plugin was unloaded first). */
 	readonly gaps: TranscriptGap[] = [];
@@ -103,10 +116,24 @@ export class LectureSession {
 	/** Some stretch with speech was left untranscribed on purpose: the lecture owes its transcript. */
 	private heldAny = false;
 	private unwatchBattery?: () => void;
+	/**
+	 * Lectures whose summary is in the note while its deadlines are not in the course TODO list
+	 * yet, because the waiting list's work was stopped between the two writes. Key: the note (and
+	 * date section); value: the summary that was there before, the last one whose deadlines were
+	 * offered. Kept until Obsidian is closed, like what the list remembers of a cancelled summary,
+	 * and follows a note that is renamed (`notesRenamed`).
+	 */
+	private deadlinesOwed = new Map<string, string>();
+	/** The writes of the note that typed notes asked for, one after the other; never rejects. */
+	private typedSaved: Promise<void> = Promise.resolve();
 	/** Resolved unless a session is starting and its note is not known yet (see `targetSettled`). */
 	private settled: Promise<void> = Promise.resolve();
 	private settle: () => void = () => undefined;
 	private listeners = new Set<() => void>();
+	/** Called while a recording still runs, just before it is stopped by any way (see `onBeforeStop`). */
+	private beforeStopListeners = new Set<() => void>();
+	/** `finish` is summarizing its own recording or file (the only summary that may start while the session is live). */
+	private summaryAfterStop = false;
 	private segmentListeners = new Set<(segments: TranscriptSegment[]) => void>();
 	private summaryListeners = new Set<(delta: string) => void>();
 
@@ -118,6 +145,28 @@ export class LectureSession {
 	subscribe(fn: () => void): () => void {
 		this.listeners.add(fn);
 		return () => this.listeners.delete(fn);
+	}
+
+	/**
+	 * `fn` runs while the recording is still running (recording or paused), right before it is
+	 * stopped, whichever way that is: the panel's Stop, the Stop command or its hotkey, a stop on
+	 * its own (silence, the maximum length, the computer's sleep, a lost microphone) and an unload.
+	 * The panel puts a note that is typed and not yet entered into the transcript here: the words
+	 * cannot be had back from the recording. Synchronous; an error in one is logged, never stops the stop.
+	 */
+	onBeforeStop(fn: () => void): () => void {
+		this.beforeStopListeners.add(fn);
+		return () => this.beforeStopListeners.delete(fn);
+	}
+
+	private beforeStop(): void {
+		for (const fn of [...this.beforeStopListeners]) {
+			try {
+				fn();
+			} catch (err) {
+				logError(`Before the recording was stopped: ${(err as Error).message}`);
+			}
+		}
 	}
 
 	onSegments(fn: (segments: TranscriptSegment[]) => void): () => void {
@@ -175,6 +224,24 @@ export class LectureSession {
 	 */
 	targetSettled(): Promise<void> {
 		return this.settled;
+	}
+
+	/**
+	 * A note, or a folder of notes, was renamed or moved: what this session still owes the course
+	 * TODO list for a lecture in it (`deadlinesOwed`) goes with it, as the waiting list's entries do.
+	 */
+	notesRenamed(oldPath: string, newPath: string): void {
+		if (!oldPath || oldPath === newPath || this.deadlinesOwed.size === 0) return;
+		const prefix = `${oldPath}/`;
+		const moved = new Map<string, string>();
+		for (const [key, before] of this.deadlinesOwed) {
+			const cut = key.indexOf("\n");
+			const path = key.slice(0, cut);
+			const rest = key.slice(cut);
+			const to = path === oldPath ? newPath : path.startsWith(prefix) ? `${newPath}/${path.slice(prefix.length)}` : path;
+			moved.set(`${to}${rest}`, before);
+		}
+		this.deadlinesOwed = moved;
 	}
 
 	private awaitTarget(): void {
@@ -352,9 +419,40 @@ export class LectureSession {
 	/** Puts a ⭐ Important / ❓ Confusing mark in the transcript at the current recording time. */
 	mark(kind: MarkKind): TranscriptMark | null {
 		if (this.status !== "recording" && this.status !== "paused") return null;
+		// A typed note has words: it comes in through `note`.
+		if (kind === "note") return null;
 		const mark: TranscriptMark = { at: this.recordedSec, kind };
 		this.marks.push(mark);
 		this.emit();
+		return mark;
+	}
+
+	/**
+	 * Puts a note the student typed into the transcript, as a line of its own like a ⭐/❓ mark
+	 * (`**[23:10]** ✏ this proof is on the exam`). `at`: the recording time it belongs to (the panel
+	 * gives the time typing began); left out, or later than the recording is long, it is now. Works
+	 * while the recording is paused and while it is audio only: nothing here waits for Whisper.
+	 * null when no recording runs or nothing is left of the text (see `cleanTypedNote`).
+	 * The words cannot be had back from the recording, so they are not kept in memory until the
+	 * next write of the transcript: they go into the journal at once (a crash puts them back into
+	 * the note, see `recoverInterrupted`), and the note is written now.
+	 */
+	note(text: string, at?: number): TranscriptMark | null {
+		if (this.status !== "recording" && this.status !== "paused") return null;
+		const clean = cleanTypedNote(text);
+		if (!clean) return null;
+		const now = this.recordedSec;
+		const mark: TranscriptMark = { at: at !== undefined && Number.isFinite(at) ? Math.min(now, Math.max(0, at)) : now, kind: "note", text: clean };
+		this.marks.push(mark);
+		if (this.journalOpen) {
+			const entry = this.plugin.vault.journal().read();
+			if (entry) this.plugin.vault.journal().write({ ...entry, typed: [...(entry.typed ?? []), { at: mark.at, text: clean }] });
+		}
+		this.emit();
+		this.typedSaved = this.typedSaved.then(async () => {
+			// Stopped in the meantime: Stop writes the transcript itself, with every note in it.
+			if (this.status === "recording" || this.status === "paused") await this.writeTranscript().catch(() => undefined);
+		});
 		return mark;
 	}
 
@@ -416,6 +514,8 @@ export class LectureSession {
 	/** Stops recording, waits for the transcript to catch up, writes the note, optionally summarizes. */
 	async stop(): Promise<NoteTarget | undefined> {
 		if (this.status !== "recording" && this.status !== "paused") return this.target;
+		// While a note can still be taken: a note in the panel's box that was not entered yet goes in now.
+		this.beforeStop();
 		this.stopping = true;
 		this.status = "finishing";
 		this.clearTimers();
@@ -428,6 +528,8 @@ export class LectureSession {
 			const last = this.chunker?.flush();
 			if (last && this.pipeline) this.pipeline.enqueue(last);
 			await this.pipeline?.drain();
+			// A write of the note that a typed note began is let end first: it must not land after the last one.
+			await this.typedSaved;
 			await this.finish();
 		} catch (err) {
 			this.status = "error";
@@ -523,7 +625,14 @@ export class LectureSession {
 			if (owesTranscript) owed.summary = true;
 			else if (this.segments.length > 0) {
 				// The battery saver is for recordings; a file the user asked to have transcribed is summarized.
-				if (!this.live || maySummarize(batteryPolicy(settings), this.batteryReading())) await this.summarize();
+				if (!this.live || maySummarize(batteryPolicy(settings), this.batteryReading())) {
+					this.summaryAfterStop = true;
+					try {
+						await this.summarize();
+					} finally {
+						this.summaryAfterStop = false;
+					}
+				}
 				else if (!(await this.tooShortForSummary())) owed.summary = true;
 			}
 		}
@@ -621,8 +730,11 @@ export class LectureSession {
 	 * Transcribes an existing recording (already decoded to 16 kHz mono PCM) through the same
 	 * chunker and pipeline as the microphone, then finishes the note like a live session.
 	 */
-	async transcribeAudio(course: string, date: string, pcm: Float32Array, original?: { name: string; bytes: ArrayBuffer }): Promise<NoteTarget | undefined> {
+	async transcribeAudio(course: string, date: string, pcm: Float32Array, original?: { name: string; bytes: ArrayBuffer } | MovedRecording): Promise<NoteTarget | undefined> {
 		if (this.isBusy) throw new Error("A session is already running");
+		// Unloaded while the file was being decoded (a long phone recording from the inbox): nothing is
+		// started, Whisper is not started again, and no note is written by a plugin that is gone.
+		if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
 		const name = course.trim();
 		if (!name) throw new Error("Choose a course first");
 		this.reset();
@@ -636,12 +748,19 @@ export class LectureSession {
 		this.plugin.waiting?.interrupt();
 		try {
 			await this.plugin.startServer();
+			// Unloaded while Whisper was started: no note is written by a plugin that is gone.
+			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
 			await this.plugin.learnCourseAlias(name);
 			this.target = await this.plugin.ensureLectureNote(name, date);
+			// Or while the note was made: nothing is written into it.
+			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
 			this.settle();
 			// The note is known: background work on this very note stops now.
 			this.plugin.waiting?.interrupt();
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
+			// The recording inbox: a run of this file that was cut off may have left part of its
+			// transcript; it says what to start from, and keeps that until this run has ended well.
+			if (original && "moveTo" in original && original.prior) this.priorTranscript = original.prior(this.priorTranscript, this.target);
 			const settings = this.plugin.settings;
 			this.vocab = await this.plugin.courseVocabulary(name, this.target).catch(() => []);
 			this.pipeline = this.makePipeline();
@@ -667,8 +786,14 @@ export class LectureSession {
 				const ext = original.name.split(".").pop()?.toLowerCase() || "audio";
 				const stem = original.name.replace(/\.[^.]+$/, "");
 				const path = await this.plugin.vault.attachmentPath(`${safeFileName(stem)}.${ext}`, this.target.path);
-				await this.plugin.vault.createBinary(path, original.bytes);
-				this.audioPath = path;
+				if ("bytes" in original) {
+					await this.plugin.vault.createBinary(path, original.bytes);
+					this.audioPath = path;
+				} else {
+					// A file that is in the vault already (the recording inbox) is moved, not copied: `moveTo`
+					// answers where the recording is now, or null when there is none to embed.
+					this.audioPath = (await original.moveTo(path)) ?? undefined;
+				}
 			}
 			await this.finish();
 		} catch (err) {
@@ -688,6 +813,13 @@ export class LectureSession {
 		if (this.disposed) throw new Error("Lecture Companion was unloaded; no summary is started.");
 		// `stop()` calls this while "finishing"; only an active capture must be stopped first.
 		if (this.status === "recording" || this.status === "paused" || this.status === "starting") throw new Error("Stop the recording first");
+		// A file being transcribed (or a recording being finished) is not taken over by another summary
+		// (an import's, say): it would say "summarizing" and then "done" while the file still runs, and
+		// the waiting list would take Whisper and the file's note for free. Only `finish` summarizes then,
+		// once: its own summary is no exemption for another one that starts while it runs.
+		const ownStopSummary = this.summaryAfterStop;
+		this.summaryAfterStop = false;
+		if (this.isBusy && !ownStopSummary) throw new Error("Wait until the transcription or summary has finished");
 		// Something the user asked for (or the end of a recording). Said first, then acted on: the
 		// waiting list only reads this state. The chat model is taken for the whole summary, with its
 		// flashcards (a background summary that has it is cancelled before this one's first request
@@ -849,8 +981,29 @@ export class LectureSession {
 			this.summary = text;
 		}
 		if (text && result.omissions.length > 0) new Notice("Part of the material, or the timestamps of a stretch, are not in the summary; the end of the summary says what is missing and why.", 10000);
+		// A lecture's deadlines go to the course TODO list (below). What the summary being replaced
+		// already listed was offered then, so it is read before it is gone.
+		const deadlines = kind === "lecture" && settings.deadlinesToTodo && deadlineBullets(text).length > 0;
+		// In a date section of a course note the summary's own headings stand beside "Summary", not
+		// under it, so there the list is read by its own heading.
+		let summaryBefore = "";
+		if (deadlines && target.parentHeading) summaryBefore = `### ${SECTION_DEADLINES}\n${(await this.plugin.vault.readSection(target, SECTION_DEADLINES)) ?? ""}`;
+		else if (deadlines) summaryBefore = (await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "";
+		// Unless the summary that is in the note was written by the waiting list and that work was
+		// stopped before its deadlines were offered (below): then what counts as offered is the
+		// summary from before it, and the note's own bullets are still to be added.
+		const owedKey = `${target.path}\n${target.parentHeading ?? ""}`;
+		const owedBefore = this.deadlinesOwed.get(owedKey);
+		if (deadlines && owedBefore !== undefined) summaryBefore = owedBefore;
 		await allowWrite();
 		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text || "_The model returned an empty summary._", "replace");
+		// From here until the deadlines are in the course note, this summary's bullets are owed: the
+		// list's work can be stopped at each of the questions below (the user records into this note,
+		// asks the chat model for something, the battery falls), and the summary written next would
+		// otherwise find these bullets in the note and take them for offered. A summary without
+		// bullets (or with the setting off) owes nothing, and settles what an earlier one owed.
+		if (deadlines) this.deadlinesOwed.set(owedKey, summaryBefore);
+		else this.deadlinesOwed.delete(owedKey);
 		// The course note lists each day with a one-sentence summary next to its link.
 		const noteDate = /(\d{4}-\d{2}-\d{2})\.md$/.exec(target.path)?.[1];
 		if (text && !target.parentHeading && noteDate) {
@@ -863,6 +1016,24 @@ export class LectureSession {
 			const items = extractTodos(sectionBody(text, "Action items") ?? "").todos;
 			const added = await this.plugin.addCourseTodos(series, items);
 			if (added > 0) new Notice(`${added} action item${added === 1 ? "" : "s"} added to the ${series} TODO list.`, 6000);
+		}
+		// A lecture's announcements and deadlines go to the course note's TODO list too, each with its
+		// [mm:ss] and a link back. Not what is already there, nor what the student ticked or deleted
+		// (core/deadlines). A failure here is reported and does not fail the summary.
+		// For the waiting list this is a write like the others: asked for first, and never made for
+		// work that was cancelled or whose note is gone (the course note is not written then, and
+		// what this summary announced stays owed, see above). Before the list is told that the
+		// summary is in the note: a run that is stopped here does the whole step again.
+		if (deadlines) {
+			await allowWrite();
+			try {
+				const added = await this.plugin.addLectureDeadlines(series, target, { summary: text, previous: summaryBefore, label: date });
+				if (added > 0) new Notice(`${added} deadline${added === 1 ? "" : "s"} added to ${series} TODO`, 6000);
+			} catch (err) {
+				new Notice(`Could not add the deadlines to the ${series} TODO list: ${(err as Error).message}`, 8000);
+			}
+			// Offered (or reported as not written, as after a summary by hand): not owed any more.
+			this.deadlinesOwed.delete(owedKey);
 		}
 		// The summary and what follows from it without the model is in the note. The waiting list is
 		// told: cancelled from here on (during the flashcards request), it does not write this
@@ -929,6 +1100,8 @@ export class LectureSession {
 		};
 		owedOnUnload();
 		if (this.status === "recording" || this.status === "paused") {
+			// A note typed and not yet entered is saved with the recording (the panel may still be open).
+			this.beforeStop();
 			this.stopping = true;
 			this.status = "finishing";
 			try {
@@ -937,6 +1110,8 @@ export class LectureSession {
 				this.pipeline?.abandon();
 				const last = this.chunker?.flush();
 				if (last) this.pipeline?.enqueue(last);
+				// A write of the note that a typed note began a moment ago ends before this one begins.
+				await this.typedSaved;
 				await this.writeTranscript();
 				this.closeJournal();
 				// The last chunk may have been the first one that was held.

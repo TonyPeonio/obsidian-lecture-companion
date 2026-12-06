@@ -5,7 +5,12 @@ export class ItemView {}
 export class Modal {}
 export class PluginSettingTab {}
 export class Setting {}
-export class Notice {}
+export class Notice {
+	hide(): void {}
+	setMessage(): this {
+		return this;
+	}
+}
 export class TFile {}
 export class TFolder {}
 export class MarkdownView {}
@@ -16,6 +21,9 @@ export const MarkdownRenderer = { render: async () => {} };
 export function setIcon(): void {}
 export function normalizePath(p: string): string {
 	return p.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "");
+}
+export function getLinkpath(link: string): string {
+	return link.replace(/[#|^].*$/, "");
 }
 export async function loadPdfJs(): Promise<never> {
 	throw new Error("loadPdfJs is not available in tests");

@@ -1,4 +1,5 @@
 import { type App, FileSystemAdapter, normalizePath, TFile, TFolder } from "obsidian";
+import { DeadlineRecord } from "./core/deadlines";
 import { courseNotePath, legacyCourseNotePath, nestedSectionBody, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
 import { parseWaitingList, type WaitingStore } from "./core/waiting";
@@ -6,6 +7,7 @@ import { appendToFile } from "./node/audio-file";
 
 const OPEN_RECORDING_KEY = "lecture-companion-open-recording";
 const WAITING_LECTURES_KEY = "lecture-companion-waiting-lectures";
+const DEADLINES_OFFERED_KEY = "lecture-companion-deadlines-offered";
 
 /** Where a lecture's sections live: a note, optionally nested under a date heading. */
 export interface NoteTarget {
@@ -130,6 +132,18 @@ export class VaultIO {
 			read: () => parseWaitingList(this.app.loadLocalStorage(WAITING_LECTURES_KEY) as unknown),
 			write: (list) => this.app.saveLocalStorage(WAITING_LECTURES_KEY, list.length > 0 ? list : null),
 		};
+	}
+
+	/**
+	 * What the summaries of each lecture offered to its course's TODO list (core/deadlines), so a
+	 * deadline the student deleted does not come back with a later summary. Kept like the waiting
+	 * list: local to this device and vault, outside data.json.
+	 */
+	deadlineRecord(): DeadlineRecord {
+		return new DeadlineRecord({
+			read: () => this.app.loadLocalStorage(DEADLINES_OFFERED_KEY) as unknown,
+			write: (list) => this.app.saveLocalStorage(DEADLINES_OFFERED_KEY, list),
+		});
 	}
 
 	/**

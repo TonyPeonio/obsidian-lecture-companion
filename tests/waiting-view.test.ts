@@ -258,12 +258,13 @@ describe("the panel's list of waiting lectures: the rows", () => {
 
 describe("what the waiting list is told about the user's own work", () => {
 	const session = (over: Partial<GateSession>): GateSession => ({ status: "idle", isLive: false, audioOnly: null, progress: { queued: 0, busy: false }, lagSec: 0, ...over });
-	const world = (over: { session?: GateSession; journalTaken?: boolean; fills?: string[]; catchUp?: boolean } = {}) =>
+	const world = (over: { session?: GateSession; journalTaken?: boolean; fills?: string[]; catchUp?: boolean; chatHeld?: boolean } = {}) =>
 		waitingGates({
 			session: () => over.session,
 			journalTaken: () => over.journalTaken ?? false,
 			manualFillPaths: () => over.fills ?? [],
 			catchUpWhileRecording: () => over.catchUp ?? true,
+			...(over.chatHeld === undefined ? {} : { chatHeldByUser: () => over.chatHeld === true }),
 		});
 	const recording = session({ status: "recording", isLive: true, target: { path: "today.md" }, progress: { queued: 1, busy: true }, lagSec: 12 });
 
@@ -332,5 +333,34 @@ describe("what the waiting list is told about the user's own work", () => {
 		const journal = world({ journalTaken: true });
 		expect(journal.busy()).toBe(true);
 		expect(journal.busyWith("any.md")).toBe(true);
+	});
+
+	// 0.7.0: the recording inbox asks this before it offers a recording and before it starts one.
+	it("says whether any work of the user's own runs: everything the list gives way to, and nothing of the list's", () => {
+		for (const gates of [world(), world({ session: session({}) }), world({ session: session({ status: "done", target: { path: "today.md" } }) }), world({ session: session({ status: "error" }) }), world({ chatHeld: false })]) {
+			expect(gates.userWork()).toBe(false);
+		}
+		// A recording, also while it starts, is paused, is audio only or is finishing, and a file being transcribed.
+		for (const status of ["starting", "recording", "paused", "transcribing", "finishing", "matching"]) {
+			expect(world({ session: session({ status, isLive: true }) }).userWork(), status).toBe(true);
+		}
+		expect(world({ session: { ...recording, audioOnly: { reason: "battery" } } }).userWork()).toBe(true);
+		// Whatever "Catch up while recording" says: the setting is about the list, not about the user's work.
+		expect(world({ session: recording, catchUp: false }).userWork()).toBe(true);
+		// A summary of the user's (also of another note), a gap fill by hand, a request of theirs to the chat model.
+		expect(world({ session: session({ status: "summarizing", summaryTarget: { path: "other.md" } }) }).userWork()).toBe(true);
+		expect(world({ fills: ["filled.md"] }).userWork()).toBe(true);
+		expect(world({ chatHeld: true }).userWork()).toBe(true);
+		// A cut-off recording that still has the journal's slot.
+		expect(world({ journalTaken: true }).userWork()).toBe(true);
+	});
+
+	it("counts an import of notes that is running as the user's work (it may end in a summary)", () => {
+		const gates = (importRunning: boolean) =>
+			waitingGates({ session: () => session({}), journalTaken: () => false, manualFillPaths: () => [], catchUpWhileRecording: () => true, importRunning: () => importRunning });
+		expect(gates(false).userWork()).toBe(false);
+		expect(gates(true).userWork()).toBe(true);
+		// The list itself is not held back by it: the import's summary takes the chat model when it starts.
+		expect(gates(true).busy()).toBe(false);
 	});
 });

@@ -39,7 +39,7 @@ export class LcNotice extends Notice {
 }
 
 /** Settings that help diagnose a problem; the Canvas/Moodle token and API keys are never included. */
-function diagnosticSettings(plugin: LectureCompanionPlugin): Record<string, unknown> {
+export function diagnosticSettings(plugin: Pick<LectureCompanionPlugin, "settings">): Record<string, unknown> {
 	const s = plugin.settings;
 	return {
 		whisperModel: s.whisperModel,
@@ -51,6 +51,7 @@ function diagnosticSettings(plugin: LectureCompanionPlugin): Record<string, unkn
 		whisperBinaryPath: s.whisperBinaryPath,
 		audioSource: s.audioSource,
 		keepAudio: s.keepAudio,
+		recordingInboxFolder: s.recordingInboxFolder,
 		chunkSeconds: s.chunkSeconds,
 		silenceCutMs: s.silenceCutMs,
 		attachmentFolder: s.attachmentFolder,
@@ -66,6 +67,7 @@ function diagnosticSettings(plugin: LectureCompanionPlugin): Record<string, unkn
 		numCtx: s.numCtx,
 		thinking: s.thinking,
 		summarizeOnStop: s.summarizeOnStop,
+		deadlinesToTodo: s.deadlinesToTodo,
 		summaryLanguage: s.summaryLanguage,
 		flashcards: s.flashcards,
 		alignSlides: s.alignSlides,

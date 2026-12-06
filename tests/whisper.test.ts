@@ -234,6 +234,30 @@ describe("WhisperServerManager", () => {
 		expect(manager.stderrTail).toEqual(["error: failed to load model"]);
 	});
 
+	it("spawns nothing once disposed (the plugin unloaded), also when that happens while a start looks for the binary", async () => {
+		const h = harness();
+		const deps = (h.manager as unknown as { deps: { exists: (p: string) => Promise<boolean> } }).deps;
+		const exists = deps.exists;
+		let looked: () => void = () => undefined;
+		const lookedAt = new Promise<void>((resolve) => (looked = resolve));
+		let go: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => (go = resolve));
+		deps.exists = async (p) => {
+			looked();
+			await held;
+			return exists(p);
+		};
+		const starting = h.manager.ensureRunning();
+		await lookedAt;
+		h.manager.dispose();
+		go();
+		await expect(starting).rejects.toThrow(/unloaded/);
+		expect(h.spawned).toEqual([]);
+		expect(h.manager.isRunning).toBe(false);
+		await expect(h.manager.ensureRunning()).rejects.toThrow(/unloaded/);
+		expect(h.spawned).toEqual([]);
+	});
+
 	it("uses the remote URL without spawning and stops on idle", async () => {
 		const remote = harness({ remoteUrl: "http://pc:8080/" });
 		expect(await remote.manager.ensureRunning()).toBe("http://pc:8080");

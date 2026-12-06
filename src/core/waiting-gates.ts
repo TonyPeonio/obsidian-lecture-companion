@@ -1,7 +1,8 @@
 // What the waiting list is told about the user's own work: whether anything of the list may run,
 // which notes are in use, and what the live recording asks of Whisper. Pure, and the one place
 // these four answers are worked out: the plugin gives it the real session, the journal and the
-// settings, and the unit tests give it the same session with fakes around it.
+// settings, and the unit tests give it the same session with fakes around it. A fifth answer,
+// whether any of the user's own work runs at all, is what the recording inbox asks (0.7.0).
 
 import type { WhisperUse } from "./waiting-runner";
 
@@ -32,6 +33,17 @@ export interface GateEnv {
 	manualFillPaths(): readonly string[];
 	/** The setting "Catch up while recording". */
 	catchUpWhileRecording(): boolean;
+	/**
+	 * A request of the user's own has the chat model (see core/chat-owner `heldByUser`): a
+	 * translation, a review overview, a note imported with a summary. Left out: never.
+	 */
+	chatHeldByUser?(): boolean;
+	/**
+	 * An import the user started ("Paste notes", "Import this note as a lecture") is running: it
+	 * writes notes, matches slides (with "ask", a picker that waits for the user) and may end in a
+	 * summary, all without the session being live. Left out: never.
+	 */
+	importRunning?(): boolean;
 }
 
 export interface WaitingGates {
@@ -39,6 +51,13 @@ export interface WaitingGates {
 	busyWith(path: string): boolean;
 	targetPending(): boolean;
 	live(): WhisperUse | null;
+	/**
+	 * Some work the user started is running: a recording or a file transcription (also while it
+	 * starts or finishes), a summary, "Transcribe the missing parts", a request of theirs to the
+	 * chat model, an import of notes, or a cut-off recording that still has the journal's slot. What the list gives way
+	 * to, summed up as one answer: the recording inbox (0.7.0) starts no transcription beside it.
+	 */
+	userWork(): boolean;
 }
 
 export function waitingGates(env: GateEnv): WaitingGates {
@@ -61,6 +80,11 @@ export function waitingGates(env: GateEnv): WaitingGates {
 			return (s.summaryTarget ?? s.target)?.path === path;
 		},
 		targetPending,
+		userWork: () => {
+			if (env.journalTaken() || env.manualFillPaths().length > 0 || env.chatHeldByUser?.() === true || env.importRunning?.() === true) return true;
+			const s = env.session();
+			return s !== undefined && (s.isLive || s.status === "summarizing");
+		},
 		live: () => {
 			// A gap fill by hand has Whisper to itself: there is one, and it does one thing at a time.
 			if (env.manualFillPaths().length > 0) return { exclusive: "by-hand", pending: 0, lagSec: 0 };

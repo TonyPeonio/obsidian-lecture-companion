@@ -7,11 +7,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BatteryReading, BatterySource } from "../src/core/battery";
 import { batteryPolicy, isSummaryPlaceholder } from "../src/core/battery";
+import { addDeadlines, lectureLinkTarget, type DeadlineSource } from "../src/core/deadlines";
 import { sectionBody, SECTION_SUMMARY, SECTION_TRANSCRIPT, upsertSection } from "../src/core/notes";
 import { parseOpenRecording, recoverInterrupted, type AudioSink, type RecordingJournal } from "../src/core/recording";
 import { looksLikeError } from "../src/core/report";
 import { applyGapFills, fillGaps, type GapFillResult } from "../src/core/retranscribe";
-import { gapLine, hasGaps } from "../src/core/transcript";
+import { gapLine, hasGaps, typedNotesOf, withoutTypedNotes } from "../src/core/transcript";
 import { abortError } from "../src/core/abort";
 import { ChatOwner } from "../src/core/chat-owner";
 import { parseWaitingList, type WaitingEntry } from "../src/core/waiting";
@@ -128,6 +129,12 @@ class World {
 	maxChatsInFlight = 0;
 	/** The chat model's answer to its n-th request. A test makes it slow. */
 	chat: (n: number) => Promise<string> = async () => "### In one sentence\nA lecture about cells.";
+	/** What each request to the chat model held (its messages, joined), in the order they were sent. */
+	chatAsked: string[] = [];
+	/** The course note's TODO list as main.ts's addLectureDeadlines leaves it (0.7.0), in memory. */
+	courseNote = "## TODO\n";
+	/** Called where the session writes the course note's link to the lecture: between a summary's write and its deadlines. */
+	onCourseLink: () => void = () => undefined;
 	/** Background chunks that were sent to Whisper while a chunk of the live recording was waiting or with it. */
 	backgroundBesideLive = 0;
 	/** Requests to Whisper made by the list's transcript fill (the live recording's are the rest of `httpCalls`). */
@@ -266,8 +273,9 @@ class World {
 		baseUrl: "http://127.0.0.1:2",
 		version: async () => "fake",
 		listModels: async () => [],
-		chat: async (req: { signal?: AbortSignal }): Promise<string> => {
+		chat: async (req: { signal?: AbortSignal; messages?: { content: string }[] }): Promise<string> => {
 			this.chats++;
+			this.chatAsked.push((req.messages ?? []).map((m) => m.content).join("\n"));
 			const n = this.chats;
 			if (this.chatFailures > 0) {
 				this.chatFailures--;
@@ -388,8 +396,14 @@ class World {
 			chatModel: () => "fake-model",
 			noteKind: () => "lecture",
 			seriesOfNote: async () => "Bio",
-			ensureCourseLink: async () => undefined,
+			ensureCourseLink: async () => this.onCourseLink(),
 			addCourseTodos: async () => 0,
+			// As in main.ts, on a course note in memory.
+			addLectureDeadlines: async (_course: string, target: { path: string; parentHeading?: string }, src: Omit<DeadlineSource, "lecture">) => {
+				const out = addDeadlines(this.courseNote, { ...src, lecture: lectureLinkTarget(target) });
+				this.courseNote = out.markdown;
+				return out.added;
+			},
 		};
 		this.pluginObject = fake as unknown as LectureCompanionPlugin;
 		return this.pluginObject;
@@ -2189,5 +2203,155 @@ describe("the list keeps moving while you record", () => {
 		expect(world.waiting()).toMatchObject([{ path: OLD, owed: SUMMARY_ONLY, attempts: 0 }]);
 		world.runner.dispose();
 		await session.dispose();
+	});
+});
+
+// ------------------------------------------------- 0.7.0 on top of the waiting list
+
+/** A summary with two announcements, as the chat model writes it. */
+const WITH_DEADLINES = "### In one sentence\nA lecture about cells.\n### Announcements and deadlines\n- Lab report 2 is due Monday [00:15]\n- The quiz is next Wednesday [00:40]";
+/** The course note's TODO list as the session leaves it, for the lecture in `path`. */
+const todoOf = (world: World): string => sectionBody(world.courseNote, "## TODO") ?? "";
+const deadlineLines = (path: string, date: string): string => `- [ ] Lab report 2 is due Monday [00:15] ([[${path.replace(/\.md$/, "")}|${date}]])\n- [ ] The quiz is next Wednesday [00:40] ([[${path.replace(/\.md$/, "")}|${date}]])`;
+
+describe("0.7.0: deadlines, typed notes and the inbox's file on top of the waiting list", () => {
+	it("a summary the chat lane writes by itself adds the lecture's deadlines to the course TODO list, with the model borrowed as the list borrows it", async () => {
+		const world = new World();
+		world.start(new FakeRecorder());
+		world.battery.set(90);
+		summaryWaits(world, OLD);
+		const owner: string[] = [];
+		world.chat = async () => {
+			owner.push(world.chatOwner.lentOut && !world.chatOwner.heldByUser ? "lent to the list" : "taken by the user");
+			return WITH_DEADLINES;
+		};
+		expect(await world.runner.run()).toBe(1);
+		expect(owner).toEqual(["lent to the list"]);
+		expect(world.summary(OLD)).toContain("Lab report 2 is due Monday [00:15]");
+		expect(todoOf(world)).toBe(deadlineLines(OLD, "2026-11-11"));
+		expect(said()).toContain("2 deadlines added to Bio TODO");
+		expect(world.waiting()).toEqual([]);
+		// Summarized again by hand: nothing is added twice.
+		const after = world.courseNote;
+		await world.session?.summarize({ path: OLD }, { course: "Bio", date: "2026-11-11" });
+		expect(owner).toEqual(["lent to the list", "taken by the user"]);
+		expect(world.courseNote).toBe(after);
+	});
+
+	it("a recording into the note between its summary and its deadlines: the cancelled job writes no course note, and the summary at Stop adds them once", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		world.battery.set(90);
+		summaryWaits(world, NOTE, "2026-11-18");
+		world.chat = async () => WITH_DEADLINES;
+		// The user presses Record on this very lecture the moment the list's summary is in the note.
+		let recording: Promise<void> | undefined;
+		world.onCourseLink = () => {
+			recording ??= session.start("Bio", "2026-11-18");
+		};
+		await world.runner.run();
+		await recording;
+		expect(session.status).toBe("recording");
+		expect(world.summary()).toContain("Lab report 2 is due Monday [00:15]"); // the summary was written before the recording began
+		expect(world.courseNote).toBe("## TODO\n"); // the course note was not written for the job that was cancelled
+		expect(said().filter((m) => m.includes("deadline"))).toEqual([]);
+		// Not a failed run: the lecture still owes its summary.
+		expect(world.waiting()).toMatchObject([{ path: NOTE, owed: SUMMARY_ONLY, attempts: 0 }]);
+		recorder.speak(60);
+		await idle(session);
+		// The summary after Stop finds the bullets of the stopped run in the note, and knows they were never offered.
+		await session.stop();
+		expect(world.chats).toBe(2);
+		expect(todoOf(world)).toBe(deadlineLines(NOTE, "2026-11-18"));
+		expect(said()).toContain("2 deadlines added to Bio TODO");
+		expect(world.waiting()).toEqual([]);
+		expect(world.maxChatsInFlight).toBe(1);
+	});
+
+	it("notes typed during an audio-only recording stay where they are when the Whisper lane writes the transcript, and the chat lane's summary is told they are the student's", async () => {
+		const world = new World();
+		world.battery.set(40);
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		await session.start("Bio", "2026-11-18");
+		expect(session.audioOnly).toMatchObject({ reason: "battery" });
+		recorder.speak(12);
+		await idle(session);
+		expect(session.note("this proof is on the exam")).toMatchObject({ at: 12, kind: "note" });
+		recorder.speak(48);
+		await idle(session);
+		expect(session.note("ask about the membrane potential", 27)?.at).toBe(27);
+		await session.stop();
+		expect(world.httpCalls).toBe(0);
+		const before = world.transcript();
+		const typed = [
+			{ at: 12, text: "this proof is on the exam" },
+			{ at: 27, text: "ask about the membrane potential" },
+		];
+		expect(typedNotesOf(before)).toEqual(typed);
+		expect(world.waiting()).toMatchObject([{ path: NOTE, owed: { transcript: true, slides: true, summary: true } }]);
+
+		// The battery is back: the Whisper lane writes the transcript from the recording, then the chat lane summarizes.
+		world.chat = async () => "### In one sentence\nA lecture about cells.";
+		world.battery.set(90);
+		await until(() => world.waiting().length === 0, "the lecture to be finished");
+		await world.runner.idle();
+		const after = world.transcript();
+		expect(hasGaps(after)).toBe(false);
+		// Only the recording was sent to Whisper (60 s in 5-s chunks), and no typed line was written over or dropped.
+		expect(world.backgroundCalls).toBe(12);
+		expect(typedNotesOf(after)).toEqual(typed);
+		const lines = after.split("\n\n");
+		expect(lines[0]).toBe(`![[${world.audioName()}]]`);
+		// Each typed line stands after the last paragraph that began before it, and the spoken lines are in their order.
+		const spoken = withoutTypedNotes(after).split("\n\n").slice(1);
+		expect(spoken).toEqual(Array.from({ length: 12 }, (_, i) => `**[${Math.floor((i * 5) / 60)}:${String((i * 5) % 60).padStart(2, "0")}]** Part ${i + 1} ${WORDS}.`));
+		expect(lines.indexOf("**[0:12]** ✏ this proof is on the exam")).toBe(lines.indexOf(`**[0:10]** Part 3 ${WORDS}.`) + 1);
+		expect(lines.indexOf("**[0:27]** ✏ ask about the membrane potential")).toBe(lines.indexOf(`**[0:25]** Part 6 ${WORDS}.`) + 1);
+		// The chat lane's one request has the notes, and the instruction that they are the student's own words.
+		expect(world.chatAsked).toHaveLength(1);
+		expect(world.chatAsked[0]).toContain("**[0:12]** ✏ this proof is on the exam");
+		expect(world.chatAsked[0]).toContain("everything after the ✏ is the student's own words");
+		expect(world.summary()).toContain("A lecture about cells.");
+	});
+
+	it("a file from the recording inbox (moved, not copied) holds the lanes as the panel's file button does: the list's transcripts wait, its summaries go on", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		world.battery.set(90);
+		const second = "Courses/Bio/2026-11-04.md";
+		world.clock = 1_000;
+		world.waitingLecture({ transcript: true, slides: false, summary: false }, OLD);
+		world.clock = 2_000;
+		summaryWaits(world, second, "2026-11-04");
+		const ok = world.whisper;
+		let answerFile!: (r: WhisperAnswer) => void;
+		world.whisper = (n) => (n === 1 ? new Promise((resolve) => (answerFile = resolve)) : ok(n));
+		const moved: string[] = [];
+		const transcribing = session.transcribeAudio("Bio", "2026-11-18", tone(120), {
+			name: "Bio 2026-11-18 1002.m4a",
+			moveTo: async (path) => {
+				moved.push(path);
+				return path;
+			},
+		});
+		await until(() => world.httpCalls === 1, "the file's first chunk to be with Whisper");
+		expect(session.status).toBe("transcribing");
+		await until(() => world.waiting().length === 1, "the summary that waited");
+		expect(world.summary(second)).toContain("A lecture about cells.");
+		expect(world.steps).toEqual(["summary"]); // the waiting recording was not read
+		expect(world.backgroundCalls).toBe(0);
+		expect(world.runner.snapshot().rows[0]?.state).toEqual({ kind: "recording", audioOnly: false });
+
+		world.settings.summarizeOnStop = false;
+		answerFile(await ok(1));
+		await transcribing;
+		expect(moved).toEqual(["Courses/Bio/attachments/Bio 2026-11-18 1002.m4a"]);
+		expect(world.transcript()).toContain("![[Bio 2026-11-18 1002.m4a]]");
+		await until(() => world.waiting().length === 0, "the waiting lecture's transcript");
+		expect(world.backgroundBesideLive).toBe(0);
+		expect(world.backgroundCalls).toBe(12);
+		expect(hasGaps(world.transcript(OLD))).toBe(false);
 	});
 });

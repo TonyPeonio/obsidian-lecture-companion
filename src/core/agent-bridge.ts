@@ -26,6 +26,12 @@ export const SHARED_LINES: readonly string[] = [
 	"- To answer \"what did the professor say about X, and when\": find the lecture (search the Transcript sections; a passage search returns the paragraph), quote the transcript paragraph that says it, give its `[m:ss]` timestamp, and link the note with a wikilink. A Summary bullet's `[mm:ss]` points at the same paragraph, so a Summary hit gives the time too.",
 ];
 
+/**
+ * 0.7.0: the Transcript also holds lines that were not said. Kept apart from `SHARED_LINES`: it
+ * is not in Local Vault Agent's benchmark vault generator yet (add it there with the next change).
+ */
+export const STUDENT_LINES = "- A `Transcript` line `**[m:ss]** ✏ …` is a note the student typed at that moment of the recording, and `**[m:ss]** ⭐ Important` / `**[m:ss]** ❓ Confusing` are marks the student set. They are the student's, not something the professor said: never quote one as the lecture. Asked what the student noted or flagged, give them as the student's own notes, with their `[m:ss]`.";
+
 export function conventionsBlock(opts: BridgeOptions): string {
 	const folder = trim(opts.courseFolder) || "Courses";
 	const meetings = trim(opts.meetingFolder) || "Meetings";
@@ -44,6 +50,7 @@ export function conventionsBlock(opts: BridgeOptions): string {
 		"## Lecture notes (Lecture Companion)",
 		...layout,
 		...SHARED_LINES,
+		STUDENT_LINES,
 		`- Meeting series (\`${meetings}/<series>/YYYY-MM-DD.md\`, \`tags: [meeting]\`) have the same shape without Slides; their Summary has \`Decisions\`, \`Action items\` and \`Open questions\` instead of the lecture headings.`,
 		MARK_END,
 	].join("\n");

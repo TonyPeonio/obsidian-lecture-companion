@@ -11,6 +11,7 @@ import { isConfident, rankSlides, type RankedSlide, type SlideCandidate } from "
 import { addDays, safeFileName, SECTION_SLIDES, slidesToMarkdown, startOfDay, type SlideAttachment } from "./core/notes";
 import type LectureCompanionPlugin from "./main";
 import { cleanTranscript } from "./session";
+import { withoutTypedNotes } from "./core/transcript";
 import type { SlideMatching } from "./settings";
 import type { NoteTarget } from "./vault";
 import { SlidePickerModal } from "./slide-picker";
@@ -76,7 +77,8 @@ export class SlideMatcher {
 		if (candidates.length === 0) return result;
 
 		const previousNames = await this.previousDeckNames(req.course, req.target.path);
-		const transcript = cleanTranscript(req.transcript, false);
+		// Decks are matched against what was said: a note the student typed is their words, not the lecture's.
+		const transcript = withoutTypedNotes(cleanTranscript(req.transcript, false));
 		const ranked = rankSlides(transcript, candidates, { previousNames });
 		const hasTranscript = transcript.length > 0;
 

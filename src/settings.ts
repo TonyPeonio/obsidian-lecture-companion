@@ -136,6 +136,11 @@ export interface LectureCompanionSettings {
 	 * being transcribed (the live recording goes first). Off: the list waits until that has ended.
 	 */
 	catchUpWhileRecording: boolean;
+	// 0.7.0
+	/** After a lecture is summarized, add the bullets under "Announcements and deadlines" to the course note's TODO list (see core/deadlines). */
+	deadlinesToTodo: boolean;
+	/** A vault folder where phone recordings arrive; an audio file that appears there is offered for transcription (never transcribed by itself). Empty = off. */
+	recordingInboxFolder: string;
 }
 
 export const DEFAULT_SETTINGS: LectureCompanionSettings = {
@@ -207,6 +212,8 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	batterySummaryAtLeast: 80,
 	batteryIgnoreWhenCharging: false,
 	catchUpWhileRecording: true,
+	deadlinesToTodo: true,
+	recordingInboxFolder: "",
 };
 
 /**

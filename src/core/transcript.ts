@@ -1,6 +1,7 @@
 // Transcript markdown beyond the basic `**[m:ss]** text` paragraphs: timestamps that can be
-// clicked, marks the student set while recording (⭐ important, ❓ confusing), questions from
-// class (`**Q:**`), and parsing the section back into paragraphs. Pure string functions.
+// clicked, marks the student set while recording (⭐ important, ❓ confusing, ✏ a note they
+// typed), questions from class (`**Q:**`), and parsing the section back into paragraphs. Pure
+// string functions.
 
 import type { TranscriptSegment } from "./audio/pipeline";
 import { formatTimestamp, stripFrontmatter } from "./notes";
@@ -61,28 +62,115 @@ export function audioLinkOfNote(markdown: string): string | null {
 
 // ----------------------------------------------------------------------- marks
 
-export type MarkKind = "important" | "confusing";
+/** "note": a line the student typed while recording (see `cleanTypedNote`); its words are in `text`. */
+export type MarkKind = "important" | "confusing" | "note";
 
 export interface TranscriptMark {
-	/** Seconds into the recording when the student pressed the button. */
+	/** Seconds into the recording when the student pressed the button (a typed note: when they began to type it). */
 	at: number;
 	kind: MarkKind;
+	/** The words of a typed note (kind "note"), as `cleanTypedNote` leaves them; a ⭐/❓ mark has none. */
+	text?: string;
 }
 
 export const MARK_LABELS: Record<MarkKind, string> = {
 	important: "⭐ Important",
 	confusing: "❓ Confusing",
+	note: "✏",
 };
 
 export function markLine(mark: TranscriptMark): string {
+	if (mark.kind === "note") return `${timeMarker(mark.at)} ${MARK_LABELS.note} ${cleanTypedNote(mark.text ?? "")}`.trimEnd();
 	return `**[${formatTimestamp(mark.at)}]** ${MARK_LABELS[mark.kind]}`;
 }
 
-/** The mark kind of a transcript line written by `markLine`, else null. */
+/** The mark kind of a transcript line written by `markLine`, else null. A typed note's line is "note". */
 export function markOfLine(line: string): MarkKind | null {
 	const m = /^\*\*\[[\d:]+\]\*\*\s+(⭐ Important|❓ Confusing)\s*$/u.exec(line.trim());
-	if (!m) return null;
+	if (!m) return typedNoteOfLine(line) ? "note" : null;
 	return m[1]?.startsWith("⭐") ? "important" : "confusing";
+}
+
+// ----------------------------------------------------------------- typed notes
+
+/** `**[23:10]**`: the marker a transcript line starts with, and what "Insert the current recording time" writes. */
+export function timeMarker(seconds: number): string {
+	return `**[${formatTimestamp(seconds)}]**`;
+}
+
+/**
+ * A typed note is one line; longer text is cut here. Counted as a text box counts its `maxlength`
+ * (an emoji is two), so the panel's box and this agree, and a note is always shorter than the
+ * smallest part a long transcript is read in (`MIN_PART_CHARS`): it is never cut in two there.
+ */
+export const TYPED_NOTE_MAX_CHARS = 500;
+
+/**
+ * What the student typed, made safe to stand on one transcript line: line breaks, tabs and other
+ * control characters become spaces, runs of spaces become one, and the text is cut at
+ * `TYPED_NOTE_MAX_CHARS`. `%%` and `$$` are written with a space between them: left as they are
+ * they open an Obsidian comment or a formula that runs on over the paragraphs below, and the rest
+ * of the note would not be shown. Everything else stays as typed, `**`, `[`, `]` and times like
+ * `[12:30]` included: the line is known by its beginning, and all that follows the ✏ is the note.
+ * "" when nothing is left to write.
+ */
+export function cleanTypedNote(raw: string): string {
+	let text = raw.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").replace(/\s+/g, " ").trim();
+	text = text.replace(/%(?=%)/g, "% ").replace(/\$(?=\$)/g, "$ ");
+	if (text.length > TYPED_NOTE_MAX_CHARS) {
+		// Whole characters only: an emoji is two units of length, and half of one is not written.
+		let cut = "";
+		for (const char of text) {
+			if (cut.length + char.length > TYPED_NOTE_MAX_CHARS) break;
+			cut += char;
+		}
+		text = cut.trimEnd();
+	}
+	// Only characters that are not seen (zero-width, direction marks): there is no note.
+	return text.replace(/\p{Cf}/gu, "").trim() ? text : "";
+}
+
+export interface TypedNote {
+	/** Seconds into the recording. */
+	at: number;
+	text: string;
+}
+
+/**
+ * The time and the words of a typed note's line (`**[23:10]** ✏ this proof is on the exam`), else
+ * null. Everything after the ✏ is the note, whatever it holds; a line with nothing after it is
+ * not a note.
+ */
+export function typedNoteOfLine(line: string): TypedNote | null {
+	const m = /^\*\*\[([\d:]+)\]\*\*\s+✏\uFE0F?\s*(.*)$/u.exec(line.trim());
+	if (!m) return null;
+	const at = parseTimestamp(m[1] ?? "");
+	const text = (m[2] ?? "").trim();
+	return at === null || !text ? null : { at, text };
+}
+
+/** The typed notes of a transcript, in the order of their lines. */
+export function typedNotesOf(transcript: string): TypedNote[] {
+	return transcript.split("\n").flatMap((l) => typedNoteOfLine(l) ?? []);
+}
+
+/** True when a transcript holds notes the student typed. */
+export function hasTypedNotes(transcript: string): boolean {
+	return transcript.split("\n").some((l) => typedNoteOfLine(l) !== null);
+}
+
+/**
+ * A transcript without the lines the student typed: what was said, for readers that must not take
+ * the student's words for the lecturer's. Given back as it is when it holds no typed note.
+ */
+export function withoutTypedNotes(transcript: string): string {
+	if (!hasTypedNotes(transcript)) return transcript;
+	return transcript
+		.split("\n")
+		.filter((l) => typedNoteOfLine(l) === null)
+		.join("\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
 }
 
 // ------------------------------------------------------------------------ gaps
@@ -244,7 +332,8 @@ export function renderTranscript(segments: TranscriptSegment[], opts: RenderOpti
 	const blocks: { text: string; at: number; para: boolean }[] = [];
 	let mi = 0;
 	const pushMark = (mark: TranscriptMark | undefined): void => {
-		if (mark) blocks.push({ text: markLine(mark), at: mark.at, para: false });
+		// A typed note with nothing in it is not written.
+		if (mark && (mark.kind !== "note" || cleanTypedNote(mark.text ?? ""))) blocks.push({ text: markLine(mark), at: mark.at, para: false });
 	};
 	paragraphs.forEach((p, i) => {
 		// Marks set before this paragraph started belong after the previous one.
@@ -283,7 +372,7 @@ export const SLIDE_LINK_TAIL = / · \[\[[^\]|]+\|slide \d+\]\]$/;
 export interface ParsedParagraph {
 	start: number;
 	text: string;
-	/** Set on mark lines (`⭐ Important`, `❓ Confusing`). */
+	/** Set on mark lines (`⭐ Important`, `❓ Confusing`) and on a note the student typed (`✏ …`, "note": `text` is what they typed). */
 	mark?: MarkKind;
 	/** The paragraph was marked as a question from class. */
 	question?: boolean;
@@ -315,6 +404,12 @@ export function parseTranscript(section: string): ParsedParagraph[] {
 			out.push({ start: seconds, text: (m[2] ?? "").trim(), gap, line });
 			return;
 		}
+		// Before anything is taken off the line: a typed note is the student's words as they stand.
+		const typed = typedNoteOfLine(t);
+		if (typed) {
+			out.push({ start: seconds, text: typed.text, mark: "note", line });
+			return;
+		}
 		const mark = markOfLine(t);
 		if (mark) {
 			out.push({ start: seconds, text: MARK_LABELS[mark], mark, line });
@@ -328,9 +423,17 @@ export function parseTranscript(section: string): ParsedParagraph[] {
 	return out;
 }
 
-/** True when a transcript holds student marks. */
+/** True when a transcript holds student marks (⭐, ❓, or a typed note). */
 export function hasMarks(transcript: string): boolean {
 	return transcript.split("\n").some((l) => markOfLine(l) !== null);
+}
+
+/** True when a transcript holds ⭐ Important or ❓ Confusing marks (typed notes are not counted: see `hasTypedNotes`). */
+export function hasButtonMarks(transcript: string): boolean {
+	return transcript.split("\n").some((l) => {
+		const kind = markOfLine(l);
+		return kind !== null && kind !== "note";
+	});
 }
 
 /** True when a transcript holds `**Q:**` questions from class. */

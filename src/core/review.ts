@@ -1,10 +1,12 @@
 // Exam review notes: one note that gathers a course's lectures in a date range: each lecture's
 // one-sentence summary and key points, every term defined, and every review question, each with a
-// link back to its lecture. Optionally an overview written by the model goes on top. Pure.
+// link back to its lecture, then the moments the student marked confusing or important while
+// recording. Optionally an overview written by the model goes on top. Pure.
 
 import type { ChatMessage } from "./ollama";
-import { oneLineSummary, sectionBody } from "./notes";
+import { formatTimestamp, oneLineSummary, sectionBody } from "./notes";
 import { languageInstruction } from "./summarize";
+import { parseTranscript, type ParsedParagraph } from "./transcript";
 
 export interface ReviewLecture {
 	/** Vault path of the lecture note. */
@@ -12,6 +14,55 @@ export interface ReviewLecture {
 	date: string;
 	/** The lecture's Summary section. */
 	summary: string;
+	/** The lecture's Transcript section, read for the moments the student marked (⭐ / ❓). Left out or empty: no marks. */
+	transcript?: string;
+}
+
+/** A moment the student marked while recording, with what was being said. */
+export interface MarkedMoment {
+	/** The mark's kind as the transcript has it ("important", "confusing"; a kind this file does not know is carried along and not printed). */
+	kind: string;
+	/** Seconds into the recording when the mark was set. */
+	at: number;
+	/** The paragraph spoken right after the mark, else the nearest one; empty when the transcript has no words around it. */
+	text: string;
+}
+
+/** The sections of the review note that list marks, in the order they are written. */
+const MARK_SECTIONS: readonly { kind: string; heading: string }[] = [
+	{ kind: "confusing", heading: "Marked confusing" },
+	{ kind: "important", heading: "Marked important" },
+];
+
+/**
+ * The marks of a parsed transcript (`parseTranscript`), each with the paragraph it is about.
+ * A mark line is written after the paragraph that was being said when the button was pressed, so
+ * the paragraph spoken right after the mark is the one below it: that one is taken. When there is
+ * none (the mark is the last line, or a "not transcribed" line or another recording follows), the
+ * paragraph above is. A mark set before the first words is written after them: then they are
+ * what was spoken right after it. Other marks and "not transcribed" lines are never quoted.
+ */
+export function markedMoments(paragraphs: ParsedParagraph[]): MarkedMoment[] {
+	const spoken = (p: ParsedParagraph | undefined): p is ParsedParagraph => !!p && !p.mark && !p.gap;
+	const out: MarkedMoment[] = [];
+	paragraphs.forEach((p, i) => {
+		if (!p.mark) return;
+		const kind: string = p.mark;
+		let before: ParsedParagraph | undefined;
+		for (let j = i - 1; j >= 0 && !before; j--) if (spoken(paragraphs[j])) before = paragraphs[j];
+		// The next line that is not a mark; a paragraph that starts earlier than the mark belongs to another recording in the same note.
+		let next: ParsedParagraph | undefined;
+		for (let j = i + 1; j < paragraphs.length && !next; j++) if (!paragraphs[j]?.mark) next = paragraphs[j];
+		const after = spoken(next) && next.start >= p.start ? next : undefined;
+		let later: ParsedParagraph | undefined;
+		for (let j = i + 1; j < paragraphs.length && !later; j++) {
+			const q = paragraphs[j];
+			if (spoken(q) && q.start >= p.start) later = q;
+		}
+		const pick = before && before.start >= p.start ? before : (after ?? before ?? later);
+		out.push({ kind, at: p.start, text: pick?.text.replace(/\s+/g, " ").trim() ?? "" });
+	});
+	return out;
 }
 
 export interface ReviewInput {
@@ -65,6 +116,7 @@ export function buildReviewNote(input: ReviewInput): string {
 	const terms: { term: string; def: string; refs: string[] }[] = [];
 	const questions: string[] = [];
 	const classQuestions: string[] = [];
+	const marked: { kind: string; line: string }[] = [];
 	if (input.lectures.length === 0) lines.push("_No lectures in this range._", "");
 	for (const l of input.lectures) {
 		const ref = link(l.path, l.date);
@@ -86,6 +138,8 @@ export function buildReviewNote(input: ReviewInput): string {
 		}
 		for (const q of sectionBullets(l.summary, "Questions to review")) questions.push(`- ${q} (${ref})`);
 		for (const q of sectionBullets(l.summary, "Questions from class")) classQuestions.push(`- ${q} (${ref})`);
+		// The time is the mark's own, as in the lecture's transcript, where clicking it plays the recording.
+		for (const m of l.transcript ? markedMoments(parseTranscript(l.transcript)) : []) marked.push({ kind: m.kind, line: `- ${ref} [${formatTimestamp(m.at)}]${m.text ? ` — ${m.text}` : ""}` });
 	}
 	if (terms.length) {
 		lines.push("## Terms and definitions", "");
@@ -94,6 +148,11 @@ export function buildReviewNote(input: ReviewInput): string {
 	}
 	if (questions.length) lines.push("## Questions to review", "", ...questions, "");
 	if (classQuestions.length) lines.push("## Questions from class", "", ...classQuestions, "");
+	// One section per kind of mark, left out when the range has none of that kind. A kind without a section here is not written.
+	for (const section of MARK_SECTIONS) {
+		const rows = marked.filter((m) => m.kind === section.kind).map((m) => m.line);
+		if (rows.length) lines.push(`## ${section.heading}`, "", ...rows, "");
+	}
 	return `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
 }
 

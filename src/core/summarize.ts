@@ -2,7 +2,7 @@ import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { formatTimestamp, sectionBody } from "./notes";
 import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withThousands, type TranscriptPart } from "./sectioned";
-import { hasMarks, hasQuestions } from "./transcript";
+import { hasButtonMarks, hasQuestions, hasTypedNotes, typedNoteOfLine } from "./transcript";
 
 /**
  * A transcript with less speech than this is not summarized: with 20 seconds of speech and
@@ -89,9 +89,15 @@ Questions someone in the room asked and how the lecturer answered, one bullet ea
 /** Extra instructions when the transcript carries the student's marks or detected questions. */
 export function transcriptHints(transcript: string): string {
 	const out: string[] = [];
-	if (hasMarks(transcript)) {
+	if (hasButtonMarks(transcript)) {
 		out.push(
 			'Lines "**[m:ss]** ⭐ Important" and "**[m:ss]** ❓ Confusing" are marks the student set while listening; they come right after the paragraph that was being said (the mark time is when the button was pressed, so the material is usually in the paragraph just before). Give the material around an Important mark priority in Key points. Explain the material around a Confusing mark more thoroughly than the rest, in plain words and step by step, from what was said (in Key points or Worked examples); add a review question about it. Never cite a mark line\'s own timestamp; cite the paragraph\'s.',
+		);
+	}
+	// A typed note is told like an Important mark (the student flagged this moment), with its words.
+	if (hasTypedNotes(transcript)) {
+		out.push(
+			'Lines "**[m:ss]** ✏ …" are notes the student typed while listening: everything after the ✏ is the student\'s own words, not something that was said. The student flagged this moment as one that matters to them, and the note says why (for example that it will be on the exam, or what they did not follow). A typed note comes right after the paragraph that was being said when the student began to type, so the material it is about is usually in that paragraph or the one before. Give that material priority, and let the note tell you what matters about it: when the note says something will be on the exam or is due, say so with that material; when it says the student did not follow, explain that material in plain words from what was said. Never give a note\'s words as something the lecturer said, never take a fact from a typed note alone, and never cite a typed note line\'s own timestamp; cite the paragraph\'s.',
 		);
 	}
 	if (hasQuestions(transcript)) {
@@ -143,6 +149,8 @@ export function transcriptLength(transcript: string): { seconds: number; chars: 
 	for (const raw of transcript.split("\n")) {
 		const line = raw.trim();
 		if (!line || /^!\[\[[^\]]*\]\]$/.test(line) || /^_[^_]*_$/.test(line)) continue;
+		// A note the student typed is not speech: neither its words nor its time say how much was said.
+		if (typedNoteOfLine(line)) continue;
 		const m = /^(?:\*\*)?\[(\d{1,2}):(\d{2})(?::(\d{2}))?\](?:\*\*)?\s*(.*)$/.exec(line);
 		const text = m ? (m[4] ?? "") : line;
 		if (m) {

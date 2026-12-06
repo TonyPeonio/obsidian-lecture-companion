@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildReport, issueUrl, LogBuffer, looksLikeError, MAX_ISSUE_URL, redact, redactUrl, REPO_URL } from "../src/core/report";
+import { diagnosticSettings } from "../src/report-modal";
 import { migrateSettings, DEFAULT_SETTINGS } from "../src/settings";
 
 describe("LogBuffer", () => {
@@ -97,5 +98,18 @@ describe("migrateSettings", () => {
 
 	it("leaves an explicit choice alone", () => {
 		expect(migrateSettings({ ...DEFAULT_SETTINGS, lms: "moodle", canvasUrl: "u", canvasToken: "t" }).lms).toBe("moodle");
+	});
+});
+
+describe("the settings in Report a problem", () => {
+	it("list the settings of 0.6.0 and 0.7.0 next to their neighbours, and still no token or key", () => {
+		const settings = { ...DEFAULT_SETTINGS, recordingInboxFolder: "Phone recordings", deadlinesToTodo: false, canvasToken: "canvas-secret-1", moodleToken: "moodle-secret-2", openaiKey: "sk-secret-3" };
+		const listed = diagnosticSettings({ settings });
+		expect(listed).toMatchObject({ catchUpWhileRecording: true, recordingInboxFolder: "Phone recordings", deadlinesToTodo: false, lmsToken: "(set)" });
+		// Each in its section's place: the inbox folder with the recording settings, the deadlines with the summary settings.
+		const keys = Object.keys(listed);
+		expect(keys.indexOf("recordingInboxFolder")).toBe(keys.indexOf("keepAudio") + 1);
+		expect(keys.indexOf("deadlinesToTodo")).toBe(keys.indexOf("summarizeOnStop") + 1);
+		expect(JSON.stringify(listed)).not.toMatch(/secret/);
 	});
 });

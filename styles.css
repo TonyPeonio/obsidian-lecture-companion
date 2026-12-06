@@ -50,6 +50,19 @@
 	display: none;
 }
 
+/* 0.7.0: Summarize, Open note and Ask while there is no lecture note: greyed out, in their place */
+.lc-root .lc-btn.is-disabled,
+.lc-root .lc-btn.is-disabled:hover {
+	opacity: 0.4;
+	cursor: not-allowed;
+	background-color: transparent;
+}
+
+/* 0.7.0: the recording in Obsidian's status bar; nothing there when idle */
+.lc-statusbar.is-hidden {
+	display: none;
+}
+
 .lc-status {
 	display: flex;
 	gap: var(--size-4-2);
@@ -128,6 +141,7 @@
 /* 0.6.0: the lectures waiting to be finished. One quiet line, folded; one row per lecture when
    unfolded. Muted and small like the line above, nothing moves, nothing is coloured. */
 .lc-queue {
+	flex: 0 0 auto;
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
 }
@@ -140,7 +154,11 @@
 	cursor: pointer;
 }
 
+/* 0.7.0: a long list scrolls in its own box, so that unfolded during a recording it does not push
+   the box for typed notes (below it) and the transcript out of the panel. */
 .lc-queue-rows {
+	max-height: 12em;
+	overflow-y: auto;
 	margin: var(--size-2-1) 0 0;
 	padding-inline-start: var(--size-4-4);
 }
@@ -421,6 +439,34 @@
 	gap: var(--size-2-2);
 }
 
+/* Recording inbox: the notice's buttons and the list */
+.lc-inbox-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-2-2);
+	margin-top: var(--size-4-2);
+}
+
+.lc-inbox-file {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	word-break: break-all;
+}
+
+.lc-inbox-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-2-2) var(--size-4-3);
+	padding: var(--size-4-2) 0;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.lc-inbox-row .lc-inbox-buttons {
+	margin-top: 0;
+}
+
 .lc-log {
 	max-height: 50vh;
 	overflow: auto;
@@ -637,4 +683,19 @@
 
 .lc-url-input {
 	width: 100%;
+}
+
+/* 0.7.0: a note typed while recording (the box in the panel, and its line in the live transcript) */
+.lc-note-input {
+	flex: 0 0 auto;
+	width: 100%;
+}
+
+.lc-note-input.is-hidden {
+	display: none;
+}
+
+.lc-mark-note {
+	color: var(--text-accent);
+	font-weight: var(--font-normal);
 }

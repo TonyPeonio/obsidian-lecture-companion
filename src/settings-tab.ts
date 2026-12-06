@@ -213,6 +213,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						desc: "Where recordings and downloaded slides are saved. {{notefolder}} is the lecture note's folder, so the default keeps each course's files in Courses/<course>/attachments. Leave empty to use Obsidian's own attachment setting.",
 						render: this.text("attachmentFolder", { placeholder: DEFAULT_SETTINGS.attachmentFolder }),
 					},
+					{
+						name: "Recording inbox folder",
+						desc: "A vault folder for recordings made on a phone (copied in, or arriving through a sync tool). When an audio file appears there, Lecture Companion asks whether to transcribe it, and names the course your weekly class schedule has at that time; nothing is transcribed until you click. The recording is then moved into the course's attachment folder. Use a folder that holds nothing else. \"Look at the recording inbox\" in the command palette lists what is there. Empty = off.",
+						render: this.text("recordingInboxFolder", { placeholder: "e.g. Phone recordings" }),
+					},
 					{ name: "Stop automatically after (minutes)", desc: "Hard limit on one recording, for the day you forget to press stop. Sleeping the laptop also stops and finishes the recording. 0 = no limit.", render: this.number("maxRecordingMinutes", 0) },
 					{ name: "Stop after silence (minutes)", desc: "Stop when nobody has spoken for this long. Set it longer than the quiet stretches in your classes (group work, exercises). 0 = never.", render: this.number("autoStopSilenceMinutes", 0) },
 					{
@@ -825,6 +830,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					),
 			},
 			{ name: "Summarize when recording stops", render: this.toggle("summarizeOnStop") },
+			{
+				name: "Add deadlines to the course TODO list",
+				desc: "After a lecture is summarized, each line under Announcements and deadlines is also added as a checkbox under TODO in the course note, with its time in the recording and a link back to the lecture. Nothing is added twice, and an item you ticked or deleted does not come back.",
+				render: this.toggle("deadlinesToTodo"),
+			},
 			{
 				name: "Flashcards for Spaced Repetition",
 				desc: "After the summary, answer its review questions from the transcript (one more model call) and write a Flashcards section of Question::Answer lines, tagged #flashcards, for the Spaced Repetition plugin.",

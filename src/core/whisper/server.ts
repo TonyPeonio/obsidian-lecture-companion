@@ -85,6 +85,8 @@ export function parseExtraArgs(text: string): string[] {
 	return out.filter((a) => a.length > 0);
 }
 
+const DISPOSED = "whisper-server is not started: Lecture Companion was unloaded.";
+
 export class WhisperServerManager {
 	state: ServerState = { status: "stopped" };
 	/** Last lines of the server's stderr, for the settings diagnostics panel. */
@@ -94,6 +96,8 @@ export class WhisperServerManager {
 	private launchedSignature?: string;
 	private starting?: Promise<string>;
 	private idleTimer?: unknown;
+	/** The plugin was unloaded: nothing is spawned any more (see `dispose`). */
+	private disposed = false;
 	private timers: Timers;
 
 	constructor(
@@ -106,6 +110,7 @@ export class WhisperServerManager {
 
 	/** Returns a base URL ready to accept `/inference`, starting the server if needed. */
 	async ensureRunning(): Promise<string> {
+		if (this.disposed) throw new WhisperServerError(DISPOSED);
 		const cfg = this.getConfig();
 		if (cfg.remoteUrl?.trim()) {
 			const url = cfg.remoteUrl.trim().replace(/\/+$/, "");
@@ -153,6 +158,16 @@ export class WhisperServerManager {
 		}
 	}
 
+	/**
+	 * Stops the server for good (the plugin is unloaded): a start that is still waiting for the
+	 * binary, the model or a free port spawns nothing afterwards, and every later call is refused.
+	 * Nobody would stop a server spawned after this.
+	 */
+	dispose(): void {
+		this.disposed = true;
+		this.stop();
+	}
+
 	get isRunning(): boolean {
 		return this.proc !== undefined && this.baseUrl !== undefined;
 	}
@@ -168,6 +183,8 @@ export class WhisperServerManager {
 			throw new WhisperServerError("The Whisper model is not downloaded yet. Use \"Download model\" in settings.");
 		}
 		const port = await this.deps.freePort();
+		// Disposed while the files and the port were looked at.
+		if (this.disposed) throw new WhisperServerError(DISPOSED);
 		const url = `http://127.0.0.1:${port}`;
 		const args = buildServerArgs(cfg, port);
 		this.setState({ status: "starting", message: `Loading ${cfg.modelPath.split(/[\\/]/).pop() ?? "model"}…` });

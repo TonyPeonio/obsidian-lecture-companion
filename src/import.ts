@@ -6,6 +6,7 @@ import { type App, Modal, TFile, TFolder } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
 import { detectDate, extractTodos, isLectureNote, renderLectureNote, SECTION_MY_NOTES, SECTION_SLIDES, stripFrontmatter, toISODate } from "./core/notes";
 import type LectureCompanionPlugin from "./main";
+import { t } from "./i18n";
 import { cleanTranscript } from "./session";
 import type { NoteTarget } from "./vault";
 
@@ -32,6 +33,17 @@ export interface ImportResult {
 }
 
 export async function importNotesAsLecture(plugin: LectureCompanionPlugin, opts: ImportOptions): Promise<ImportResult> {
+	// The user's own work from here to its end (core/waiting-gates `userWork`): the recording inbox
+	// starts no transcription beside it, which the summary at the end would otherwise run into.
+	const ended = plugin.importStarted();
+	try {
+		return await importNotes(plugin, opts);
+	} finally {
+		ended();
+	}
+}
+
+async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions): Promise<ImportResult> {
 	const course = opts.course.trim();
 	if (!course) throw new Error("Choose a course");
 	// Task lines go to the course note's TODO list instead of staying in the day's notes.
@@ -80,7 +92,11 @@ export async function importNotesAsLecture(plugin: LectureCompanionPlugin, opts:
 	}
 
 	let summarized = false;
-	if (opts.summarize) {
+	// A transcription or summary started while the import ran (the modal and the slide picker wait for
+	// the user): the session refuses a second summary then. The note and its slides are written; only
+	// the summary is left for later, and the import does not end as failed over it.
+	if (opts.summarize && plugin.session.isBusy) new Notice(t("notice.importNoSummary", { path: target.path }), 12_000);
+	else if (opts.summarize) {
 		await plugin.session.summarize(target, { course, date: opts.date });
 		summarized = true;
 	}

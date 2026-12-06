@@ -9,6 +9,7 @@ import { sectionBody } from "./notes";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { contextBudgetChars, indentOf, timeRange } from "./sectioned";
 import { fitToContext, stripThinkTags, type SummaryConfig } from "./summarize";
+import { withoutTypedNotes } from "./transcript";
 
 export const SECTION_FLASHCARDS = "Flashcards";
 /** Tag the Spaced Repetition plugin looks for by default; written at the top of the section. */
@@ -215,9 +216,11 @@ export function renderFlashcards(cards: Flashcard[]): string {
  * asked once more in a second call that reads the notes of the summary instead
  * (`flashcardNotes`): the transcript stays the source for everything it can answer, because a
  * card from the notes repeats whatever a note got wrong. A lecture that fits gets the one call
- * it always got.
+ * it always got. Notes the student typed while recording (`✏` lines) are taken out of the
+ * transcript first: an answer says what the lecture said, and those lines are not the lecture.
  */
-export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig, input: FlashcardInput, signal?: AbortSignal): Promise<Flashcard[]> {
+export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig, given: FlashcardInput, signal?: AbortSignal): Promise<Flashcard[]> {
+	const input: FlashcardInput = { ...given, transcript: withoutTypedNotes(given.transcript) };
 	const questions = extractReviewQuestions(input.summary);
 	if (questions.length === 0 || !input.transcript.trim()) return [];
 	const ask = (messages: ChatMessage[]): Promise<string> =>

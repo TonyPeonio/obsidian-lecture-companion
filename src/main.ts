@@ -1,4 +1,4 @@
-import { Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
+import { Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 import { LcNotice as Notice, logError } from "./report-modal";
 import { describePull, pullSlides } from "./canvas-pull";
 import { conventionsBlock, upsertConventions } from "./core/agent-bridge";
@@ -6,12 +6,15 @@ import { CanvasClient, resolveCourse, type CanvasCourse } from "./core/canvas";
 import type { HttpRequest } from "./core/http";
 import { alignTranscriptToSlides } from "./core/align";
 import { buildReviewNote, buildReviewOverviewMessages, lecturesInRange, reviewNotePath } from "./core/review";
+import { addDeadlines, deadlineBullets, lectureLinkTarget, type DeadlineSource } from "./core/deadlines";
 import { buildVocabulary, definedTerms, extraVocabulary, requestPrompt } from "./core/vocab";
 import { stripThinkTags } from "./core/summarize";
 import { LectureIndex, createApi, type LectureCompanionApi } from "./api";
 import { ClassReminders } from "./reminders";
 import { TimestampLinks } from "./timestamps";
+import { RecordingInbox } from "./inbox";
 import type { MarkKind } from "./core/transcript";
+import { recordingTimeInsert } from "./core/typed-note";
 import { addLectureLink, addTodos, courseNotePath, planCourseLinkRepairs, formatTimestamp, renamedAttachment, sectionBody, ensureTodoSection, retargetLinks, extractTodos, replaceAttachmentRefs, SECTION_MY_NOTES, dateHeading, detectDate, lectureNotePath, migrateCourseIndex, oneLineSummary, renderLectureNote, safeFileName, SECTION_SLIDES, SECTION_SUMMARY, setLectureLinkSummary, SECTION_TRANSCRIPT, stripFrontmatter, toISODate, type NoteKind } from "./core/notes";
 import { ImportModal, importNotesAsLecture, listImportableNotes } from "./import";
 import { groupEntriesByDate, splitEntries } from "./core/split";
@@ -50,6 +53,7 @@ import { migrateSettings, addCourseAlias, addMeeting, courseNoteOverride, DEFAUL
 import { LectureCompanionSettingTab } from "./settings-tab";
 import { VaultIO, type NoteTarget } from "./vault";
 import { LectureView, VIEW_TYPE } from "./view";
+import { registerRecordingStatus } from "./status-bar";
 
 export default class LectureCompanionPlugin extends Plugin {
 	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS };
@@ -103,9 +107,33 @@ export default class LectureCompanionPlugin extends Plugin {
 		journalTaken: () => this.journalTaken(),
 		manualFillPaths: () => this.manualFillPaths,
 		catchUpWhileRecording: () => this.settings.catchUpWhileRecording,
+		chatHeldByUser: () => this.chatOwner?.heldByUser === true,
+		importRunning: () => this.importsRunning > 0,
 	});
+	/** Imports of notes the user started that have not ended (see `importStarted`). */
+	private importsRunning = 0;
 	/** The plugin was unloaded: nothing is started and nothing is written any more. */
 	private unloaded = false;
+
+	/** True once the plugin has been unloaded: work that was waiting on something (a file being decoded) starts nothing then. */
+	get isUnloaded(): boolean {
+		return this.unloaded;
+	}
+
+	/**
+	 * An import of notes begins (core of "Paste notes" and "Import this note as a lecture"): it is
+	 * the user's own work until the returned function is called, so the recording inbox starts no
+	 * transcription beside it. Call the function once, when the import has ended.
+	 */
+	importStarted(): () => void {
+		this.importsRunning++;
+		let ended = false;
+		return () => {
+			if (ended) return;
+			ended = true;
+			this.importsRunning--;
+		};
+	}
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -165,11 +193,14 @@ export default class LectureCompanionPlugin extends Plugin {
 		this.lectureIndex.register();
 		this.api = createApi(this, this.lectureIndex);
 		new TimestampLinks(this).register();
+		new RecordingInbox(this).register();
 		this.reminders = new ClassReminders(this);
 		this.reminders.register();
 
 		this.registerView(VIEW_TYPE, (leaf) => new LectureView(leaf, this));
 		this.addRibbonIcon("mic", "Lecture Companion", () => void this.activateView());
+		// The recording shows in the status bar too, for when the panel is hidden.
+		registerRecordingStatus(this);
 		this.addSettingTab(new LectureCompanionSettingTab(this.app, this));
 
 		this.addCommand({ id: "open-panel", name: t("cmd.openPanel"), callback: () => void this.activateView() });
@@ -371,6 +402,13 @@ export default class LectureCompanionPlugin extends Plugin {
 				},
 			});
 		}
+		// Shown whenever a note is being edited, recording or not: without a recording it says so,
+		// instead of a hotkey that seems to do nothing.
+		this.addCommand({
+			id: "insert-recording-time",
+			name: t("cmd.insertTime"),
+			editorCallback: (editor) => this.insertRecordingTime(editor),
+		});
 		this.addCommand({
 			id: "catch-up",
 			name: t("cmd.catchUp"),
@@ -518,7 +556,8 @@ export default class LectureCompanionPlugin extends Plugin {
 		void this.session.dispose();
 		this.waiting?.dispose();
 		this.batteryMonitor?.stop();
-		this.server.stop();
+		// For good: a start that is still under way spawns nothing afterwards.
+		this.server.dispose();
 	}
 
 	// ------------------------------------------------------------ battery saver
@@ -575,7 +614,15 @@ export default class LectureCompanionPlugin extends Plugin {
 		this.register(waiting.subscribe(() => this.refreshViews()));
 		this.register(monitor.subscribe(() => this.refreshViews()));
 		// A note that is renamed or moved (or whose folder is) takes its place on the list with it.
-		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => waiting.rename(oldPath, file.path)));
+		this.registerEvent(
+			this.app.vault.on("rename", (file, oldPath) => {
+				waiting.rename(oldPath, file.path);
+				// So do the deadlines a stopped background summary still owes the course TODO list, and
+				// the record of the deadlines that were offered.
+				this.session.notesRenamed(oldPath, file.path);
+				this.vault.deadlineRecord().renamed(oldPath, file.path);
+			}),
+		);
 		monitor.start();
 	}
 
@@ -587,6 +634,15 @@ export default class LectureCompanionPlugin extends Plugin {
 	 */
 	private waitingMustWait(): boolean {
 		return this.gates.busy();
+	}
+
+	/**
+	 * Whether work the user started is running: a recording or file transcription, a summary, a gap
+	 * fill by hand, a request of theirs to the chat model, an import of notes, or a cut-off recording that is not dealt
+	 * with yet (core/waiting-gates `userWork`). The recording inbox starts nothing beside it.
+	 */
+	userWorkRunning(): boolean {
+		return this.gates.userWork();
 	}
 
 	/**
@@ -814,10 +870,21 @@ export default class LectureCompanionPlugin extends Plugin {
 
 	/** Resolves the binary (async) and then starts or reuses the server. Use this instead of `server.ensureRunning()` directly. */
 	async startServer(): Promise<string> {
+		// After an unload nothing starts whisper-server again: `onunload` stopped it, and nobody would
+		// stop it a second time. Asked again after every wait: the plugin can be unloaded meanwhile
+		// (the server manager, disposed then, spawns nothing either; see `WhisperServerManager.dispose`).
+		const unloaded = (): Error => new Error("Lecture Companion was unloaded; Whisper is not started.");
+		if (this.unloaded) throw unloaded();
 		if (!this.settings.remoteWhisperUrl && !this.server.isRunning) {
 			this.cachedBinary = (await locateWhisperServer(this.settings.whisperBinaryPath, nodeLocateDeps())) ?? "";
+			if (this.unloaded) throw unloaded();
 		}
-		return this.server.ensureRunning();
+		const url = await this.server.ensureRunning();
+		if (this.unloaded) {
+			this.server.stop();
+			throw unloaded();
+		}
+		return url;
 	}
 
 	// ------------------------------------------------------------------ courses
@@ -1238,6 +1305,36 @@ export default class LectureCompanionPlugin extends Plugin {
 		return Math.max(0, added);
 	}
 
+	/**
+	 * Adds the bullets under a lecture summary's "Announcements and deadlines" to the course note's
+	 * `## TODO` section, as unchecked checkboxes with a link back to the lecture (`target`). What is
+	 * already there, and what the student ticked or deleted, is not added again (the rule is in
+	 * core/deadlines). `summary.previous`: the Summary section this summary replaced. Returns how
+	 * many were added.
+	 */
+	async addLectureDeadlines(course: string, target: NoteTarget, summary: Omit<DeadlineSource, "lecture">): Promise<number> {
+		// Nothing announced: the course note is not touched (nor created).
+		if (deadlineBullets(summary.summary).length === 0) return 0;
+		// A lecture kept as a date section sits in the note that is its course note (the course's own,
+		// one set under "Course notes", or any note the summary command was run on): the list goes
+		// there, and no other note is made for it.
+		const coursePath = target.parentHeading ? normalizePath(target.path) : courseNotePath(this.folderFor(course), course);
+		const lecture = lectureLinkTarget(target);
+		// What every earlier summary of this lecture offered, not only the one being replaced: an item
+		// the student deleted stays deleted when a summary in between left it out.
+		const record = this.vault.deadlineRecord();
+		const source: DeadlineSource = { ...summary, lecture, offered: record.offered(lecture) };
+		const f = this.vault.file(coursePath) ?? (await this.vault.write(coursePath, ""));
+		let added = 0;
+		await this.app.vault.process(f, (md) => {
+			const out = addDeadlines(md, source);
+			added = out.added;
+			return out.markdown;
+		});
+		record.remember(lecture, summary.summary);
+		return added;
+	}
+
 	/** "Move tasks from this note to the course TODO": pulls task lines out of the open note's My notes section. */
 	async moveTodosFromNote(path: string): Promise<void> {
 		const course = await this.seriesOfNote(path);
@@ -1340,6 +1437,31 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (mark) new Notice(`${kind === "important" ? "⭐ Marked important" : "❓ Marked confusing"} at ${formatTimestamp(mark.at)}`, 2500);
 	}
 
+	/**
+	 * Puts a note the student typed into the live transcript (the panel's box). `at`: the recording
+	 * time it belongs to. False when it was not taken (no recording runs, or nothing was typed).
+	 * No notice: the line shows in the panel's transcript at once.
+	 */
+	typeNote(text: string, at?: number): boolean {
+		return this.session.note(text, at) !== null;
+	}
+
+	/**
+	 * "Insert the current recording time": writes `**[23:10]** ` at the cursor, so a line typed
+	 * straight into My notes plays the recording from there when it is clicked. Nothing that is
+	 * selected is replaced.
+	 */
+	insertRecordingTime(editor: Editor): void {
+		const text = recordingTimeInsert(this.session.status, this.session.recordedSec);
+		if (text === null) {
+			new Notice(t("notice.noRecordingTime"), 6000);
+			return;
+		}
+		const at = editor.getCursor("from");
+		editor.replaceRange(text, at);
+		editor.setCursor({ line: at.line, ch: at.ch + text.length });
+	}
+
 	/** The class-time prompt's Record button: opens the panel with the course and today's date, and starts. */
 	async recordNow(course: string): Promise<void> {
 		if (this.session.isBusy) {
@@ -1377,10 +1499,11 @@ export default class LectureCompanionPlugin extends Plugin {
 		const name = course.trim();
 		if (!name) throw new Error("Choose a course.");
 		const listed = lecturesInRange(this.lectureIndex.list(name), from, to);
-		const lectures: { path: string; date: string; summary: string }[] = [];
+		const lectures: { path: string; date: string; summary: string; transcript: string }[] = [];
 		for (const l of listed) {
 			const md = await this.vault.read(l.path).catch(() => "");
-			lectures.push({ path: l.path, date: l.date, summary: sectionBody(md, SECTION_SUMMARY) ?? "" });
+			// The transcript is read for the moments the student marked (⭐ / ❓) only.
+			lectures.push({ path: l.path, date: l.date, summary: sectionBody(md, SECTION_SUMMARY) ?? "", transcript: sectionBody(md, SECTION_TRANSCRIPT) ?? "" });
 		}
 		if (lectures.length === 0) throw new Error(`No lecture notes of ${name} between ${from || "the start"} and ${to || "today"}.`);
 		const input = { course: name, from: from || (lectures[0]?.date ?? ""), to: to || toISODate(), lectures };
@@ -2057,7 +2180,7 @@ class ReviewModal extends Modal {
 		overviewLabel.appendText(" Overview written by the model (Ollama)");
 		this.contentEl.createEl("p", {
 			cls: "setting-item-description",
-			text: "Writes Review <since>–<until>.md in the course folder: each lecture's one-sentence summary and key points, every term and definition, and the review questions, with links back to the lectures. Clear Since to start at the first lecture.",
+			text: "Writes Review <since>–<until>.md in the course folder: each lecture's one-sentence summary and key points, every term and definition, the review questions, and the moments you marked confusing or important, with links back to the lectures. Clear Since to start at the first lecture.",
 		});
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
 		buttons.createEl("button", { text: "Write review note", cls: "mod-cta" }).addEventListener("click", () => {
