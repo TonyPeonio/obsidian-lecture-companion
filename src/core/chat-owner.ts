@@ -21,6 +21,7 @@ export class ChatOwner {
 	/** Calls back what was lent; cleared once it was used, so a loan is recalled once. */
 	private recall: (() => void) | null = null;
 	private freeListeners = new Set<() => void>();
+	private changeListeners = new Set<() => void>();
 
 	/**
 	 * The user's own work takes the model, at once: it never waits and is never refused. What was
@@ -42,12 +43,15 @@ export class ChatOwner {
 				// A borrower that cannot be called back must not keep the user's request from going out.
 			}
 		}
+		if (this.holds === 1) this.changed();
 		let released = false;
 		return () => {
 			if (released) return;
 			released = true;
 			this.holds--;
-			if (this.holds === 0) for (const fn of [...this.freeListeners]) fn();
+			if (this.holds !== 0) return;
+			this.changed();
+			for (const fn of [...this.freeListeners]) fn();
 		};
 	}
 
@@ -60,12 +64,14 @@ export class ChatOwner {
 		if (this.holds > 0 || this.lent) return null;
 		this.lent = true;
 		this.recall = recall;
+		this.changed();
 		let returned = false;
 		return () => {
 			if (returned) return;
 			returned = true;
 			this.lent = false;
 			this.recall = null;
+			this.changed();
 		};
 	}
 
@@ -81,6 +87,25 @@ export class ChatOwner {
 	onFree(fn: () => void): () => void {
 		this.freeListeners.add(fn);
 		return () => this.freeListeners.delete(fn);
+	}
+
+	/**
+	 * Calls `fn` whenever `heldByUser` or `lentOut` changes (for the public API's `onActivity`).
+	 * Returns the function that stops it. A listener that throws keeps nothing from going on.
+	 */
+	onChange(fn: () => void): () => void {
+		this.changeListeners.add(fn);
+		return () => this.changeListeners.delete(fn);
+	}
+
+	private changed(): void {
+		for (const fn of [...this.changeListeners]) {
+			try {
+				fn();
+			} catch {
+				// Whoever listens must not keep the user's request (or the list's) from going out.
+			}
+		}
 	}
 
 	/**

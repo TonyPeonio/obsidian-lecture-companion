@@ -78,6 +78,8 @@ class Rig {
 		chatHeldByUser: () => this.chatOwner.heldByUser,
 		importRunning: () => this.imports > 0,
 	});
+	/** `inbox.reading` each time the plugin's `activityChanged` was called. */
+	activity: boolean[] = [];
 	/** Imports of notes running (main.ts `importStarted`). */
 	imports = 0;
 	inbox: RecordingInbox;
@@ -106,6 +108,8 @@ class Rig {
 			// As in main.ts.
 			userWorkRunning: () => this.gates.userWork(),
 			session: this.session,
+			// As in main.ts (0.8.0): the API's activity() is told when the inbox begins or ends reading a file.
+			activityChanged: () => void this.activity.push(this.inbox.reading),
 		};
 		Object.defineProperty(plugin, "isUnloaded", { get: () => this.unloaded });
 		this.inbox = new RecordingInbox(plugin as unknown as LectureCompanionPlugin);
@@ -445,5 +449,43 @@ describe("the stored run of a Transcribe from the inbox once the file has its pl
 		expect(rig.moved).toEqual([]);
 		expect(rig.session.audioPath).toBe(PATH);
 		expect(rig.stored.has(RUN_KEY)).toBe(false);
+	});
+});
+
+// 0.8.0 (round 3): the API's activity().recording covers the inbox's file from the moment it is read.
+describe("the recording inbox and the API's activity()", () => {
+	it("tells the plugin when it begins reading a file and when the run has ended, and says it is reading meanwhile", async () => {
+		const rig = new Rig();
+		const during: boolean[] = [];
+		decoder.decode = async () => {
+			during.push(rig.inbox.reading);
+			return new Float32Array(16_000);
+		};
+		rig.during = () => void during.push(rig.inbox.reading);
+		expect(rig.inbox.reading).toBe(false);
+		await rig.transcribe();
+		expect(rig.transcribed).toBe(1);
+		expect(during).toEqual([true, true]);
+		expect(rig.activity).toEqual([true, false]);
+		expect(rig.inbox.reading).toBe(false);
+	});
+
+	it("tells the end too when the run stops early (the user started something while the file was read)", async () => {
+		const rig = new Rig();
+		decoder.decode = async () => {
+			Object.assign(rig.session, { status: "starting", isLive: true });
+			return new Float32Array(16_000);
+		};
+		await rig.transcribe();
+		expect(rig.transcribed).toBe(0);
+		expect(rig.activity).toEqual([true, false]);
+	});
+
+	it("tells nothing when it starts nothing (something of the user's runs at the click)", async () => {
+		const rig = new Rig();
+		Object.assign(rig.session, { status: "recording", isLive: true });
+		await rig.transcribe();
+		expect(rig.reads).toBe(0);
+		expect(rig.activity).toEqual([]);
 	});
 });

@@ -90,6 +90,8 @@ export function stateText(state: WaitingRowState, tr: Translate, steady = false)
 			return state.audioOnly ? tr("panel.rowRecordingAudioOnly") : tr("panel.rowRecording");
 		case "yours":
 			return tr("panel.rowYours");
+		case "agent":
+			return tr("panel.rowAgent");
 		default:
 			return tr("panel.rowNext");
 	}

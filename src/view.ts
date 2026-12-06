@@ -492,14 +492,17 @@ export class LectureView extends ItemView {
 		}
 		const notice = new Notice("…", 0);
 		try {
-			const media = await this.plugin.downloadMedia(url, (m) => notice.setMessage(m));
-			notice.setMessage(`Decoding ${media.name}…`);
-			await this.applyMeeting(course);
-			const pcm = await decodeAudioFile(media.bytes);
-			notice.hide();
-			this.rebuildTranscript();
-			const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, media);
-			if (target) new Notice(`Note written: ${target.path}`);
+			// Counted as recording for the API's activity() from the download on, not only once the session transcribes.
+			await this.plugin.fileReads.during(async () => {
+				const media = await this.plugin.downloadMedia(url, (m) => notice.setMessage(m));
+				notice.setMessage(`Decoding ${media.name}…`);
+				await this.applyMeeting(course);
+				const pcm = await decodeAudioFile(media.bytes);
+				notice.hide();
+				this.rebuildTranscript();
+				const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, media);
+				if (target) new Notice(`Note written: ${target.path}`);
+			});
 		} catch (err) {
 			notice.hide();
 			new Notice(`Could not transcribe the link: ${(err as Error).message}`, 10_000);
@@ -530,12 +533,15 @@ export class LectureView extends ItemView {
 		this.rebuildTranscript();
 		const notice = new Notice(`Decoding ${file.name}…`, 0);
 		try {
-			await this.applyMeeting(course);
-			const bytes = await file.arrayBuffer();
-			const pcm = await decodeAudioFile(bytes);
-			notice.hide();
-			const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, { name: file.name, bytes });
-			if (target) new Notice(`Note written: ${target.path}`);
+			// Counted as recording for the API's activity() from reading the file on, not only once the session transcribes.
+			await this.plugin.fileReads.during(async () => {
+				await this.applyMeeting(course);
+				const bytes = await file.arrayBuffer();
+				const pcm = await decodeAudioFile(bytes);
+				notice.hide();
+				const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, { name: file.name, bytes });
+				if (target) new Notice(`Note written: ${target.path}`);
+			});
 		} catch (err) {
 			notice.hide();
 			new Notice(`Could not transcribe ${file.name}: ${(err as Error).message}`, 10_000);

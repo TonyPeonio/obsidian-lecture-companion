@@ -8,11 +8,14 @@ import { editorInfoField, type MarkdownPostProcessorContext, TFile } from "obsid
 import { LcNotice as Notice } from "./report-modal";
 import { findTimestamps } from "./core/transcript";
 import type LectureCompanionPlugin from "./main";
+import { PLAY_WAIT_MS, startOrPutAway } from "./play-api";
 
 const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|3gp)$/i;
 
 export class TimestampLinks {
 	private player?: { wrap: HTMLElement; audio: HTMLAudioElement; label: HTMLElement };
+	/** Counts the takeovers of the floating player: a `playFile` that gives up touches it only while no newer one took it. */
+	private claims = 0;
 
 	constructor(private plugin: LectureCompanionPlugin) {}
 
@@ -139,7 +142,35 @@ export class TimestampLinks {
 		}
 	}
 
+	/** Pauses the floating player, if there is one: a recording has just started capturing sound (see core/play-target `captureBegins`). */
+	pause(): void {
+		this.player?.audio.pause();
+	}
+
+	/** The API's `play()`: `file` in the floating player from `seconds`; true once it plays. No notice either way; when it did not play, the player is put away again. */
+	async playFile(file: TFile, seconds: number): Promise<boolean> {
+		const src = this.plugin.app.vault.getResourcePath(file).split("?")[0] ?? "";
+		const audio = this.floatingPlayer(file, src);
+		// The player is shared: a newer play() or timestamp click takes it over, and this call then
+		// leaves it alone (no pause, no hiding) when it gives up.
+		const mine = this.claims;
+		const current = (): boolean => this.claims === mine;
+		return startOrPutAway(
+			audio,
+			seconds,
+			() => {
+				if (!current()) return;
+				this.player?.audio.pause();
+				this.player?.wrap.addClass("is-hidden");
+			},
+			PLAY_WAIT_MS,
+			current,
+		);
+	}
+
+	/** The floating player, shown with `file` in it; each call takes it over (`claims`). */
 	private floatingPlayer(file: TFile, src: string): HTMLAudioElement {
+		this.claims++;
 		if (!this.player) {
 			const wrap = activeDocument.body.createDiv({ cls: "lc-player" });
 			const label = wrap.createDiv({ cls: "lc-player-label" });

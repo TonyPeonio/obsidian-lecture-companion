@@ -40,6 +40,17 @@ export class RecordingInbox {
 	private tracker: InboxTracker;
 	/** A recording from the inbox is being read or transcribed. */
 	private working = false;
+
+	/** A recording from the inbox is being read or transcribed: the API's `activity().recording` (0.8.0). */
+	get reading(): boolean {
+		return this.working;
+	}
+
+	private setWorking(working: boolean): void {
+		if (this.working === working) return;
+		this.working = working;
+		this.plugin.activityChanged();
+	}
 	private notices = new Set<Notice>();
 
 	constructor(private plugin: LectureCompanionPlugin) {
@@ -280,7 +291,7 @@ export class RecordingInbox {
 			this.tracker.later(asInboxFile(file));
 			return;
 		}
-		this.working = true;
+		this.setWorking(true);
 		const reading = new Notice(t("inbox.reading", { name }), 0);
 		try {
 			// A notice stays until it is closed, and a list is drawn once: the file may have grown since
@@ -372,7 +383,7 @@ export class RecordingInbox {
 			const reason = (err as Error).message.replace(/[.!?\s]+$/, "");
 			new Notice(t("inbox.failed", { name, reason: `${reason}.` }), 12_000);
 		} finally {
-			this.working = false;
+			this.setWorking(false);
 		}
 	}
 

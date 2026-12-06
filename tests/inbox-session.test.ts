@@ -5,6 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sectionBody, SECTION_TRANSCRIPT, upsertSection } from "../src/core/notes";
 import { inboxRecordingName } from "../src/core/inbox";
+import { ActivityFeed, readActivity, type LcActivity } from "../src/core/lc-activity";
+import { captureRunning, choosePart, recordingParts } from "../src/core/play-target";
 import type LectureCompanionPlugin from "../src/main";
 import { LectureSession } from "../src/session";
 import { DEFAULT_SETTINGS } from "../src/settings";
@@ -241,5 +243,71 @@ describe("a file transcription whose recording is moved, not copied", () => {
 		expect(second.transcript()).not.toContain("Gradient descent.");
 		expect(asked).toEqual([]);
 		expect(moved).toEqual([]);
+	});
+});
+
+// 0.8.0 (round 3): what Local Vault Agent is told while a file from the inbox is transcribed, and
+// whether its clickable times find the recording afterwards.
+describe("a file from the inbox, as the API's activity(), hasRecording() and play() see it", () => {
+	beforeEach(() => {
+		vi.stubGlobal("window", {
+			setInterval: () => 0,
+			clearInterval: () => undefined,
+			setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+			clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+		});
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	const name = inboxRecordingName("Machine Learning", "2026-11-02", "1002", "New Recording 12.m4a");
+	const moved = `Courses/Machine Learning/attachments/${name}`;
+
+	it("counts as recording from Start to the end, and never as a recording that captures sound (play() is not refused)", async () => {
+		const world = new World();
+		const session = new LectureSession(world.plugin());
+		// Wired as main.ts wires it (the inbox's reading of the file is told by the inbox itself).
+		const feed = new ActivityFeed(() => readActivity(session, undefined));
+		session.subscribe(() => feed.changed());
+		const seen: LcActivity[] = [];
+		feed.subscribe(() => seen.push(feed.current()));
+		const statuses: string[] = [];
+		session.subscribe(() => statuses.push(session.status));
+		await session.transcribeAudio("Machine Learning", "2026-11-02", tone(), { name, moveTo: async () => moved });
+		expect(seen).toEqual([
+			{ recording: true, summarizing: false, background: false },
+			{ recording: false, summarizing: false, background: false },
+		]);
+		expect(statuses).toContain("transcribing");
+		expect(statuses.some((s) => captureRunning(s))).toBe(false);
+	});
+
+	it("while it is still being read and decoded, before the session starts, it counts as recording too", () => {
+		expect(readActivity({ isLive: false }, undefined, true)).toEqual({ recording: true, summarizing: false, background: false });
+		expect(readActivity({ isLive: false }, undefined, false)).toEqual({ recording: false, summarizing: false, background: false });
+	});
+
+	it("the moved recording is the one a time in the note plays", async () => {
+		const world = new World();
+		const session = new LectureSession(world.plugin());
+		await session.transcribeAudio("Machine Learning", "2026-11-02", tone(), { name, moveTo: async () => moved });
+		const parts = recordingParts(world.transcript());
+		expect(parts).toEqual([{ audio: name, times: [0] }]);
+		expect(choosePart(parts, 0, (link) => link === name)).toBe(name);
+		// The file is gone afterwards: nothing to play.
+		expect(choosePart(parts, 0, () => false)).toBeNull();
+	});
+
+	it("a recording that could not be moved is played where it is, in the inbox", async () => {
+		const world = new World();
+		const session = new LectureSession(world.plugin());
+		await session.transcribeAudio("Machine Learning", "2026-11-02", tone(), { name, moveTo: async () => "Phone/New Recording 12.m4a" });
+		expect(choosePart(recordingParts(world.transcript()), 0, (link) => link === "New Recording 12.m4a")).toBe("New Recording 12.m4a");
+	});
+
+	it("with no recording left to point at, there is nothing to play", async () => {
+		const world = new World();
+		const session = new LectureSession(world.plugin());
+		await session.transcribeAudio("Machine Learning", "2026-11-02", tone(), { name, moveTo: async () => null });
+		expect(choosePart(recordingParts(world.transcript()), 0, () => true)).toBeNull();
 	});
 });

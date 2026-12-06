@@ -1,12 +1,17 @@
 // The plugin's public API, `app.plugins.plugins["lecture-companion"].api`, used by Local Vault
 // Agent (and anything else): list courses and lectures, read a transcript as timed paragraphs,
-// transcribe audio with the plugin's whisper-server, and read the Ollama settings.
+// transcribe audio with the plugin's whisper-server, and read the Ollama settings; since 0.8.0
+// also search the transcripts by words, play a lecture's recording from a time, and say what the
+// plugin is doing with the machine right now.
 
 import { normalizePath, TFile } from "obsidian";
+import type { ActivityFeed, LcActivity } from "./core/lc-activity";
 import { oneLineSummary, safeFileName, sectionBody, SECTION_SUMMARY, SECTION_TRANSCRIPT } from "./core/notes";
 import { parseTranscript } from "./core/transcript";
 import { transcribeWav } from "./core/whisper/client";
 import type LectureCompanionPlugin from "./main";
+import { partOption, playNote, recordingOf, type AudioPlayer } from "./play-api";
+import { TranscriptSearch } from "./said-index";
 
 export interface LectureInfo {
 	path: string;
@@ -25,6 +30,26 @@ export interface LectureCompanionApi {
 	transcript(path: string): Promise<{ start: number; text: string }[]>;
 	transcribe(wav16kMono: ArrayBuffer): Promise<string>;
 	ollama(): { url: string; model: string };
+	/** True when the lecture note at `path` has a recording that play() can open. Synchronous, cheap (metadata cache only), never throws. */
+	hasRecording?(path: string): boolean;
+	/**
+	 * Opens the recording of the lecture note at `path` and starts playing at `seconds`. Resolves
+	 * true when playback was started, false when there is no recording or it cannot be played.
+	 * Never rejects. A note with several recordings: see `core/play-target` for which one plays;
+	 * `opts.part`, a `search()` hit's `part`, names it (optional, added after the round 3 contract:
+	 * a caller that leaves it out gets the choice by time alone).
+	 */
+	play?(path: string, seconds: number, opts?: { part?: number }): Promise<boolean>;
+	/**
+	 * Words-only search of every lecture/meeting transcript, no model, no network. Newest lecture
+	 * first within equal score. `start` is seconds from the start of the recording. `part` only in
+	 * a note with several recordings: which one the paragraph is in (0 for the first), for `play()`.
+	 */
+	search?(query: string, opts?: { course?: string; limit?: number }): Promise<{ path: string; course: string; date: string; start: number; text: string; score: number; part?: number }[]>;
+	/** What the plugin is doing with the machine right now (0.8.0; feature-detect it). */
+	activity?(): LcActivity;
+	/** Calls back whenever activity() would return something different. Returns an unsubscribe function. */
+	onActivity?(cb: () => void): () => void;
 }
 
 const DATED = /^(\d{4}-\d{2}-\d{2})\.md$/;
@@ -102,7 +127,21 @@ export class LectureIndex {
 	}
 }
 
-export function createApi(plugin: LectureCompanionPlugin, index: LectureIndex): LectureCompanionApi {
+/** What `createApi` is given beside the plugin and the index; each left out: that part of the API answers "nothing" (no recording, idle). */
+export interface ApiParts {
+	/** What `hasRecording()`/`play()` find and play recordings with (`TimestampLinks`). */
+	player?: AudioPlayer;
+	/** What `activity()`/`onActivity()` read (see core/lc-activity). */
+	activity?: ActivityFeed;
+	/** True while a recording captures sound: `play()` then plays nothing (see core/play-target `captureRunning`). */
+	capturing?: () => boolean;
+}
+
+export function createApi(plugin: LectureCompanionPlugin, index: LectureIndex, parts: ApiParts = {}): LectureCompanionApi {
+	const { player, activity } = parts;
+	const idle: LcActivity = { recording: false, summarizing: false, background: false };
+	const said = new TranscriptSearch(plugin.app, (course) => index.list(course));
+	said.register(plugin);
 	return {
 		version: 1,
 		courses: () => plugin.courseNames(),
@@ -123,5 +162,10 @@ export function createApi(plugin: LectureCompanionPlugin, index: LectureIndex): 
 			return result.text.replace(/\s+/g, " ").trim();
 		},
 		ollama: () => ({ url: plugin.settings.ollamaUrl, model: plugin.settings.ollamaModel }),
+		hasRecording: (path: string) => (player ? recordingOf(plugin.app, player, path) !== null : false),
+		play: (path: string, seconds: number, opts?: { part?: number }) => playNote(plugin.app, player, path, seconds, parts.capturing, partOption(opts)),
+		search: (query: string, opts?: { course?: string; limit?: number }) => said.search(query, opts),
+		activity: () => activity?.current() ?? { ...idle },
+		onActivity: (cb: () => void) => activity?.subscribe(cb) ?? (() => undefined),
 	};
 }

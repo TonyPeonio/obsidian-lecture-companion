@@ -27,6 +27,7 @@
 
 import { abortError, isAbortError } from "./abort";
 import { batteryRulesApply, describeWaitingFor, maySummarize, mayTranscribe, type BatteryPolicy, type BatteryReading } from "./battery";
+import type { AgentGate } from "./agent-activity";
 import { ChatOwner } from "./chat-owner";
 import type { GapFillResult } from "./retranscribe";
 import { addWaiting, laneOf, LANES, lectureLabel, MAX_ATTEMPTS, owesAnything, parseWaitingList, removeWaiting, renameWaitingPath, replaceWaiting, runnableIn, sameLecture, type Allowed, type Lane, type Owed, type WaitingEntry, type WaitingStore } from "./waiting";
@@ -142,6 +143,8 @@ export interface WaitingRunnerDeps {
 	targetPending?(): boolean;
 	/** The one owner of the chat model, shared with everything the user starts. Left out: a private one. */
 	chat?: ChatOwner;
+	/** Local Vault Agent's user goes first: no summary is begun while it holds (see core/agent-activity). Left out: nothing waits for it. */
+	agent?: AgentGate;
 	noteExists(path: string): boolean;
 	/** Transcribes the "not transcribed" lines from the recording; null when the note has none (any more). */
 	fillTranscript(entry: WaitingEntry, ctx: StepContext): Promise<GapFillResult | null>;
@@ -286,6 +289,8 @@ export type WaitingRowState =
 	| { kind: "recording"; audioOnly: boolean }
 	/** Something else the user started uses the note, Whisper or the chat model. */
 	| { kind: "yours" }
+	/** A chat the user started in Local Vault Agent is running: the summary waits for it (bounded). */
+	| { kind: "agent" }
 	| { kind: "next" };
 
 export interface WaitingRow {
@@ -680,6 +685,7 @@ export class WaitingRunner {
 			return behind ? { kind: "live-first" } : { kind: "recording", audioOnly: false };
 		}
 		if (next === "summary" && live !== null && !live.backlog && live.lagSec > LIVE_LAGGING_SEC) return { kind: "live-first" };
+		if (next === "summary" && this.deps.agent?.holding() === true) return { kind: "agent" };
 		return { kind: "next" };
 	}
 
@@ -695,7 +701,7 @@ export class WaitingRunner {
 	private heldByUsersWork(asked: WaitingEntry[]): boolean {
 		return asked.some((entry) => {
 			const kind = this.rowState(entry, true).kind;
-			return kind === "yours" || kind === "recording" || kind === "live-first";
+			return kind === "yours" || kind === "recording" || kind === "live-first" || kind === "agent";
 		});
 	}
 
@@ -765,6 +771,8 @@ export class WaitingRunner {
 			if (lane === "whisper" && entry.owed.transcript && !this.canBegin(live, entry)) continue;
 			if (best === null || entry.addedAt < best.addedAt) best = entry;
 		}
+		// Asked only when there is a summary to begin: a wait for Local Vault Agent starts with one.
+		if (lane === "chat" && best !== null && this.deps.agent?.holds() === true) return null;
 		return best;
 	}
 

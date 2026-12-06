@@ -452,7 +452,8 @@ describe("the public api's transcript()", () => {
 	it("gives the paragraphs that were said: no typed note, no mark, no line for a missing part", async () => {
 		const md = `---\ncourse: Algo\n---\n\n## Summary\n\n_No summary yet._\n\n## Transcript\n\n${LECTURE}\n\n**[2:30]** ⭐ Important\n\n${gapLine({ start: 160, end: 170 })}\n\n${note(175, "**[2:55]** not a paragraph")}\n\n## My notes\n\n**[1:10]** typed straight into my notes\n`;
 		const file = new TFile();
-		const plugin = { app: { vault: { getAbstractFileByPath: (path: string) => (path === "Courses/Algo/2026-10-12.md" ? file : null), cachedRead: async () => md } } } as unknown as LectureCompanionPlugin;
+		// `on` and `registerEvent`: since 0.8.0 the API's search() keeps its cache by the vault's events.
+		const plugin = { registerEvent: () => undefined, app: { vault: { on: () => ({}), getAbstractFileByPath: (path: string) => (path === "Courses/Algo/2026-10-12.md" ? file : null), cachedRead: async () => md } } } as unknown as LectureCompanionPlugin;
 		const api = createApi(plugin, {} as LectureIndex);
 		expect(await api.transcript("Courses/Algo/2026-10-12.md")).toEqual([
 			{ start: 0, text: "Today we talk about sorting algorithms and why order matters." },

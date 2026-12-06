@@ -116,6 +116,7 @@ export const EN = {
 	"panel.rowRecording": "waiting for your recording or transcription to end",
 	"panel.rowRecordingAudioOnly": "waiting while the recording is audio only",
 	"panel.rowYours": "waiting for what you started to finish",
+	"panel.rowAgent": "waiting for Local Vault Agent",
 	"panel.rowNext": "waiting for its turn",
 	"status.ready": "Ready",
 	"status.starting": "Starting",

@@ -364,3 +364,29 @@ describe("what the waiting list is told about the user's own work", () => {
 		expect(gates(true).busy()).toBe(false);
 	});
 });
+
+// 0.8.0 (round 3) on 0.7.0's panel: the row of a summary that waits for Local Vault Agent's chat,
+// in the same line and rows as everything else (the typed-note box is not part of the list).
+describe("the panel's list of waiting lectures: a summary that waits for Local Vault Agent", () => {
+	it("says so in its row, and in the one line when nothing else is in progress", () => {
+		const agent: WaitingRowState = { kind: "agent" };
+		expect(stateText(agent, tr)).toBe("waiting for Local Vault Agent");
+		expect(stateText(agent, tr, true)).toBe("waiting for Local Vault Agent");
+		expect(rowText(row("Bio", agent, SUMMARY), tr)).toBe("Bio 2026-12-03: still to do: summary; waiting for Local Vault Agent");
+		expect(queueLine(snap([row("Bio", agent, SUMMARY)]), tr)).toBe("1 lecture waiting to be finished · waiting for Local Vault Agent");
+	});
+
+	it("beside a transcript of the list in progress: the line names the work, the row still says why the summary waits", () => {
+		const rows = [row("Algo", { kind: "transcribing", progress: { part: 1, parts: 1, doneSec: 60, totalSec: 120 } }), row("Bio", { kind: "agent" }, SUMMARY, "2026-12-02")];
+		expect(queueLine(snap(rows), tr)).toBe("2 lectures waiting · transcribing Algo 2026-12-03 (50%)");
+		expect(rowText(rows[1] as WaitingRow, tr)).toBe("Bio 2026-12-02: still to do: summary; waiting for Local Vault Agent");
+	});
+
+	it("beside lectures that wait for something else, the reason is given with its lecture, and none reads as a failure", () => {
+		const rows = [row("Bio", { kind: "agent" }, SUMMARY, "2026-12-01"), row("Chem", { kind: "battery", step: "summary", percent: 80 }, SUMMARY)];
+		const line = queueLine(snap(rows), tr);
+		expect(line).toContain("Bio 2026-12-01");
+		expect(line).toContain("waiting for Local Vault Agent");
+		for (const text of [line, queueLiveText(snap(rows), tr), ...rows.map((r) => rowText(r, tr))]) expect(looksLikeError(text), text).toBe(false);
+	});
+});

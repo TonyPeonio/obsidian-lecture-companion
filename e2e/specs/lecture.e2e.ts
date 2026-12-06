@@ -103,6 +103,41 @@ describe("Lecture Companion in Obsidian", function () {
 		);
 	});
 
+	it("finds words in a transcript and plays the recording from their time through the API", async function () {
+		type Hit = { path: string; course: string; date: string; start: number; text: string; score: number };
+		type Api = { hasRecording(p: string): boolean; play(p: string, s: number): Promise<boolean>; search(q: string, o?: { course?: string; limit?: number }): Promise<Hit[]> };
+		type WithApi = { api: Api };
+		const note = "Courses/ML Old/2026-10-01.md";
+		const hasRecording = (p: string): Promise<boolean> =>
+			browser.executeObsidian(({ app }, path) => (app as unknown as { plugins: { plugins: Record<string, WithApi> } }).plugins.plugins["lecture-companion"].api.hasRecording(path), p);
+		await browser.waitUntil(() => hasRecording(note), { timeout: 20_000, timeoutMsg: "the lecture with an embedded recording has none" });
+		expect(await hasRecording("Courses/Algo/2026-09-01.md")).toBe(false);
+		const hits = await browser.executeObsidian(({ app }) => (app as unknown as { plugins: { plugins: Record<string, WithApi> } }).plugins.plugins["lecture-companion"].api.search("GRADIENT descent"));
+		expect(hits[0]).toMatchObject({ path: note, course: "ML Old", date: "2026-10-01", start: 2, text: "Gradient descent takes small steps downhill." });
+		const played = await browser.executeObsidian(({ app }, p) => (app as unknown as { plugins: { plugins: Record<string, WithApi> } }).plugins.plugins["lecture-companion"].api.play(p, 2), note);
+		expect(played).toBe(true);
+		await browser.waitUntil(
+			async () => browser.execute(() => Array.from(document.querySelectorAll(".lc-player audio")).some((a) => (a as HTMLAudioElement).currentTime >= 1.5)),
+			{ timeout: 15_000, timeoutMsg: "the floating player was not moved to 0:02" },
+		);
+		expect(await browser.executeObsidian(({ app }) => (app as unknown as { plugins: { plugins: Record<string, WithApi> } }).plugins.plugins["lecture-companion"].api.play("Courses/Algo/2026-09-01.md", 0))).toBe(false);
+
+		// While a recording runs (the session is only told so: nothing is recorded), play() plays nothing:
+		// the player's sound would be recorded. The note keeps its recording.
+		type WithSession = WithApi & { session: { status: string; reset(): void } };
+		const whileRecording = await browser.executeObsidian(async ({ app }, p) => {
+			const plugin = (app as unknown as { plugins: { plugins: Record<string, WithSession> } }).plugins.plugins["lecture-companion"];
+			plugin.session.status = "recording";
+			try {
+				return { has: plugin.api.hasRecording(p), played: await plugin.api.play(p, 2) };
+			} finally {
+				plugin.session.status = "idle";
+				plugin.session.reset();
+			}
+		}, note);
+		expect(whileRecording).toEqual({ has: true, played: false });
+	});
+
 	it("creates the sample lecture without any setup", async function () {
 		await browser.executeObsidianCommand("lecture-companion:try-sample");
 		const today = await browser.executeObsidian(({ obsidian }) => obsidian.moment().format("YYYY-MM-DD"));
@@ -387,6 +422,61 @@ describe("Lecture Companion in Obsidian", function () {
 		const rowText = (): Promise<string> => browser.execute(() => document.querySelector(".modal .lc-inbox-row")?.textContent ?? "");
 		await browser.waitUntil(async () => (await rowText()).includes("2026-11-02 10.02.12.wav"), { timeout: 15_000, timeoutMsg: "the command did not list the recording" });
 		expect(await rowText()).toContain("Machine Learning?");
+	});
+
+	it("tells Local Vault Agent what it is doing, and holds a waiting summary while that plugin's user chats", async function () {
+		type Activity = { recording: boolean; summarizing: boolean; background: boolean };
+		type Api = { activity?(): Activity; onActivity?(cb: () => void): () => void };
+		type Row = { state: { kind: string } };
+		type WithApi = Lc & {
+			api: Api;
+			chatOwner: { hold(): () => void };
+			battery: { reading(): unknown };
+			waiting: { add(e: { path: string; course: string; date: string; owed: { transcript: boolean; slides: boolean; summary: boolean } }): void; run(): Promise<number>; snapshot(): { rows: Row[] }; summaryWritten(target: { path: string }, transcriptWhole: boolean): void };
+		};
+		type Plugins = { plugins: Record<string, unknown> };
+		const note = "Courses/Algo/2026-09-01.md";
+		await browser.waitUntil(() => exists(note), { timeout: 30_000 });
+
+		// activity() and onActivity(): the user's request to the chat model is told, once on and once off.
+		const told = await browser.executeObsidian(({ app }) => {
+			const plugin = (app as unknown as { plugins: Plugins }).plugins.plugins["lecture-companion"] as WithApi;
+			const seen: Activity[] = [];
+			const before = plugin.api.activity?.();
+			const off = plugin.api.onActivity?.(() => seen.push(plugin.api.activity?.() as Activity));
+			const release = plugin.chatOwner.hold();
+			release();
+			off?.();
+			plugin.chatOwner.hold()();
+			return { before, seen };
+		});
+		expect(told.before).toEqual({ recording: false, summarizing: false, background: false });
+		expect(told.seen).toEqual([
+			{ recording: false, summarizing: true, background: false },
+			{ recording: false, summarizing: false, background: false },
+		]);
+
+		// A stand-in for Local Vault Agent 0.13.0 whose user is chatting: the summary waits, and says why.
+		const kind = await browser.executeObsidian(async ({ app }, path) => {
+			const plugins = (app as unknown as { plugins: Plugins }).plugins.plugins;
+			const plugin = plugins["lecture-companion"] as WithApi;
+			(window as unknown as { lcE2eLva?: unknown }).lcE2eLva = plugins["local-vault-agent"];
+			plugins["local-vault-agent"] = { api: { version: 1, activity: () => ({ chat: true, background: false }), onActivity: () => () => undefined } };
+			plugin.battery.reading = () => ({ level: 1, charging: true });
+			plugin.waiting.add({ path, course: "Algo", date: "2026-09-01", owed: { transcript: false, slides: false, summary: true } });
+			await plugin.waiting.run();
+			return plugin.waiting.snapshot().rows[0]?.state.kind;
+		}, note);
+		expect(kind).toBe("agent");
+
+		await browser.executeObsidian(({ app }, path) => {
+			const plugins = (app as unknown as { plugins: Plugins }).plugins.plugins;
+			const plugin = plugins["lecture-companion"] as WithApi;
+			plugin.waiting.summaryWritten({ path }, true);
+			const before = (window as unknown as { lcE2eLva?: unknown }).lcE2eLva;
+			if (before === undefined) delete plugins["local-vault-agent"];
+			else plugins["local-vault-agent"] = before;
+		}, note);
 	});
 
 	it("imports a note as a lecture", async function () {

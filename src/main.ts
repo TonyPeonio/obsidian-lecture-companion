@@ -47,6 +47,9 @@ import { lectureCount, lectureLabel, type WaitingEntry } from "./core/waiting";
 import { WaitingRunner, type StepContext } from "./core/waiting-runner";
 import { waitingGates, type WaitingGates } from "./core/waiting-gates";
 import { ChatOwner } from "./core/chat-owner";
+import { AgentChatGate } from "./core/agent-activity";
+import { ActivityFeed, FileReads, readActivity } from "./core/lc-activity";
+import { captureBegins, captureRunning } from "./core/play-target";
 import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
 import { migrateSettings, addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
@@ -94,6 +97,12 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * list's account. Optional on purpose, like `battery`: without it nothing is shared or recalled.
 	 */
 	chatOwner?: ChatOwner;
+	/** What the plugin is doing, for the API's `activity()`/`onActivity()` (see core/lc-activity). */
+	private activityFeed?: ActivityFeed;
+	/** The recording inbox; while it reads a file for a transcription, `activity().recording` is true. */
+	private inbox?: RecordingInbox;
+	/** The panel's links and audio files on their way to a transcription; while one is, `activity().recording` is true. */
+	readonly fileReads = new FileReads(() => this.activityChanged());
 	/**
 	 * The notes "Transcribe the missing parts" is running on, for the runs the user started that
 	 * have not ended. While there is one, no transcript of the waiting list is filled (there is one
@@ -188,12 +197,16 @@ export default class LectureCompanionPlugin extends Plugin {
 		setReporter((summary) => new ReportModal(this.app, this, summary).open());
 		this.setUpBatterySaver();
 		this.session = new LectureSession(this);
+		this.setUpActivity();
 		this.matcher = new SlideMatcher(this);
 		this.lectureIndex = new LectureIndex(this);
 		this.lectureIndex.register();
-		this.api = createApi(this, this.lectureIndex);
-		new TimestampLinks(this).register();
-		new RecordingInbox(this).register();
+		const timestamps = new TimestampLinks(this);
+		this.api = createApi(this, this.lectureIndex, { player: timestamps, activity: this.activityFeed, capturing: () => captureRunning(this.session.status) });
+		timestamps.register();
+		this.keepPlayerOutOfRecordings(timestamps);
+		this.inbox = new RecordingInbox(this);
+		this.inbox.register();
 		this.reminders = new ClassReminders(this);
 		this.reminders.register();
 
@@ -569,6 +582,17 @@ export default class LectureCompanionPlugin extends Plugin {
 		this.battery = monitor;
 		const chatOwner = new ChatOwner();
 		this.chatOwner = chatOwner;
+		// Local Vault Agent's user goes first: no summary of the list is begun while its chat runs.
+		const agentGate = new AgentChatGate({
+			api: () => this.localVaultAgentApi(),
+			released: () => {
+				if (this.waitingStarted && !this.unloaded) this.waiting?.nudge();
+			},
+			now: () => Date.now(),
+			setTimer: (fn, ms) => window.setTimeout(fn, ms),
+			clearTimer: (handle) => window.clearTimeout(handle as number),
+		});
+		this.register(() => agentGate.dispose());
 		const waiting = new WaitingRunner({
 			store: this.vault.waitingStore(),
 			battery: () => monitor.reading(),
@@ -580,6 +604,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			targetPending: () => this.gates.targetPending(),
 			live: () => this.gates.live(),
 			chat: chatOwner,
+			agent: agentGate,
 			noteExists: (path) => this.vault.file(path) !== null,
 			fillTranscript: async (entry, ctx) => {
 				const target = waitingTarget(entry);
@@ -624,6 +649,39 @@ export default class LectureCompanionPlugin extends Plugin {
 			}),
 		);
 		monitor.start();
+	}
+
+	/**
+	 * `activity()`/`onActivity()` of the API: told of every change of the session, of the chat owner
+	 * and of the recording inbox or the panel reading a file (`activityChanged`), and dropped on unload.
+	 */
+	private setUpActivity(): void {
+		const feed = new ActivityFeed(() => readActivity(this.session, this.chatOwner, this.inbox?.reading === true || this.fileReads.active));
+		this.activityFeed = feed;
+		this.register(this.session.subscribe(() => feed.changed()));
+		if (this.chatOwner) this.register(this.chatOwner.onChange(() => feed.changed()));
+		this.register(() => feed.dispose());
+	}
+
+	/** Something the API's `activity()` reads outside the session and the chat owner has changed (the recording inbox or the panel began or ended reading a file). */
+	activityChanged(): void {
+		this.activityFeed?.changed();
+	}
+
+	/**
+	 * The floating player is paused when a recording begins to capture sound (Record, or Resume
+	 * after Pause): what it plays would be recorded. While one runs, the API's `play()` plays nothing
+	 * (core/play-target `captureRunning`); a timestamp the student clicks still plays.
+	 */
+	private keepPlayerOutOfRecordings(player: TimestampLinks): void {
+		let before: string = this.session.status;
+		this.register(
+			this.session.subscribe(() => {
+				const now = this.session.status;
+				if (captureBegins(before, now)) player.pause();
+				before = now;
+			}),
+		);
 	}
 
 	/**
