@@ -35,7 +35,11 @@ summaries through [Ollama](https://ollama.com).
 - **Rename a course** without touching files yourself: the command renames the course folder and
   its course note (`ADVANCED SOFTWARE ENGINEERING-…` → `Advanced Software Engineering`), sets
   `course:` in its notes, keeps links working, and remembers the new name for the Canvas course,
-  so new lectures and slide pulls use it.
+  so new lectures and slide pulls use it. Recordings named after the course are renamed too, and
+  every note in the vault that embeds or links one follows it: `![[name]]`, `[[folder/name|label]]`,
+  `[[name#t=90]]`, `[[name\|label]]` in a table, and markdown links (`![](name%20x.webm)`,
+  `[text](<name x.webm>)`), in any letter case. A name inside a code block or inline code is left
+  as it is. A note that cannot be read or changed is skipped and named in the notice.
 - **Summaries that cite timestamps.** Key points, definitions, formulas, announcements and
   review questions, each pointing back to `[mm:ss]` in the transcript. A lecture too long for
   one call to the model is read in parts and nothing is cut without a word (see
@@ -144,7 +148,8 @@ summaries through [Ollama](https://ollama.com).
   paths replaced by `<vault>` and `~`), then **Copy** or **Open on GitHub**. Nothing is sent
   automatically.
 - **Backups before bulk changes.** Moving course notes into their folders and renaming a course
-  first copy every affected note to `.obsidian/plugins/lecture-companion/backups/<date time>
+  first copy every affected note (for a rename: the course's notes, the notes that link to them,
+  and the notes that embed or link its recordings) to `.obsidian/plugins/lecture-companion/backups/<date time>
   <what>/` (the newest 10 are kept); the command **Open the backups folder** shows them.
 
 ### First run

@@ -474,10 +474,148 @@ export function migrateCourseIndex(markdown: string): string {
 	return out ? `${out}\n` : "";
 }
 
-/** Points every `[[old]]` / `![[old]]` / `[[old|label]]` reference at `next` (file names, not paths). */
-export function replaceAttachmentRefs(markdown: string, oldName: string, newName: string): string {
-	const esc = oldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	return markdown.replace(new RegExp(`\\[\\[(?:[^\\]|]*/)?${esc}(\\||\\]\\])`, "g"), (_m, tail: string) => `[[${newName}${tail}`);
+/**
+ * Where the text is code, as `[start, end)` offsets: fenced blocks (``` or ~~~, up to the closing
+ * fence or the end of the note) and inline `code` spans. Obsidian sees no links there.
+ */
+export function codeRanges(markdown: string): Array<[number, number]> {
+	const out: Array<[number, number]> = [];
+	// Inline code between `from` and `to`: a run of backticks up to the next run of the same length,
+	// in the same paragraph; a run without one is plain text.
+	const inline = (from: number, to: number): void => {
+		const runs = [...markdown.slice(from, to).matchAll(/`+/g)].map((m) => ({ at: from + (m.index ?? 0), len: m[0].length }));
+		for (let i = 0; i < runs.length; i++) {
+			const open = runs[i];
+			if (!open) continue;
+			for (let j = i + 1; j < runs.length; j++) {
+				const close = runs[j];
+				if (!close || close.len !== open.len) continue;
+				if (/\n[ \t]*\r?\n/.test(markdown.slice(open.at, close.at))) break;
+				out.push([open.at, close.at + close.len]);
+				i = j;
+				break;
+			}
+		}
+	};
+	let fence: { char: string; len: number; start: number } | null = null;
+	let textStart = 0;
+	let pos = 0;
+	for (const line of markdown.split("\n")) {
+		const end = pos + line.length;
+		// A fence may follow blockquote and list markers ("> ```", "- ```js", "1. ```py").
+		const m = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})([^\r\n]*)\r?$/.exec(line);
+		const marks = m?.[1] ?? "";
+		const rest = m?.[2] ?? "";
+		if (fence) {
+			if (m && marks[0] === fence.char && marks.length >= fence.len && rest.trim() === "") {
+				out.push([fence.start, end]);
+				fence = null;
+				textStart = end + 1;
+			}
+		} else if (m && !(marks[0] === "`" && rest.includes("`"))) {
+			inline(textStart, pos);
+			fence = { char: marks[0] ?? "`", len: marks.length, start: pos };
+		}
+		pos = end + 1;
+	}
+	// A fence that never closes is not taken for code: a line misread as a fence must not hide
+	// every recording embed below it from a rename. Inline code after it is still found.
+	inline(fence ? fence.start : textStart, markdown.length);
+	return out.sort((a, b) => a[0] - b[0]);
+}
+
+/** A reference to a file in a note: the part of the text that holds the file's path. */
+interface AttachmentRef {
+	start: number;
+	end: number;
+	/** The path as written (`folder/name` or `name`), decoded for a markdown link. */
+	linkpath: string;
+	/** The file name, lowercased. */
+	key: string;
+	/** The text that replaces `start..end` to point at another file name. */
+	to(newName: string): string;
+}
+
+/** `[[target#subpath|alias]]`, also with a table-escaped `\|`; `![[…]]` embeds the same way. */
+const WIKI_REF = /\[\[([^[\]|#\n]*?)(#[^[\]|\n]*?)?(\\?\||\]\])/g;
+/** The target of `[text](target)` / `![](target)`: `<…>` or a bare (URL-encoded) path, one level of parentheses allowed. */
+const MD_REF = /\]\([ \t]*(<[^<>\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)/g;
+
+function decodeLink(path: string): string {
+	try {
+		return decodeURIComponent(path);
+	} catch {
+		return path;
+	}
+}
+
+/**
+ * The references in a note to a file of one of `keys` (lowercased file names), in text order:
+ * wiki links and embeds (`[[name]]`, `[[folder/name]]`, `[[name#t=90]]`, `[[name|label]]`,
+ * `[[name\|label]]`) and markdown links and embeds (`![](name%20x.webm)`, `[](<name x.webm>)`).
+ * The name is matched without regard to case, as Obsidian resolves it. Code is skipped.
+ */
+function attachmentRefs(markdown: string, keys: ReadonlySet<string>): AttachmentRef[] {
+	const refs: AttachmentRef[] = [];
+	for (const m of markdown.matchAll(WIKI_REF)) {
+		const target = m[1] ?? "";
+		const key = (target.split("/").pop() ?? "").toLowerCase();
+		if (!keys.has(key)) continue;
+		const start = (m.index ?? 0) + 2;
+		refs.push({ start, end: start + target.length, linkpath: target, key, to: (name) => name });
+	}
+	for (const m of markdown.matchAll(MD_REF)) {
+		const target = m[1] ?? "";
+		const angled = target.startsWith("<");
+		const inner = angled ? target.slice(1, -1) : target;
+		const path = inner.split("#")[0] ?? "";
+		if (/^[a-z][a-z0-9+.-]*:/i.test(path)) continue;
+		const linkpath = angled ? path : decodeLink(path);
+		const key = (linkpath.split("/").pop() ?? "").toLowerCase();
+		if (!keys.has(key)) continue;
+		const start = (m.index ?? 0) + m[0].length - target.length + (angled ? 1 : 0);
+		refs.push({ start, end: start + path.length, linkpath, key, to: (name) => (angled ? name : encodeURI(name).replace(/\(/g, "%28").replace(/\)/g, "%29")) });
+	}
+	if (refs.length === 0) return refs;
+	const code = codeRanges(markdown);
+	return refs.filter((r) => !code.some(([s, e]) => r.start >= s && r.start < e)).sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Points every reference to a file named `oldName` at `newName` (file names, not paths); see
+ * {@link renameAttachmentRefs}.
+ */
+export function replaceAttachmentRefs(markdown: string, oldName: string, newName: string, stillResolves?: (linkpath: string) => boolean): string {
+	return renameAttachmentRefs(markdown, [{ oldName, newName }], stillResolves);
+}
+
+/**
+ * Points the references to renamed files at their new names, all in one pass: each reference is
+ * changed once, to the new name of the file it named, so a new name that is another file's old
+ * name is not renamed again. Only the file name changes (a folder in front of it is dropped, since
+ * it can be out of date); the subpath, label, `!` and link form stay as written. References in
+ * code are left alone. `stillResolves`, when given, is asked for each reference's link path
+ * (`folder/old` or `old`): a reference that still finds a file is about another file of that
+ * name and is left as it is.
+ */
+export function renameAttachmentRefs(markdown: string, renames: ReadonlyArray<{ oldName: string; newName: string }>, stillResolves?: (linkpath: string) => boolean): string {
+	const next = new Map<string, string>();
+	for (const r of renames) if (!next.has(r.oldName.toLowerCase())) next.set(r.oldName.toLowerCase(), r.newName);
+	let out = "";
+	let last = 0;
+	for (const ref of attachmentRefs(markdown, new Set(next.keys()))) {
+		const name = next.get(ref.key);
+		if (name === undefined || ref.start < last || stillResolves?.(ref.linkpath)) continue;
+		out += markdown.slice(last, ref.start) + ref.to(name);
+		last = ref.end;
+	}
+	return out + markdown.slice(last);
+}
+
+/** Whether the note refers to a file of one of these names, in any form {@link renameAttachmentRefs} rewrites. */
+export function refersToAttachment(markdown: string, names: string | readonly string[]): boolean {
+	const keys = new Set((typeof names === "string" ? [names] : names).map((n) => n.toLowerCase()));
+	return attachmentRefs(markdown, keys).length > 0;
 }
 
 /**

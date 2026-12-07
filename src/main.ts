@@ -15,7 +15,7 @@ import { TimestampLinks } from "./timestamps";
 import { RecordingInbox } from "./inbox";
 import type { MarkKind } from "./core/transcript";
 import { recordingTimeInsert } from "./core/typed-note";
-import { addLectureLink, addTodos, courseNotePath, planCourseLinkRepairs, formatTimestamp, renamedAttachment, sectionBody, ensureTodoSection, retargetLinks, extractTodos, replaceAttachmentRefs, SECTION_MY_NOTES, dateHeading, detectDate, lectureNotePath, migrateCourseIndex, oneLineSummary, renderLectureNote, safeFileName, SECTION_SLIDES, SECTION_SUMMARY, setLectureLinkSummary, SECTION_TRANSCRIPT, stripFrontmatter, toISODate, type NoteKind } from "./core/notes";
+import { addLectureLink, addTodos, courseNotePath, planCourseLinkRepairs, formatTimestamp, renamedAttachment, sectionBody, ensureTodoSection, retargetLinks, extractTodos, replaceAttachmentRefs, renameAttachmentRefs, refersToAttachment, SECTION_MY_NOTES, dateHeading, detectDate, lectureNotePath, migrateCourseIndex, oneLineSummary, renderLectureNote, safeFileName, SECTION_SLIDES, SECTION_SUMMARY, setLectureLinkSummary, SECTION_TRANSCRIPT, stripFrontmatter, toISODate, type NoteKind } from "./core/notes";
 import { ImportModal, importNotesAsLecture, listImportableNotes } from "./import";
 import { groupEntriesByDate, splitEntries } from "./core/split";
 import { SplitModal, type SplitChoice } from "./split-modal";
@@ -316,7 +316,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				const current = active ? this.courseOfPath(active.path) : "";
 				new RenameCourseModal(this.app, this, current, (from, to) => {
 					this.renameCourse(from, to).then(
-						(r) => new Notice(`Renamed "${from}" to "${to}": ${r.moved ? "folder and course note moved, " : ""}${r.notes} note${r.notes === 1 ? "" : "s"} updated${r.attachments ? `, ${r.attachments} recording${r.attachments === 1 ? "" : "s"} renamed` : ""}.`, 8000),
+						(r) => new Notice(`Renamed "${from}" to "${to}": ${r.moved ? "folder and course note moved, " : ""}${r.notes} note${r.notes === 1 ? "" : "s"} updated${r.attachments ? `, ${r.attachments} recording${r.attachments === 1 ? "" : "s"} renamed` : ""}.${r.skipped.length ? ` Could not read or update ${r.skipped.length === 1 ? "this file; check it for links to the old names" : "these files; check them for links to the old names"}: ${r.skipped.join(", ")}.` : ""}`, r.skipped.length ? 20_000 : 8000),
 						(err: Error) => new Notice(`Rename failed: ${err.message}`, 10_000),
 					);
 				}).open();
@@ -1199,9 +1199,10 @@ export default class LectureCompanionPlugin extends Plugin {
 	/**
 	 * "Rename a course": renames the course folder and its course note, sets `course:` in its
 	 * notes, rewrites links to them, and updates the settings that name the course (a Canvas
-	 * alias is added or changed, so new lectures and slide pulls use the new name).
+	 * alias is added or changed, so new lectures and slide pulls use the new name). `skipped` names the
+	 * notes (or recordings) that could not be read, renamed or rewritten while the recordings were renamed.
 	 */
-	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number }> {
+	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number; skipped: string[] }> {
 		const from = fromName.trim();
 		const to = toName.trim();
 		if (!from || !to) throw new Error("Both names are needed.");
@@ -1218,9 +1219,18 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (inWork.some(({ entry }) => entry.course.toLowerCase() === from.toLowerCase()) || this.waiting?.isWorkingUnder(oldDir)) throw new Error("A lecture of this course is being finished in the background right now. Try again in a moment.");
 		const folder = this.app.vault.getAbstractFileByPath(oldDir);
 		if (oldDir.toLowerCase() !== newDir.toLowerCase() && this.app.vault.getAbstractFileByPath(newDir)) throw new Error(`${newDir} already exists.`);
+		// Every note this rename may change is copied first: the course notes, the notes that link them,
+		// and the notes that refer to a recording that will be renamed (by the link index or by their text).
+		const backedUp = new Set<string>();
 		if (folder instanceof TFolder) {
 			const inside = this.notesUnder(folder);
-			await this.backupNotes([...inside, ...this.linkersOf(inside)], `rename ${from}`);
+			const { plan } = this.courseAttachmentPlan(from, to, folder);
+			const byText = await this.attachmentLinkersOf(plan.map((p) => p.oldName));
+			const saved = [...inside, ...this.linkersOf([...inside, ...plan.map((p) => p.file.path)]), ...byText.paths];
+			await this.backupNotes(saved, `rename ${from}`);
+			// Where each of them is once the course note and folder have moved.
+			const oldNote = `${oldDir}/${safeFileName(from)}.md`;
+			for (const p of saved) backedUp.add(p === oldNote ? `${newDir}/${safeFileName(to)}.md` : p.startsWith(`${oldDir}/`) ? `${newDir}/${p.slice(oldDir.length + 1)}` : p);
 		}
 		// Settings first, so isMeeting/folderFor/vault names follow the new name from here on.
 		// The Canvas course must be known to save the new name for it; otherwise the next slide pull
@@ -1255,21 +1265,75 @@ export default class LectureCompanionPlugin extends Plugin {
 		// rename events did this already where Obsidian sends one per note; this covers the rest.
 		if (folder instanceof TFolder) this.waiting?.rename(oldDir, newDir, to);
 		this.waiting?.renameCourse(from, to);
-		const attachments = await this.renameCourseAttachments(from, to, newDir);
+		const attachments = await this.renameCourseAttachments(from, to, newDir, backedUp);
 		if (this.session.course.toLowerCase() === from.toLowerCase() && !this.session.isBusy) this.session.reset();
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refreshCourses();
-		return { moved: folder instanceof TFolder, notes, attachments };
+		return { moved: folder instanceof TFolder, notes, attachments: attachments.renamed, skipped: attachments.skipped };
 	}
 
 	/**
 	 * Renames the course's recordings (and any other attachment named after the course, e.g.
-	 * `<course> <date> <time>.webm`) and points the embeds and links in its notes at the new names.
+	 * `<course> <date> <time>.webm`) and points the embeds and links to them at the new names.
 	 * Looks in the course folder and at every file its notes embed or link (so recordings kept in
 	 * Obsidian's own attachment folder are found too). An existing file of the new name is left alone.
+	 *
+	 * The new names are worked out and the notes to fix are found (by Obsidian's link index and by
+	 * their text) before anything is renamed, so a note that cannot be read leaves every file as it
+	 * was; notes not in `backedUp` are copied to the backups first. A note that cannot be read or
+	 * rewritten, or a file that cannot be renamed, is skipped and named in `skipped`; the rest go on.
 	 */
-	private async renameCourseAttachments(from: string, to: string, courseDir: string): Promise<number> {
+	private async renameCourseAttachments(from: string, to: string, courseDir: string, backedUp: ReadonlySet<string> = new Set()): Promise<{ renamed: number; skipped: string[] }> {
 		const dir = this.app.vault.getAbstractFileByPath(courseDir);
-		if (!(dir instanceof TFolder)) return 0;
+		if (!(dir instanceof TFolder)) return { renamed: 0, skipped: [] };
+		const { notes, plan } = this.courseAttachmentPlan(from, to, dir);
+		const todo = plan.filter((p) => !this.app.vault.getAbstractFileByPath(p.dest));
+		if (todo.length === 0) return { renamed: 0, skipped: [] };
+		// Obsidian rewrites links itself when "Automatically update internal links" is on; this is the
+		// fallback (and a no-op when it already happened). Notes elsewhere that link the files are fixed
+		// too. They are found by their text as well as by Obsidian's link index: the index re-resolves
+		// links in the background after each rename, so right now it can still hold the path from
+		// before the course folder moved, or already hold the old name as an unresolved link.
+		const indexed = new Set([...notes, ...this.linkersOf(todo.map((p) => p.file.path))]);
+		const byText = await this.attachmentLinkersOf(todo.map((p) => p.oldName));
+		const targets = [...new Set([...indexed, ...byText.paths])];
+		const unsaved = targets.filter((p) => !backedUp.has(p));
+		if (unsaved.length > 0) await this.backupNotes(unsaved, `rename ${from} recordings`);
+		const skipped = byText.unreadable.filter((p) => !indexed.has(p));
+		const renamed: { oldName: string; newName: string }[] = [];
+		for (const p of todo) {
+			if (this.app.vault.getAbstractFileByPath(p.dest)) continue;
+			try {
+				await this.renameQuietly(p.file, p.dest);
+				renamed.push({ oldName: p.oldName, newName: p.newName });
+			} catch {
+				skipped.push(p.file.path);
+			}
+		}
+		if (renamed.length > 0) {
+			for (const path of targets) {
+				const file = this.vault.file(path);
+				if (!file) continue;
+				// In a note found only by its text, a reference that still finds a file by the old name is
+				// to another file of that name, and stays.
+				const stillResolves = indexed.has(path) ? undefined : (linkpath: string) => this.app.metadataCache.getFirstLinkpathDest(linkpath, path) !== null;
+				try {
+					await this.app.vault.process(file, (md) => renameAttachmentRefs(md, renamed, stillResolves));
+				} catch {
+					skipped.push(path);
+				}
+			}
+		}
+		return { renamed: renamed.length, skipped: [...new Set(skipped)] };
+	}
+
+	/**
+	 * The course's notes, and the files {@link renameCourseAttachments} renames: the ones in the
+	 * course folder and the ones its notes embed or link, named after the course. A file whose new
+	 * name is another of these files' old name is left out: with "Automatically update internal
+	 * links" on, Obsidian would point links at that name, and the other file's rename would then
+	 * take them along to its own new name.
+	 */
+	private courseAttachmentPlan(from: string, to: string, dir: TFolder): { notes: string[]; plan: { file: TFile; oldName: string; newName: string; dest: string }[] } {
 		const notes = this.notesUnder(dir);
 		const candidates = new Map<string, TFile>();
 		const walk = (folder: TFolder): void => {
@@ -1287,27 +1351,30 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (dest && dest.extension !== "md") candidates.set(dest.path, dest);
 			}
 		}
-		const renamed: { oldName: string; newName: string; oldPath: string }[] = [];
+		const plan: { file: TFile; oldName: string; newName: string; dest: string }[] = [];
 		for (const file of candidates.values()) {
 			const newName = renamedAttachment(file.name, from, to);
-			if (!newName) continue;
-			const dest = normalizePath(`${file.parent?.path ?? ""}/${newName}`);
-			if (this.app.vault.getAbstractFileByPath(dest)) continue;
-			const oldPath = file.path;
-			const oldName = file.name;
-			await this.renameQuietly(file, dest);
-			renamed.push({ oldName, newName, oldPath });
+			if (newName) plan.push({ file, oldName: file.name, newName, dest: normalizePath(`${file.parent?.path ?? ""}/${newName}`) });
 		}
-		if (renamed.length === 0) return 0;
-		// Obsidian rewrites links itself when "Automatically update internal links" is on; this is the
-		// fallback (and a no-op when it already happened). Notes elsewhere that link the files are fixed too.
-		const linkers = new Set([...notes, ...this.linkersOf(renamed.map((r) => r.oldPath))]);
-		for (const path of linkers) {
-			const file = this.vault.file(path);
-			if (!file) continue;
-			await this.app.vault.process(file, (md) => renamed.reduce((text, r) => replaceAttachmentRefs(text, r.oldName, r.newName), md));
+		return { notes, plan: plan.filter((p) => !plan.some((q) => q !== p && q.oldName.toLowerCase() === p.newName.toLowerCase())) };
+	}
+
+	/**
+	 * Notes whose text refers to a file of one of these names (see {@link refersToAttachment}): found
+	 * without the link index. A note that cannot be read is skipped and listed in `unreadable`.
+	 */
+	private async attachmentLinkersOf(names: string[]): Promise<{ paths: string[]; unreadable: string[] }> {
+		const paths: string[] = [];
+		const unreadable: string[] = [];
+		if (names.length === 0) return { paths, unreadable };
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			try {
+				if (refersToAttachment(await this.app.vault.cachedRead(file), names)) paths.push(file.path);
+			} catch {
+				unreadable.push(file.path);
+			}
 		}
-		return renamed.length;
+		return { paths, unreadable };
 	}
 
 	// -------------------------------------------------------------------- notes

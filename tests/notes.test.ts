@@ -13,6 +13,9 @@ import {
 	ensureTodoSection,
 	extractTodos,
 	replaceAttachmentRefs,
+	renameAttachmentRefs,
+	refersToAttachment,
+	codeRanges,
 	isLectureNote,
 	stripFrontmatter,
 	dateHeading,
@@ -469,6 +472,53 @@ describe("replaceAttachmentRefs", () => {
 	it("repoints embeds, links and aliased links by file name", () => {
 		const md = "![[Deck.pptx]]\n[[Deck.pptx|Deck]] — Canvas\n[[Courses/X/attachments/Deck.pptx]]\n![[Other.pptx]]";
 		expect(replaceAttachmentRefs(md, "Deck.pptx", "Deck.pdf")).toBe("![[Deck.pdf]]\n[[Deck.pdf|Deck]] — Canvas\n[[Deck.pdf]]\n![[Other.pptx]]");
+	});
+
+	it("skips code: fenced blocks (``` and ~~~) and inline code, but not after a fence that never closes", () => {
+		const md = ["![[a.webm]]", "```", "![[a.webm]]", "```", "~~~~md", "[[a.webm]]", "```", "~~~~", "`[[a.webm]]` and ``x ` [[a.webm]]``", "```js", "[[a.webm]]"].join("\n");
+		const want = ["![[b.webm]]", "```", "![[a.webm]]", "```", "~~~~md", "[[a.webm]]", "```", "~~~~", "`[[a.webm]]` and ``x ` [[a.webm]]``", "```js", "[[b.webm]]"].join("\n");
+		expect(replaceAttachmentRefs(md, "a.webm", "b.webm")).toBe(want);
+		expect(refersToAttachment("```\n![[a.webm]]\n```\nand `![[a.webm]]`", "a.webm")).toBe(false);
+		// A lone backtick is no code span, and a code span ends with its paragraph.
+		expect(replaceAttachmentRefs("it`s ![[a.webm]]", "a.webm", "b.webm")).toBe("it`s ![[b.webm]]");
+		expect(replaceAttachmentRefs("`x\n\n![[a.webm]] `", "a.webm", "b.webm")).toBe("`x\n\n![[b.webm]] `");
+		expect(codeRanges("a `b` c")).toEqual([[2, 5]]);
+	});
+
+	it("knows a fence that opens on a list item, so the embeds after its block are still renamed", () => {
+		const bullet = "- example:\n- ```js\n  ![[a.webm]]\n  ```\n\n## Lecture\n![[a.webm]]\n";
+		expect(replaceAttachmentRefs(bullet, "a.webm", "b.webm")).toBe("- example:\n- ```js\n  ![[a.webm]]\n  ```\n\n## Lecture\n![[b.webm]]\n");
+		expect(replaceAttachmentRefs("1. ```py\n   x\n   ```\n\n![[a.webm]]", "a.webm", "b.webm")).toBe("1. ```py\n   x\n   ```\n\n![[b.webm]]");
+		expect(replaceAttachmentRefs("> - ```\n> ![[a.webm]]\n> ```\n![[a.webm]]", "a.webm", "b.webm")).toBe("> - ```\n> ![[a.webm]]\n> ```\n![[b.webm]]");
+		// Windows line endings do not hide a fence either.
+		expect(replaceAttachmentRefs("```\r\n![[a.webm]]\r\n```\r\n![[a.webm]]", "a.webm", "b.webm")).toBe("```\r\n![[a.webm]]\r\n```\r\n![[b.webm]]");
+	});
+
+	it("matches the name without regard to case, with a subpath, a table-escaped label, and as a markdown link, keeping the rest as written", () => {
+		const md = ["![[deck.PPTX]]", "[[Deck.pptx#page=3|p. 3]]", "| [[Deck.pptx\\|Deck]] |", "![](Deck.pptx)", '[slides](attachments/Deck.pptx#page=2 "t")', "![x](<Deck.pptx>)", "[web](https://x.org/Deck.pptx)"].join("\n");
+		const want = ["![[Deck.pdf]]", "[[Deck.pdf#page=3|p. 3]]", "| [[Deck.pdf\\|Deck]] |", "![](Deck.pdf)", '[slides](Deck.pdf#page=2 "t")', "![x](<Deck.pdf>)", "[web](https://x.org/Deck.pptx)"].join("\n");
+		expect(replaceAttachmentRefs(md, "Deck.pptx", "Deck.pdf")).toBe(want);
+		expect(replaceAttachmentRefs("![](My%20Deck%20(1).pptx) [](<My Deck (1).pptx>)", "my deck (1).pptx", "Our Deck (1).pdf")).toBe("![](Our%20Deck%20%281%29.pdf) [](<Our Deck (1).pdf>)");
+		for (const ref of ["[[deck.pptx]]", "[[Deck.pptx#x]]", "[[Deck.pptx\\|x]]", "![](Deck.pptx)", "[a](<Deck.pptx>)"]) expect(refersToAttachment(ref, "Deck.pptx")).toBe(true);
+		expect(refersToAttachment("[[Deck.pptx.md]] ![](https://x.org/Deck.pptx)", "Deck.pptx")).toBe(false);
+	});
+
+	it("leaves a reference that still finds a file alone, in any form", () => {
+		const keep = (linkpath: string) => linkpath.startsWith("Archive/");
+		expect(replaceAttachmentRefs("[[Archive/deck.pptx#p]] ![](Archive/Deck.pptx) [[Deck.pptx]]", "Deck.pptx", "Deck.pdf", keep)).toBe("[[Archive/deck.pptx#p]] ![](Archive/Deck.pptx) [[Deck.pdf]]");
+	});
+
+	it("renames several files in one pass, never renaming a new name again", () => {
+		const renames = [
+			{ oldName: "Calc 01.webm", newName: "Calc II 01.webm" },
+			{ oldName: "Calc II 01.webm", newName: "Calc II II 01.webm" },
+		];
+		expect(renameAttachmentRefs("[[Calc 01.webm]] ![[Calc II 01.webm]] ![](Calc%2001.webm)", renames)).toBe("[[Calc II 01.webm]] ![[Calc II II 01.webm]] ![](Calc%20II%2001.webm)");
+		const swapped = [
+			{ oldName: "b.webm", newName: "c.webm" },
+			{ oldName: "a.webm", newName: "b.webm" },
+		];
+		expect(renameAttachmentRefs("[[b.webm]] [[a.webm]]", swapped)).toBe("[[c.webm]] [[b.webm]]");
 	});
 });
 
