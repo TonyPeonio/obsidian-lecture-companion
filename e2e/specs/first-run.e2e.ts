@@ -145,9 +145,11 @@ describe("Lecture Companion for the first time", function () {
 			plugin.refreshViews();
 			(app.workspace.leftSplit as unknown as { collapse(): void }).collapse();
 			const note = app.vault.getMarkdownFiles().find((f) => f.path.startsWith("Courses/Sample course/") && /\d{4}-\d{2}-\d{2}/.test(f.name));
-			if (note) void app.workspace.openLinkText(`${note.path}#Summary`, note.path);
+			const line = (note && app.metadataCache.getFileCache(note)?.headings?.find((h) => h.heading === "Summary")?.position.start.line) ?? 0;
+			// Scrolled, not jumped to: Obsidian highlights what a link leads to.
+			app.workspace.getMostRecentLeaf()?.view.setEphemeralState({ scroll: line });
 		});
-		await browser.pause(3000); // the heading that was jumped to is highlighted for a moment
+		await browser.pause(1000);
 		await (await browser.$(".lc-root .lc-transcript")).waitForDisplayed({ timeout: 10_000 });
 		expect(await (await browser.$("//*[contains(@class, 'lc-btn-label') and contains(., 'Stop')]")).isDisplayed()).toBe(true);
 		await shot("panel");

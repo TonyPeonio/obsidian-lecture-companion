@@ -7,8 +7,7 @@ deadlines and flashcards end up in the same note.
 It can run entirely on your own computer, free and offline, or through an API key if you would
 rather install nothing.
 
-<!-- Screenshots: the E2E workflow saves panel, setup and note PNGs as the "screenshots" artifact.
-Put them in docs/images/ and show them here. -->
+<!-- Pictures come from the E2E workflow ("screenshots" artifact) and are kept in docs/images/. -->
 
 ## What a lecture note looks like
 
@@ -36,7 +35,8 @@ set anything up, run the command **Try a sample lecture**.
 ## Get started
 
 1. In Obsidian: Settings → Community plugins → Browse → **Lecture Companion** → Install → Enable.
-2. Click the microphone in the ribbon. The setup checklist opens the first time. Choose one:
+2. Click the microphone in the ribbon. The setup checklist opens the first time. Press **Set it up for
+   me** (this computer) or **Set up with a key** (a service):
 
 | | On this computer | With an API key |
 |---|---|---|
@@ -45,7 +45,10 @@ set anything up, run the command **Try a sample lecture**.
 | Audio and transcripts | Never leave your computer | Go to the service you choose |
 | Offline | Works | Does not |
 
-3. Type the course, press **Record**, and press **Stop** at the end.
+<img src="https://raw.githubusercontent.com/TonyPeonio/obsidian-lecture-companion/main/docs/images/setup.png" alt="The setup checklist: a sample lecture to try, and two ways to set it up, on this computer or with an API key" width="560">
+
+3. Type the course, press **Record**, and press **Stop** at the end. You can do this before the
+   downloads are finished: the lecture is recorded, and written as soon as the rest is there.
 
 [Installing, step by step](docs/install.md), for both ways, on Windows, macOS and Linux.
 

@@ -52,11 +52,15 @@ async function openWindowsInstaller(plugin: LectureCompanionPlugin, build: Whisp
 	plugin.server.stop();
 }
 
+/** Speech goes to a service or to a server of the student's own: nothing is set up for it here. */
+function speechElsewhere(plugin: LectureCompanionPlugin): boolean {
+	return plugin.settings.speechProvider === "api" || plugin.settings.remoteWhisperUrl.trim() !== "";
+}
+
 /** What "Set it up for me" works on: the parts that are here, and how the missing ones are got. */
 export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 	const s = plugin.settings;
-	/** Speech or summaries that go to a server of the student's own choosing are not set up here. */
-	const elsewhere = (): boolean => s.speechProvider === "api" || s.remoteWhisperUrl.trim() !== "";
+	const elsewhere = (): boolean => speechElsewhere(plugin);
 	const ollama = (): boolean => s.llmProvider === "ollama";
 	const model = (): ModelEntry => {
 		const entry = findModel(s.whisperModel);
@@ -134,18 +138,19 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 		const entry = findModel(id);
 		return entry !== undefined && (await isModelInstalled(plugin.modelsDir, entry, deps));
 	};
-	const whisperModel = s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? rec.whisperModel : s.whisperModel;
+	const elsewhere = speechElsewhere(plugin);
+	const whisperModel = !elsewhere && s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? rec.whisperModel : s.whisperModel;
 	const installed = s.llmProvider === "ollama" ? await plugin.ollama.listModels().catch(() => []) : [];
 	const hasChat = installed.some((m) => m.name === s.ollamaModel || m.name === `${s.ollamaModel}:latest`);
 	const chatModel = s.ollamaModel === DEFAULT_SETTINGS.ollamaModel && !hasChat ? rec.chatModel : s.ollamaModel;
 	const lines: string[] = [];
-	if ((await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps())) === null) {
+	if (!elsewhere && (await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps())) === null) {
 		const command = installHint(process.platform).command;
 		if (process.platform === "win32") lines.push(t("setup.planWindows", { file: hw.gpu.vendor === "nvidia" ? GPU_BUILD : CPU_BUILD }));
 		else lines.push(command ? t("setup.planCommand", { command }) : t("setup.planManual"));
 	}
 	const entry = findModel(whisperModel);
-	if (entry && !(await has(whisperModel))) lines.push(t("setup.planModel", { model: entry.id, size: formatBytes(entry.bytes) }));
+	if (!elsewhere && entry && !(await has(whisperModel))) lines.push(t("setup.planModel", { model: entry.id, size: formatBytes(entry.bytes) }));
 	if (s.llmProvider === "ollama" && !hasChat) lines.push(t("setup.planChat", { model: chatModel }));
 	if (lines.length > 0 && !(await new ConfirmModal(plugin.app, t("setup.planTitle"), [...lines, t("setup.planEnd")].join("\n"), t("setup.planStart")).ask())) return false;
 	if (s.whisperModel !== whisperModel || s.ollamaModel !== chatModel) {

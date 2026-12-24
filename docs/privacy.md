@@ -23,7 +23,7 @@ This plugin makes network requests only to:
 - **`127.0.0.1`** (the local `whisper-server` it started) or the **remote whisper-server URL**
   you configure, sending recorded audio for transcription.
 
-It opens pages in your browser only when you click (a guide, a key page, a GitHub issue, the video of
+It opens pages in your browser only when you click (a guide, a key page, Ollama's download page during the setup, a GitHub issue, the video of
 a lecture). It never contacts any other host and collects no telemetry. Audio is captured only while you
 record and is stored only in your vault (if *Keep the audio* is on). Canvas and Moodle tokens and API keys are saved
 in this plugin's `data.json` inside your vault's configuration folder, like other plugin
@@ -34,7 +34,7 @@ or choose, and, to turn PowerPoint decks into PDFs, PowerPoint (through PowerShe
 automation, hidden) or LibreOffice (`soffice --headless`) when either is installed. It is started with the arguments above and nothing else; it listens on localhost
 only. The plugin never downloads or updates executables itself. On Windows it can open a
 PowerShell window running the bundled installer script (`scripts/install-whisper-windows.ps1`)
-when you click *Install*; the script fetches the pinned official whisper.cpp release from
+when you click *Install*, or *Set it up for me* and then confirm the list of downloads; the script fetches the pinned official whisper.cpp release from
 GitHub, checks its SHA-256 and unpacks it under your user profile. You start it, you can read
 it, and you can close it.
 

@@ -104,6 +104,6 @@ export function installHint(platform: string): InstallHint {
 	return {
 		url: WHISPER_RELEASES_URL,
 		guideUrl: INSTALL_GUIDE_URL,
-		text: "Download whisper-bin-ubuntu-x64.tar.gz from the releases page (or build from source) and copy whisper-server to ~/.local/bin, or paste its path above.",
+		text: "Download whisper-bin-ubuntu-x64.tar.gz from the releases page (or build from source) and copy whisper-server to ~/.local/bin, or paste its path in the settings (whisper-server binary).",
 	};
 }
