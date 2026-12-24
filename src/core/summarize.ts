@@ -533,6 +533,8 @@ export interface SummaryResult {
 	partNotes: string[];
 	/** The parts (from 1) whose notes were asked for a second time. */
 	askedAgain: number[];
+	/** The request of a summary made in one call and the model's answer to it, for what is asked next. */
+	conversation?: ChatMessage[];
 }
 
 /**
@@ -577,9 +579,11 @@ export async function summarizeLectureDetailed(
 	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${text}\n\n${leftOutNote(omissions)}` : text);
 	const plan = planSummary(input, cfg.numCtx);
 	if (plan.mode === "single") {
-		const answer = stripOuterFence(await chat(buildSummaryMessages(input, cfg.numCtx), true));
+		const messages = buildSummaryMessages(input, cfg.numCtx);
+		const written = await chat(messages, true);
+		const answer = stripOuterFence(written);
 		const text = input.source === "notes" ? answer : withTimes(answer, input.transcript);
-		return { text: withNote(text, plan.omissions), calls, parts: 1, omissions: plan.omissions, partNotes: [], askedAgain: [] };
+		return { text: withNote(text, plan.omissions), calls, parts: 1, omissions: plan.omissions, partNotes: [], askedAgain: [], conversation: [...messages, { role: "assistant", content: written }] };
 	}
 	const count = plan.parts.length;
 	const omissions = [...plan.omissions];

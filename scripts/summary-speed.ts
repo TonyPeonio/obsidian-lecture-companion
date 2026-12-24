@@ -4,7 +4,7 @@
 // the model, reading the lecture and writing the summary. Next to it what the summary is worth: how many
 // of the lecture's technical terms it names, and whether its times are supported by the transcript.
 //
-//   summary-speed <minutes> <model[|option=value...]> [...]
+//   summary-speed <minutes> <model[|option=value...][|flashcards]> [...]
 //
 import { appendFileSync } from "fs";
 import * as os from "os";
@@ -14,7 +14,8 @@ import type { TranscriptSegment } from "../src/core/audio/pipeline";
 import { LECTURE_SCRIPTS, writtenForm } from "../src/core/bench/scripts";
 import { checkSummary } from "../src/core/faithfulness";
 import { transcriptToMarkdown } from "../src/core/notes";
-import { ndjson, OllamaClient } from "../src/core/ollama";
+import { buildFlashcardFollowUp, buildFlashcardMessages, extractReviewQuestions, pairFlashcards, parseFlashcardAnswers, type FlashcardInput } from "../src/core/flashcards";
+import { type ChatMessage, ndjson, OllamaClient } from "../src/core/ollama";
 import { judgeNotes } from "../src/core/sectioned";
 import { buildSummaryMessages, withTimes } from "../src/core/summarize";
 import { DEFAULT_SETTINGS } from "../src/settings";
@@ -60,6 +61,23 @@ function lecture(minutes: number): { transcript: string; terms: string[] } {
 const plain = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
 const names = (text: string, term: string): boolean => plain(text).includes(plain(term).trim());
 
+/** The two ways to ask for flashcards after a summary: what the server reads for each, and the cards. */
+async function flashcards(model: string, options: Record<string, number>, input: FlashcardInput): Promise<string> {
+	const questions = extractReviewQuestions(input.summary);
+	const out: string[] = [];
+	const ways = { "next turn": buildFlashcardFollowUp(input, questions, options.num_ctx ?? 0), "own request": buildFlashcardMessages(input, questions, options.num_ctx ?? 0) };
+	for (const [way, messages] of Object.entries(ways)) {
+		if (!messages) throw new Error(`no ${way}`);
+		const start = Date.now();
+		const response = await post("/api/chat", { model, messages, options, keep_alive: "10m", think: false, stream: false });
+		const end = JSON.parse(await response.text()) as Record<string, unknown> & { message?: { content?: string } };
+		const cards = pairFlashcards(questions, parseFlashcardAnswers(end.message?.content ?? ""));
+		note(`| flashcards, ${way}: **${((Date.now() - start) / 1000).toFixed(0)} s**; reading ${(Number(end.prompt_eval_duration ?? 0) / 1e9).toFixed(1)} s for ${String(end.prompt_eval_count)} tokens, ${String(end.prompt_eval_cached_count ?? "?")} of them kept; ${cards.length} of ${questions.length} answered |`);
+		out.push(`\n===== flashcards, ${way}\n${cards.map((c) => `${c.question}\n   ${c.answer}`).join("\n")}`);
+	}
+	return out.join("\n");
+}
+
 async function main(): Promise<void> {
 	const [minutes = "10", ...choices] = process.argv.slice(2);
 	const { transcript, terms } = lecture(Number(minutes));
@@ -70,8 +88,9 @@ async function main(): Promise<void> {
 	const texts: string[] = [];
 	for (const choice of choices) {
 		const [model = "", ...set] = choice.split("|");
+		const cards = set.includes("flashcards");
 		const options: Record<string, number> = { num_ctx: DEFAULT_SETTINGS.numCtx, temperature: 0.2 };
-		for (const s of set) options[s.split("=")[0] ?? ""] = Number(s.split("=")[1]);
+		for (const s of set.filter((x) => x !== "flashcards")) options[s.split("=")[0] ?? ""] = Number(s.split("=")[1]);
 		try {
 			await client.pull(model, () => undefined);
 			const start = Date.now();
@@ -103,6 +122,7 @@ async function main(): Promise<void> {
 				`| \`${choice.replaceAll("|", " ")}\` | ${sec("load_duration").toFixed(0)} | ${sec("prompt_eval_duration").toFixed(0)} | ${rate("prompt_eval_count", "prompt_eval_duration")} | ${sec("eval_duration").toFixed(0)} | ${rate("eval_count", "eval_duration")} | **${whole.toFixed(0)}** | ${((running.models?.[0]?.size ?? 0) / 1e9).toFixed(1)} | ${text.length} | ${judged.items} | ${own.cited} | ${judged.cited} | ${check.supported}/${check.citations} | ${named}/${terms.length} |`,
 			);
 			texts.push(`\n===== ${choice}\n${timed}`);
+			if (cards) texts.push(await flashcards(model, options, { course: "Algorithms", date: "2026-12-24", summary: timed, transcript, conversation: [...(body.messages as ChatMessage[]), { role: "assistant", content: text.trim() }] }));
 			// Out of memory, or the next request would find the lecture read already.
 			await (await post("/api/generate", { model, keep_alive: 0 })).text();
 			await new Promise((r) => setTimeout(r, 3000));

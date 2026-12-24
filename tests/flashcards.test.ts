@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	buildFlashcardFollowUp,
 	buildFlashcardMessages,
 	buildNotesFlashcardMessages,
 	cardText,
@@ -14,7 +15,7 @@ import {
 	SECTION_FLASHCARDS,
 } from "../src/core/flashcards";
 import { sectionBody, upsertSection } from "../src/core/notes";
-import type { ChatRequest, OllamaClient } from "../src/core/ollama";
+import type { ChatMessage, ChatRequest, OllamaClient } from "../src/core/ollama";
 
 const summary = `### In one sentence
 Merge sort and quick sort.
@@ -206,6 +207,30 @@ describe("generateFlashcards", () => {
 		expect(JSON.stringify(chat.mock.calls[0]?.[0])).toBe(
 			JSON.stringify({ model: "qwen3.5:9b", messages: [{ role: "system", content: system }, { role: "user", content: user }], options: { num_ctx: 8192, temperature: 0.2 }, keep_alive: "10m", think: false }),
 		);
+	});
+
+	it("goes on with the conversation the summary was made in, so that the lecture is not read again", async () => {
+		const chat = vi.fn(async (_req: ChatRequest) => "1. It is linear.\n2. Not covered\n3. Not covered");
+		const client = { chat } as unknown as OllamaClient;
+		const conversation: ChatMessage[] = [{ role: "system", content: "You summarize" }, { role: "user", content: "the lecture" }, { role: "assistant", content: summary }];
+		const input = { course: "c", date: "d", summary, transcript: "**[0:00]** t", conversation };
+		const cards = await generateFlashcards(client, { model: "m", numCtx: 32768, temperature: 0.2 }, input);
+		expect(cards).toEqual([{ question: "Why does the merge step make merge sort $n \\log n$?", answer: "It is linear." }]);
+		const sent = chat.mock.calls[0]?.[0];
+		// Nothing before the new turn may differ, or the server starts from the beginning.
+		expect(sent?.messages.slice(0, 3)).toEqual(conversation);
+		expect(sent?.messages).toHaveLength(4);
+		expect(sent?.messages[3]?.content).toContain("2. When does quick sort take quadratic time?");
+		expect(sent).toMatchObject({ think: false, options: { num_ctx: 32768 } });
+	});
+
+	it("asks on its own when the student typed notes into the transcript or the window is full", () => {
+		const conversation: ChatMessage[] = [{ role: "user", content: "x".repeat(20000) }];
+		const input = { course: "c", date: "d", summary, transcript: "**[0:00]** t", conversation };
+		expect(buildFlashcardFollowUp(input, ["Q?"], 32768)).not.toBeNull();
+		expect(buildFlashcardFollowUp(input, ["Q?"], 6144)).toBeNull();
+		expect(buildFlashcardFollowUp({ ...input, transcript: "**[0:00]** t\n\n**[0:05]** ✏ on the exam" }, ["Q?"], 32768)).toBeNull();
+		expect(buildFlashcardFollowUp({ ...input, conversation: undefined }, ["Q?"], 32768)).toBeNull();
 	});
 
 	it("skips the model when there are no questions or no transcript", async () => {

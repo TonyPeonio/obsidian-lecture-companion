@@ -7,9 +7,9 @@
 import { extractCitations } from "./faithfulness";
 import { sectionBody } from "./notes";
 import type { ChatClient, ChatMessage } from "./ollama";
-import { contextBudgetChars, indentOf, timeRange } from "./sectioned";
+import { CHARS_PER_TOKEN, contextBudgetChars, indentOf, timeRange } from "./sectioned";
 import { fitToContext, stripThinkTags, type SummaryConfig } from "./summarize";
-import { withoutTypedNotes } from "./transcript";
+import { hasTypedNotes, withoutTypedNotes } from "./transcript";
 
 export const SECTION_FLASHCARDS = "Flashcards";
 /** Tag the Spaced Repetition plugin looks for by default; written at the top of the section. */
@@ -30,6 +30,8 @@ export interface FlashcardInput {
 	/** Markdown transcript (or the student's notes) to ground the answers in. */
 	transcript: string;
 	slideText?: string;
+	/** The request the summary was just made with and the model's answer to it (`SummaryResult.conversation`). */
+	conversation?: ChatMessage[];
 }
 
 /** The questions under "Questions to review": numbered or bulleted lines, timestamps and emphasis removed. */
@@ -74,6 +76,32 @@ export function buildFlashcardMessages(input: FlashcardInput, questions: string[
 		{ role: "user", content: parts.join("\n") },
 	];
 }
+
+/**
+ * The same request as the next turn of the conversation the summary was just made in, or null when
+ * that cannot be. A server that has read the lecture for the summary does not read it again then:
+ * without a graphics card reading takes minutes, and a request that begins with other instructions
+ * starts over. Not when the student typed notes into the transcript (an answer says what the lecture
+ * said, and the conversation holds those lines), nor when the window has no room for one more turn.
+ */
+export function buildFlashcardFollowUp(input: FlashcardInput, questions: string[], numCtx: number): ChatMessage[] | null {
+	const before = input.conversation;
+	if (!before || before.length === 0 || hasTypedNotes(input.transcript)) return null;
+	const ask = [
+		"Now write flashcard answers for the student's own review. These are the questions:",
+		"",
+		...questions.map((q, i) => `${i + 1}. ${q}`),
+		"",
+		"Answer each question in one or two plain sentences (at most 40 words) using only what the transcript (or the student's notes) and the slides above say. Do not add anything that is not in them. Write in sentence case, in the language of the questions, without markdown, bullets, quotes or timestamps.",
+		`If they do not answer a question, answer exactly: ${NOT_COVERED}`,
+		'Output exactly one line per question, in the form "<number>. <answer>", in the same order, and nothing else: no sections and no headings this time.',
+	].join("\n");
+	const messages: ChatMessage[] = [...before, { role: "user", content: ask }];
+	return messages.reduce((n, m) => n + m.content.length, ANSWERS_CHARS) <= numCtx * CHARS_PER_TOKEN ? messages : null;
+}
+
+/** Room kept for the answers to five questions of at most 40 words. */
+const ANSWERS_CHARS = 1500;
 
 // ------------------------------------------------------------ a lecture too long for one call
 
@@ -218,6 +246,8 @@ export function renderFlashcards(cards: Flashcard[]): string {
  * card from the notes repeats whatever a note got wrong. A lecture that fits gets the one call
  * it always got. Notes the student typed while recording (`✏` lines) are taken out of the
  * transcript first: an answer says what the lecture said, and those lines are not the lecture.
+ * Right after a summary made in one call, the request is the next turn of that conversation
+ * (`buildFlashcardFollowUp`).
  */
 export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig, given: FlashcardInput, signal?: AbortSignal): Promise<Flashcard[]> {
 	const input: FlashcardInput = { ...given, transcript: withoutTypedNotes(given.transcript) };
@@ -232,7 +262,7 @@ export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig,
 			think: false,
 			signal,
 		});
-	const cards = pairFlashcards(questions, parseFlashcardAnswers(await ask(buildFlashcardMessages(input, questions, cfg.numCtx))));
+	const cards = pairFlashcards(questions, parseFlashcardAnswers(await ask(buildFlashcardFollowUp(given, questions, cfg.numCtx) ?? buildFlashcardMessages(input, questions, cfg.numCtx))));
 	const notes = flashcardNotes(input, cfg.numCtx);
 	if (notes === null) return cards;
 	const answered = new Set(cards.map((c) => c.question));

@@ -1191,7 +1191,7 @@ export class LectureSession {
 		// Opt-in: answer the review questions from the transcript and write them as Spaced Repetition cards.
 		if (settings.flashcards && kind === "lecture" && text) {
 			await allowWrite();
-			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
+			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined, conversation: result.conversation }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
 		}
 		return { text, tooShort: null };
 	}

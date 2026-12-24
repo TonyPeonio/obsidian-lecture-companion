@@ -7,13 +7,16 @@
 import { formatTimestamp } from "./notes";
 import { hasMarks } from "./transcript";
 
+/** What a token is counted as: fewer characters than in English prose, where it is about four. */
+export const CHARS_PER_TOKEN = 3.2;
+
 /**
  * Characters of input (slide text plus transcript) one chat call may carry: a token is counted
  * as 3.2 characters, which leaves about a fifth of the window for the system prompt and the
  * answer, and 2500 characters are held back on top of that.
  */
 export function contextBudgetChars(numCtx: number): number {
-	return Math.max(4000, Math.floor(numCtx * 3.2) - 2500);
+	return Math.max(4000, Math.floor(numCtx * CHARS_PER_TOKEN) - 2500);
 }
 
 /** Slide text may take at most this share of the budget of one call. */
