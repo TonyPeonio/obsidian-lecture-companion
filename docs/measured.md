@@ -53,3 +53,28 @@ citations supported and 11 of 34 terms defined twice, in 5 calls and 64.5 s. Thr
 small sample of a model that varies from run to run, on one synthetic transcript; in all eight
 runs of this transcript with joined notes nothing in the first part is cited after 3:10 of its
 37 minutes (`bench/README.md` says why that says little about a real lecture).
+
+## Speed on a processor (0.10.0)
+
+`.github/workflows/setup.yml` installs whisper.cpp with the plugin's own setup on five clean GitHub
+machines and times one request: 17 seconds of speech, sent as 0.9.1 sent it and as 0.10.0 does. The
+words and their times were the same both ways in all fifteen comparisons. One run each. The machines
+are virtual, small and not always the same: in a second run the first model took 12.6 s on Windows
+and 7.5 s on Linux, again half of what it took as 0.9.1 sent it.
+
+| Machine | `large-v3-turbo-q8_0`: 0.9.1 / 0.10.0 | `small-q8_0`: 0.9.1 / 0.10.0 |
+|---|---|---|
+| Windows, AMD EPYC 7763, 4 logical CPUs | 48.9 s / 24.9 s | 9.4 s / 5.2 s |
+| Linux, Intel Xeon 8573C, 4 logical CPUs | 44.6 s / 22.7 s | 9.2 s / 5.1 s |
+| Windows, ARM (Cobalt 100), 4 CPUs | 16.4 s / 8.4 s | 3.8 s / 2.1 s |
+| Linux, ARM, 4 CPUs | 65.3 s / 33.1 s | 11.5 s / 6.2 s |
+| macOS, virtual M1, 3 CPUs | 47.2 s / 24.9 s | 18.3 s / 12.3 s |
+
+A request takes about as long for 5 seconds of sound as for 17, because Whisper always reads a window
+of 30 seconds. That is why waiting pieces are joined on a slow computer, and why the setup can time a
+model with five seconds of noise.
+
+The same workflow checks the probability that nobody speaks, which decides about faint sound
+(0.6 is the limit). As 0.9.1 asked, the same quiet voice got 0.05 or less at the start and 0.76 after
+a stretch with only a fan (`base`; `small-q8_0`: 0.01 and 0.83): it got the fan's number. As 0.10.0
+asks, the voice gets 0.05 and the fan 0.76 whatever came before.

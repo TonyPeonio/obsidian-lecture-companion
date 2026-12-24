@@ -50,11 +50,14 @@ Run **Setup checklist** and press **Set it up for me**. It says what it will dow
 then gets everything that is missing:
 
 - **whisper.cpp.** On Windows a PowerShell window opens and installs it. On macOS the Homebrew
-  command is copied; paste it into Terminal. On Linux the checklist says what to do. Setup sees by
-  itself when the program is there.
+  command is copied, on Linux one that downloads the official build and checks it; paste it into a
+  terminal. Setup sees by itself when the program is there, and says so when it cannot start.
 - **The Whisper model**, the one suggested for your computer.
 - **Ollama and a chat model**, for summaries. If Ollama is not installed, its download page opens;
   once it runs, the chat model is downloaded.
+
+At the end it transcribes a few seconds as a test. The checklist then says whether the model keeps up
+with speech on your computer, and offers a smaller one if it does not.
 
 You can close the checklist meanwhile. A lecture you record before everything is ready is transcribed
 and summarized afterwards, by itself. The rest of this page is the same thing step by step.
@@ -73,7 +76,9 @@ mobile Obsidian does not allow.
    `ggerganov/whisper.cpp` repository on Hugging Face and verified by SHA-256. The default,
    `large-v3-turbo` (1.5 GB), keeps up with live speech on a modern 8-core laptop CPU and is
    the most accurate option; `large-v3-turbo-q8_0` (830 MB) is noticeably faster with almost
-   the same accuracy; `small` is for older machines.
+   the same accuracy, and the one to use on a laptop with an ARM processor (Snapdragon);
+   `small-q8_0` (250 MB) is for laptops with four or fewer logical CPUs, where the large models are
+   often too slow for text that keeps up. **Test** in the setup checklist measures it.
 3. **Ollama** with a chat model, for summaries (optional). `ollama pull qwen3.5:9b` is the
    default. Ollama can run on another machine: set its URL in settings.
 4. **A Canvas access token**, for slides (optional). In Canvas: Account → Settings → Approved
@@ -83,8 +88,9 @@ mobile Obsidian does not allow.
 
 The plugin looks for `whisper-server` (`whisper-server.exe` on Windows) on your PATH and in
 these folders: `%LOCALAPPDATA%\whisper.cpp`, `~\whisper.cpp`, `C:\whisper.cpp` and the Scoop
-app folder on Windows; `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and
-`~/whisper.cpp/build/bin` elsewhere. Put it anywhere else and paste the full path into
+app folder on Windows; `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`,
+`~/.local/share/whisper-bin-ubuntu-x64` and `~/whisper.cpp/build/bin` elsewhere. What the setup
+installed (the first folder on Windows, the `~/.local/share` one on Linux) is used before anything else. Put it anywhere else and paste the full path into
 *Settings → Lecture Companion → whisper-server binary*.
 
 ### Windows
@@ -108,10 +114,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\
 In a **Command Prompt** (`cmd.exe`) window, write the path as
 `"%USERPROFILE%\Downloads\install-whisper-windows.ps1"` instead. The two shells expand
 variables differently; if you see *"The argument … does not exist"*, you used the other shell's
-form. The script downloads the official `whisper-bin-x64.zip` from the whisper.cpp releases page,
+form. The script downloads the official `whisper-bin-x64.zip` (`whisper-bin-win-cpu-arm64.zip` on a
+computer with an ARM processor, such as a Snapdragon) from the whisper.cpp releases page,
 checks its SHA-256, and unpacks it to `%LOCALAPPDATA%\whisper.cpp`. The last lines print
 `Installed: …\whisper-server.exe` and the program's usage text. Read the script first if you
-like: it is 30 lines.
+like: it is short.
 
 **Option C — by hand.** Download `whisper-bin-x64.zip` from the
 [whisper.cpp releases page](https://github.com/ggml-org/whisper.cpp/releases) (pick a release
@@ -136,12 +143,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\
 (`"%USERPROFILE%\Downloads\install-whisper-windows.ps1"` in a Command Prompt window.)
 
 Then add `-fa` under *Extra whisper-server arguments* in the plugin settings (flash attention,
-faster on GPUs). If you had the CPU build installed through Scoop, also clear the *whisper-server
-binary* path or set it to `%LOCALAPPDATA%\whisper.cpp\whisper-server.exe`, because the Scoop
-copy is found first.
+faster on GPUs). If you typed a path under *whisper-server binary* before, clear it.
 
 Things that trip people up:
 
+- **The Visual C++ runtime.** whisper.cpp needs it, and Windows does not always have it. The
+  installer and the checklist say so when it is missing; get the X64 one (ARM64 on an ARM computer)
+  from [Microsoft](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
 - **Command Prompt vs PowerShell.** Commands starting with `$` or `Set-ExecutionPolicy` are
   PowerShell; they fail in Command Prompt with *"is not recognized as an internal or external
   command"*. The `powershell -File …` line above works in both.
@@ -158,9 +166,14 @@ brew install whisper-cpp
 
 ### Linux
 
-Download `whisper-bin-ubuntu-x64.tar.gz` from the releases page, extract it, and copy
-`whisper-server` to `~/.local/bin`; or build from source
-(`cmake -B build && cmake --build build -j`, then the binary is `build/bin/whisper-server`).
+Press **Copy the install command** in the setup checklist and paste it into a terminal. It downloads the
+official `whisper-bin-ubuntu-x64.tar.gz` (or the `arm64` one), checks its SHA-256, and unpacks it to
+`~/.local/share`. By hand: extract the archive there and leave the folder as it is. `whisper-server`
+does not start without the libraries beside it, so do not copy it out alone (this page said to, before
+0.10.0).
+
+Or build from source (`cmake -B build && cmake --build build -j`, then the binary is
+`build/bin/whisper-server`).
 
 ### After installing
 
@@ -173,7 +186,7 @@ Install whisper.cpp with Homebrew (`brew install whisper-cpp`): on M1 and later 
 GPU through Metal, so even `large-v3-turbo` runs several times faster than real time and keeps up
 live. The plugin finds it in `/opt/homebrew/bin` on its own. The setup checklist counts unified
 memory when it suggests a chat model (about 60% of it is usable by the model). On an Intel Mac the
-Homebrew build runs on the CPU; choose a quantized model (`large-v3-turbo-q5_0`) if it falls behind.
+Homebrew build runs on the CPU; choose a quantized model (`large-v3-turbo-q8_0`) if it falls behind.
 
 ## Mobile
 

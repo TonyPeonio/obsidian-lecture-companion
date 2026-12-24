@@ -51,7 +51,7 @@ export function recommendModels(hw: HardwareInfo): Recommendation {
 		if (hw.logicalCpus !== undefined && hw.logicalCpus <= 4) {
 			// Measured in CI on 4 logical CPUs (2 cores): 36 s for 17 s of speech with the 5-bit turbo model, 6 s with this one.
 			whisperModel = "small-q8_0";
-			whisperWhy = `${hw.logicalCpus} logical CPUs: a small model keeps up live (more mistakes on technical terms); the large ones take longer than the speech.`;
+			whisperWhy = `${hw.logicalCpus} logical CPUs: a small model keeps up live (more mistakes on technical terms); the large ones often do not.`;
 		} else if (hw.cpuCores >= 8 && hw.arch !== "arm64") {
 			whisperModel = "large-v3-turbo";
 			whisperWhy = `${hw.cpuCores} CPU cores keep up with the large turbo model live.`;

@@ -175,6 +175,8 @@ Each part also has a button of its own: whisper.cpp (Install /
 Detect), the Whisper model (Download), the chat model server (Ollama or an OpenAI-compatible one)
 and the chat model (Download through Ollama, with progress), and the optional course site. It
 recommends models for your computer (NVIDIA GPU and its memory, Apple silicon, CPU cores, RAM).
+**Test** transcribes a few seconds and says whether the Whisper model keeps up with speech here; a
+recording measures it too.
 Want to see what you get before installing anything? **Try a sample** writes a sample lecture
 (transcript with marks and a question from class, a small slide deck, links from the transcript
 to the slides, and a summary) under `Courses/Sample course`. Reopen the checklist any time with
@@ -813,8 +815,8 @@ everything, as it did.
   [Long lectures](#long-lectures).
 - **Threads** — 0 uses one thread per physical core, which is what whisper.cpp runs fastest
   with; adding hyper-threads makes it slower. If the transcript keeps falling behind on a CPU
-  build, switch to `large-v3-turbo-q8_0` (about 1.5× faster, nearly the same accuracy) or
-  `large-v3-turbo-q5_0`, or use the CUDA build on a PC with an NVIDIA card.
+  build, switch to `large-v3-turbo-q8_0` (about 1.5× faster on Intel and AMD, much faster on ARM,
+  nearly the same accuracy) or `small-q8_0`, or use the CUDA build on a PC with an NVIDIA card.
 - **Stop automatically** — two safety nets for forgotten recordings. *Stop after* (default
   180 min) is a hard limit; *Stop after silence* (default 15 min) stops when nobody has
   spoken for that long, so set it longer than the quiet stretches in your classes. Closing the

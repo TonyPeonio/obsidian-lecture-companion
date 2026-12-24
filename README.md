@@ -43,7 +43,7 @@ set anything up, run the command **Try a sample lecture**.
 
 | | On this computer | With an API key |
 |---|---|---|
-| You install | whisper.cpp, a speech model (1.5 GB for the default one), and Ollama with a chat model for summaries | Nothing |
+| You install | whisper.cpp, a speech model (250 MB to 1.5 GB, whichever suits the computer), and Ollama with a chat model for summaries | Nothing |
 | Cost | Free | The service charges your account |
 | Audio and transcripts | Never leave your computer | Go to the service you choose |
 | Offline | Works | Does not |
@@ -51,7 +51,8 @@ set anything up, run the command **Try a sample lecture**.
 <img src="https://raw.githubusercontent.com/TonyPeonio/obsidian-lecture-companion/main/docs/images/setup.png" alt="The setup checklist: a sample lecture to try, and two ways to set it up, on this computer or with an API key" width="560">
 
 3. Type the course, press **Record**, and press **Stop** at the end. You can do this before the
-   downloads are finished: the lecture is recorded, and written as soon as the rest is there.
+   downloads are finished: the lecture is recorded, and written as soon as the rest is there. The
+   setup ends with a short test that says whether your computer keeps up with speech.
 
 [Installing, step by step](docs/install.md), for both ways, on Windows, macOS and Linux.
 

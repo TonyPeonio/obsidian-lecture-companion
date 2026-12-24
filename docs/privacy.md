@@ -31,8 +31,8 @@ settings; do not sync that folder to places you do not trust.
 
 The plugin **runs local programs**: `whisper-server` from whisper.cpp, at a path you install
 or choose, and, to turn PowerPoint decks into PDFs, PowerPoint (through PowerShell COM
-automation, hidden) or LibreOffice (`soffice --headless`) when either is installed. It is started with the arguments above and nothing else; it listens on localhost
-only. The plugin never downloads or updates executables itself. On Windows it can open a
+automation, hidden) or LibreOffice (`soffice --headless`) when either is installed. `whisper-server` is started with the model, a port and the options from the settings (and with
+`--help` when the setup checks whether it can start); it listens on localhost only. The plugin never downloads or updates executables itself. On Windows it can open a
 PowerShell window running the bundled installer script (`scripts/install-whisper-windows.ps1`)
 when you click *Install*, or *Set it up for me* and then confirm the list of downloads; the script fetches the pinned official whisper.cpp release from
 GitHub, checks its SHA-256 and unpacks it under your user profile. You start it, you can read
