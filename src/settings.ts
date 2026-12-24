@@ -16,6 +16,8 @@ export interface LectureCompanionSettings {
 	// Whisper
 	whisperBinaryPath: string;
 	whisperModel: string;
+	/** Seconds one request took on this computer, by model: measured by the setup's test and by recordings. */
+	whisperSpeeds: Record<string, number>;
 	/** 0 = all logical CPUs. */
 	threads: number;
 	language: string;
@@ -153,6 +155,7 @@ export interface LectureCompanionSettings {
 export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	whisperBinaryPath: "",
 	whisperModel: "large-v3-turbo",
+	whisperSpeeds: {},
 	threads: 0,
 	language: "en",
 	remoteWhisperUrl: "",

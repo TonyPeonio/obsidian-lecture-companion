@@ -8,7 +8,9 @@ import { INSTALL_SCRIPT_WINDOWS, installerArgs, type WhisperBuild } from "./core
 import { runProblem, type RunProblem } from "./core/whisper/run-check";
 import { nodeDownloadDeps, nodeLocateDeps, runWindowsInstaller, tryRun } from "./node/deps";
 import { recommendModels, type HardwareInfo, type Recommendation } from "./core/hardware";
-import { defaultThreads, detectGpu, ramGb } from "./node/deps";
+import { cpuCount, defaultThreads, detectGpu, ramGb } from "./node/deps";
+import { fasterModel, keepsUp, suggestedModel, testClip } from "./core/whisper/speed";
+import { sendWav } from "./speech";
 import { LcNotice as Notice, logError } from "./report-modal";
 import { DEFAULT_SETTINGS } from "./settings";
 import { t } from "./i18n";
@@ -57,6 +59,28 @@ async function openWindowsInstaller(plugin: LectureCompanionPlugin, build: Whisp
 export async function whisperProblem(plugin: LectureCompanionPlugin): Promise<RunProblem | null> {
 	const found = await locateWhisperServer(plugin.settings.whisperBinaryPath, nodeLocateDeps());
 	return found ? runProblem(process.platform, await tryRun(found)) : null;
+}
+
+/**
+ * Starts Whisper with the chosen model and times a request, in seconds; null while a lecture is
+ * recorded or transcribed, which must not share the processor with a test. Rejects when Whisper
+ * does not start or does not answer: better here than at the beginning of a lecture.
+ */
+export async function testWhisper(plugin: LectureCompanionPlugin): Promise<number | null> {
+	if (plugin.session.isBusy) return null;
+	const model = plugin.settings.whisperModel;
+	const url = await plugin.startServer();
+	const clip = testClip();
+	let best = Infinity;
+	// Twice, because the first request also warms the model up; not when that would take a minute.
+	for (let i = 0; i < 2 && (i === 0 || best < 30); i++) {
+		const began = performance.now();
+		await sendWav(plugin, url, clip, { language: "en" });
+		best = Math.min(best, (performance.now() - began) / 1000);
+	}
+	plugin.server.touch();
+	await plugin.recordSpeed(model, best);
+	return best;
 }
 
 /** Speech goes to a service or to a server of the student's own: nothing is set up for it here. */
@@ -118,6 +142,10 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 			const say = changes(onProgress);
 			await plugin.ollama.pull(name, (status, fraction) => say(t("setup.pulling", { model: name, status: fraction >= 0 ? `${Math.floor(fraction * 100)}%` : status })), signal);
 		},
+		testText: t("setup.testing"),
+		test: async () => {
+			if (!elsewhere()) await testWhisper(plugin);
+		},
 		sleep: (ms, signal) =>
 			new Promise((resolve) => {
 				const timer = window.setTimeout(resolve, ms);
@@ -129,7 +157,12 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 		partReady: () => {
 			plugin.servicesChanged();
 		},
-		ended: ({ speech, chat }) => new Notice(t(speech && chat ? "notice.setupDone" : speech ? "notice.setupSpeech" : "notice.setupUnfinished"), 15_000),
+		ended: ({ speech, chat }) => {
+			const sec = elsewhere() ? undefined : s.whisperSpeeds[s.whisperModel];
+			const slow = speech && sec !== undefined && !keepsUp(sec) && fasterModel(s.whisperModel) !== null;
+			const done = t(speech && chat ? "notice.setupDone" : speech ? "notice.setupSpeech" : "notice.setupUnfinished");
+			new Notice(slow ? `${done} ${t("notice.setupSlow", { model: s.whisperModel })}` : done, 15_000);
+		},
 		log: (message) => logError(message),
 	});
 }
@@ -147,7 +180,7 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 		return entry !== undefined && (await isModelInstalled(plugin.modelsDir, entry, deps));
 	};
 	const elsewhere = speechElsewhere(plugin);
-	const whisperModel = !elsewhere && s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? rec.whisperModel : s.whisperModel;
+	const whisperModel = !elsewhere && s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? suggestedModel(rec.whisperModel, s.whisperSpeeds) : s.whisperModel;
 	const installed = s.llmProvider === "ollama" ? await plugin.ollama.listModels().catch(() => []) : [];
 	const hasChat = installed.some((m) => m.name === s.ollamaModel || m.name === `${s.ollamaModel}:latest`);
 	const chatModel = s.ollamaModel === DEFAULT_SETTINGS.ollamaModel && !hasChat ? rec.chatModel : s.ollamaModel;
@@ -194,7 +227,7 @@ let cached: Promise<{ hw: HardwareInfo; rec: Recommendation }> | undefined;
 /** This computer's hardware and the models suggested for it (looked up once per session). */
 export function machineRecommendation(): Promise<{ hw: HardwareInfo; rec: Recommendation }> {
 	cached ??= detectGpu().then((gpu) => {
-		const hw: HardwareInfo = { platform: process.platform, arch: process.arch, cpuCores: defaultThreads(), ramGb: ramGb(), gpu };
+		const hw: HardwareInfo = { platform: process.platform, arch: process.arch, cpuCores: defaultThreads(), logicalCpus: cpuCount(), ramGb: ramGb(), gpu };
 		return { hw, rec: recommendModels(hw) };
 	});
 	return cached;

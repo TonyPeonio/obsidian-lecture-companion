@@ -16,6 +16,7 @@ import { installerArgs, INSTALL_SCRIPT_WINDOWS } from "../src/core/whisper/insta
 import { installHint, locateWhisperServer } from "../src/core/whisper/locate";
 import { downloadModel, findModel } from "../src/core/whisper/models";
 import { runProblem } from "../src/core/whisper/run-check";
+import { keepsUp, testClip } from "../src/core/whisper/speed";
 import { WhisperServerManager } from "../src/core/whisper/server";
 import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps, nodeServerDeps, ramGb, runWindowsInstaller, tryRun } from "../src/node/deps";
 
@@ -64,11 +65,14 @@ async function install(): Promise<void> {
 	const help = await tryRun(String(binary));
 	console.log(`--help ended with ${String(help.code)}\n${help.output.slice(0, 600)}`);
 	const problem = runProblem(process.platform, help);
-	if (problem || help.code !== 0) fail(`whisper-server does not run (${String(help.code)} ${help.error ?? ""}): ${problem?.text ?? "no known reason"}`);
+	// No code and no error: it had started and was still busy when the plugin stopped waiting for it.
+	if (problem || help.error || (help.code !== 0 && help.code !== null)) fail(`whisper-server does not run (${String(help.code)} ${help.error ?? ""}): ${problem?.text ?? "no known reason"}`);
 	setEnv("WHISPER_SERVER", String(binary));
 }
 
 async function runtime(): Promise<void> {
+	// Other programs on GitHub's machines bring the runtime along; a student's PATH does not lead to it.
+	process.env.PATH = "C:\\Windows\\System32;C:\\Windows";
 	const result = await tryRun(process.env.WHISPER_SERVER || fail("set WHISPER_SERVER"));
 	const problem = runProblem(process.platform, result);
 	note(`- Without Microsoft's runtime the program ends with ${String(result.code)}; the plugin says: ${problem?.text ?? "nothing"}`);
@@ -97,20 +101,26 @@ async function speed(ids: string[]): Promise<void> {
 			() => ({ binary, modelPath, threads: defaultThreads(), language: "en", idleUnloadMs: 0, startupTimeoutMs: 180_000 }),
 		);
 		const url = await server.ensureRunning();
-		const times: number[] = [];
-		for (let i = 0; i < 2; i++) {
+		/** The seconds one request takes, sent as the plugin sends it. */
+		const time = async (audio: BlobPart): Promise<number> => {
 			const form = new FormData();
-			form.append("file", new Blob([wav], { type: "audio/wav" }), "lecture.wav");
-			form.append("response_format", "json");
+			form.append("temperature", "0");
+			form.append("temperature_inc", "0.2");
+			form.append("response_format", "verbose_json");
+			form.append("language", "en");
+			form.append("file", new Blob([audio], { type: "audio/wav" }), "audio.wav");
 			const began = Date.now();
 			const res = await fetch(`${url}/inference`, { method: "POST", body: form });
 			if (!res.ok) fail(`${id}: HTTP ${String(res.status)}`);
 			await res.text();
-			times.push((Date.now() - began) / 1000);
-		}
+			return (Date.now() - began) / 1000;
+		};
+		// The setup's own test is a few seconds of noise; the lecture shows whether it tells the truth.
+		const first = await time(testClip());
+		const test = Math.min(first, await time(testClip()));
+		const lecture = await time(wav);
 		server.stop();
-		const best = Math.min(...times);
-		note(`- ${id}: ${seconds.toFixed(0)} s of speech in ${times.map((t) => t.toFixed(1)).join(" / ")} s, ${(seconds / best).toFixed(2)}x real time`);
+		note(`- ${id}: ${lecture.toFixed(1)} s for ${seconds.toFixed(0)} s of speech; the setup's test says ${test.toFixed(1)} s (${keepsUp(test) ? "keeps up" : "too slow for live"})`);
 	}
 }
 

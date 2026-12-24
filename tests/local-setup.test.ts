@@ -120,6 +120,35 @@ describe("Set it up for me", () => {
 		expect(pc.ended[1]).toEqual({ speech: true, chat: true });
 	});
 
+	it("tries what it set up once: only when speech is there, and a test that fails is not called done", async () => {
+		const pc = new Computer();
+		let tests = 0;
+		let fault: string | null = "whisper-server exited with code 3";
+		const setup = new LocalSetup({
+			...pc.deps,
+			testText: "Testing",
+			test: async () => {
+				tests++;
+				expect(setup.state("model")).toEqual({ kind: "working", text: "Testing" });
+				if (fault) throw new Error(fault);
+			},
+		});
+		pc.downloadModel = async () => {
+			throw new Error("offline");
+		};
+		pc.there.add("whisper").add("chat").add("chatModel");
+		await setup.run();
+		expect(tests).toBe(0);
+		pc.there.add("model");
+		await setup.run();
+		expect(setup.state("model")).toEqual({ kind: "failed", reason: "whisper-server exited with code 3" });
+		fault = null;
+		await setup.run();
+		expect(setup.state("model").kind).toBe("done");
+		expect(tests).toBe(2);
+		expect(pc.ended.map((e) => e.speech)).toEqual([false, false, true]);
+	});
+
 	it("a program that is there and does not start is not called done", async () => {
 		const pc = new Computer();
 		for (const step of SETUP_STEPS) pc.there.add(step);

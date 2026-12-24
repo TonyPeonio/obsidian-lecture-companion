@@ -8,9 +8,10 @@ import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { LMS_LABELS } from "./core/lms";
 import { hostOf } from "./core/whisper/speech-api";
+import { fasterModel, keepsUp, suggestedModel } from "./core/whisper/speed";
 import { HostedSetupModal } from "./hosted-setup";
 import { SETUP_STEPS, type SetupStep } from "./core/local-setup";
-import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, whisperProblem } from "./whisper-setup";
+import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
 import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
@@ -133,7 +134,11 @@ export class SetupModal extends Modal {
 		if (!setup.running && !ended) return;
 		for (const step of SETUP_STEPS) {
 			const now = setup.state(step);
-			if (now.kind === "working") this.show(step, "checking", now.text || t("setup.checking"));
+			if (now.kind === "working") {
+				// The model's row is worked on twice: downloaded, then tested.
+				this.shownDone.delete(step);
+				this.show(step, "checking", now.text || t("setup.checking"));
+			}
 			else if (now.kind === "yours") this.show(step, "missing", now.text);
 			else if (now.kind === "done" && !this.shownDone.has(step)) {
 				this.shownDone.add(step);
@@ -260,14 +265,19 @@ export class SetupModal extends Modal {
 		if (s.remoteWhisperUrl) return this.set("model", "ok", "The remote server has its own model.");
 		const entry = findModel(s.whisperModel);
 		const { rec } = await machineRecommendation();
-		const useRec = rec.whisperModel !== s.whisperModel ? [{ label: t("setup.use", { model: rec.whisperModel }), run: async () => {
-			s.whisperModel = rec.whisperModel;
+		const suggested = suggestedModel(rec.whisperModel, s.whisperSpeeds);
+		const useRec = suggested !== s.whisperModel ? [{ label: t("setup.use", { model: suggested }), run: async () => {
+			s.whisperModel = suggested;
 			await this.plugin.saveSettings();
 			this.plugin.server.stop();
 			await this.checkModel();
 		} }] : [];
 		if (!entry) return this.set("model", "missing", `Unknown model "${s.whisperModel}".`, useRec);
-		if (await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps())) return this.set("model", "ok", t("setup.modelInstalled", { model: entry.id }), useRec);
+		if (await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps())) {
+			const sec = s.whisperSpeeds[entry.id];
+			const text = sec === undefined ? "setup.modelInstalled" : keepsUp(sec) ? "setup.modelTested" : fasterModel(entry.id) ? "setup.modelSlow" : "setup.modelSlowest";
+			return this.set("model", "ok", t(text, { model: entry.id, sec: String(sec ?? "") }), [{ label: t("setup.test"), run: (btn: HTMLButtonElement) => this.testModel(btn) }, ...useRec]);
+		}
 		this.set("model", "missing", t("setup.modelMissing", { model: entry.id, size: formatBytes(entry.bytes) }), [
 			{
 				label: `${t("setup.download")} (${formatBytes(entry.bytes)})`,
@@ -286,6 +296,21 @@ export class SetupModal extends Modal {
 			},
 			...useRec,
 		]);
+	}
+
+	/** Transcribes a few seconds with the chosen model: whether it works here, and whether it keeps up. */
+	private async testModel(btn: HTMLButtonElement): Promise<void> {
+		btn.disabled = true;
+		const status = this.rows.get("model")?.status;
+		status?.setText(t("setup.testing"));
+		try {
+			const sec = await testWhisper(this.plugin);
+			await this.checkModel();
+			if (sec === null) this.rows.get("model")?.status.setText(t("setup.testBusy"));
+		} catch (err) {
+			btn.disabled = false;
+			status?.setText(t("setup.testFailed", { reason: (err as Error).message }));
+		}
 	}
 
 	private async checkChat(): Promise<void> {

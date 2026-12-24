@@ -924,6 +924,15 @@ export default class LectureCompanionPlugin extends Plugin {
 		await this.saveData(this.settings);
 	}
 
+	/** Keeps how long a request takes here with a model; small differences are not worth a write. */
+	async recordSpeed(model: string, requestSec: number): Promise<void> {
+		const before = this.settings.whisperSpeeds[model];
+		const now = Math.round(requestSec * 10) / 10;
+		if (before !== undefined && Math.abs(before - now) <= Math.max(0.5, before * 0.15)) return;
+		this.settings.whisperSpeeds = { ...this.settings.whisperSpeeds, [model]: now };
+		await this.saveSettings();
+	}
+
 	/** The course site slides come from (Canvas, Moodle, or none). */
 	lms(): CourseFilesProvider {
 		switch (this.settings.lms) {

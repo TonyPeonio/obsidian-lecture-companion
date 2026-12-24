@@ -29,6 +29,10 @@ export interface LocalSetupDeps {
 	getChatServer(): Promise<string>;
 	downloadModel(onProgress: (text: string) => void, signal: AbortSignal): Promise<void>;
 	downloadChatModel(onProgress: (text: string) => void, signal: AbortSignal): Promise<void>;
+	/** Transcribes a moment of sound with what was set up; rejects when that does not work. */
+	test?(signal: AbortSignal): Promise<void>;
+	/** What the model's row says meanwhile. */
+	testText?: string;
 	/** Resolves after this long, or when the signal is aborted. */
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
 	/** A part became ready. */
@@ -85,9 +89,11 @@ export class LocalSetup {
 		const { signal } = abort;
 		for (const step of SETUP_STEPS) this.states[step] = { kind: "idle" };
 		this.emit();
-		const [whisper, model, chat] = await Promise.all([
-			this.step("whisper", signal, () => this.installed("whisper", () => this.deps.installWhisper(), signal)),
-			this.step("model", signal, () => this.deps.downloadModel((text) => this.set("model", { kind: "working", text }), signal)),
+		const [speech, chat] = await Promise.all([
+			Promise.all([
+				this.step("whisper", signal, () => this.installed("whisper", () => this.deps.installWhisper(), signal)),
+				this.step("model", signal, () => this.deps.downloadModel((text) => this.set("model", { kind: "working", text }), signal)),
+			]).then(([whisper, model]) => whisper && model && this.tested(signal)),
 			// The chat model is downloaded by the chat server, so it comes after it.
 			this.step("chat", signal, () => this.installed("chat", () => this.deps.getChatServer(), signal)).then(
 				(there) => there && this.step("chatModel", signal, () => this.deps.downloadChatModel((text) => this.set("chatModel", { kind: "working", text }), signal)),
@@ -95,12 +101,29 @@ export class LocalSetup {
 		]);
 		this.abort = null;
 		this.emit();
-		if (!signal.aborted) this.deps.ended?.({ speech: whisper && model, chat });
+		if (!signal.aborted) this.deps.ended?.({ speech, chat });
 	}
 
 	/** Stops the downloads and the looking. A program that is being installed outside goes on. */
 	cancel(): void {
 		this.abort?.abort();
+	}
+
+	/** Everything for speech is there: tried once, so that a fault shows now and not in the lecture hall. */
+	private async tested(signal: AbortSignal): Promise<boolean> {
+		if (!this.deps.test || signal.aborted) return !signal.aborted;
+		try {
+			this.set("model", { kind: "working", text: this.deps.testText ?? "" });
+			await this.deps.test(signal);
+			if (signal.aborted) throw abortError();
+			this.set("model", { kind: "done" });
+			return true;
+		} catch (err) {
+			const reason = err instanceof Error ? err.message : String(err);
+			if (!signal.aborted) this.deps.log?.(`Setup (test): ${reason}`);
+			this.set("model", signal.aborted ? { kind: "idle" } : { kind: "failed", reason });
+			return false;
+		}
 	}
 
 	/** One step: nothing to do when its part is there, else the work. True when the part is there in the end. */

@@ -18,7 +18,8 @@ import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE
 import { requestPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { serviceNotReady } from "./core/service-errors";
-import { chunkLengths, sendWav } from "./speech";
+import { chunkLengths, sendWav, speechUrl } from "./speech";
+import { fasterModel, keepsUp, median } from "./core/whisper/speed";
 import type { ChatClient } from "./core/ollama";
 import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
@@ -27,6 +28,11 @@ import { desktopPlatform, MicRecorder, TARGET_RATE, type LectureRecorder } from 
 import type { NoteTarget } from "./vault";
 
 export type SessionStatus = "idle" | "starting" | "recording" | "paused" | "transcribing" | "finishing" | "matching" | "summarizing" | "done" | "error";
+
+/** This far behind, the panel says so and Stop asks for patience. */
+export const LAGGING_SEC = 60;
+/** How many requests of a lecture it takes to judge this computer's speed. */
+const MIN_TIMED_REQUESTS = 5;
 
 const EMPTY_PROGRESS: PipelineProgress = { recordedSec: 0, transcribedSec: 0, queued: 0, busy: false };
 
@@ -75,6 +81,8 @@ export class LectureSession {
 	summaryProgress = "";
 	audioPath?: string;
 	readonly segments: TranscriptSegment[] = [];
+	/** Seconds each request of this recording took, for judging whether the model keeps up here. */
+	private requestSecs: number[] = [];
 	/** ⭐/❓ marks set during this recording, and the notes typed during it (seconds on the recording timeline). */
 	readonly marks: TranscriptMark[] = [];
 	/** Stretches with speech that were not transcribed (a request failed, or the plugin was unloaded first). */
@@ -279,6 +287,7 @@ export class LectureSession {
 		this.segments.length = 0;
 		this.marks.length = 0;
 		this.gaps.length = 0;
+		this.requestSecs = [];
 		this.writer = undefined;
 		this.vocab = [];
 		this.chunker = undefined;
@@ -532,6 +541,7 @@ export class LectureSession {
 			await this.closeAudioCopy(true);
 			const last = this.chunker?.flush();
 			if (last && this.pipeline) this.pipeline.enqueue(last);
+			await this.sayWhenBehind().catch((err: Error) => logError(`The speed was not kept: ${err.message}`));
 			await this.pipeline?.drain();
 			// A write of the note that a typed note began is let end first: it must not land after the last one.
 			await this.typedSaved;
@@ -547,6 +557,22 @@ export class LectureSession {
 		return this.target;
 	}
 
+	/**
+	 * The lecture is over and its transcript is minutes behind: said once, because the next thing a
+	 * student does is close the laptop. What the lecture showed about this computer is kept for the
+	 * setup checklist, which then offers a model that keeps up.
+	 */
+	private async sayWhenBehind(): Promise<void> {
+		const behind = this.audioOnly ? 0 : (this.pipeline?.lagSec ?? 0);
+		const model = this.plugin.settings.whisperModel;
+		// A few requests say nothing: another program may have been busy.
+		const sec = this.requestSecs.length >= MIN_TIMED_REQUESTS ? median(this.requestSecs) : null;
+		if (sec !== null) await this.plugin.recordSpeed(model, sec);
+		if (behind <= LAGGING_SEC) return;
+		const slow = sec !== null && !keepsUp(sec) && fasterModel(model) !== null;
+		new Notice([t("notice.stoppedBehind", { minutes: String(Math.max(1, Math.round(behind / 60))) }), ...(slow ? [t("notice.fasterModel", { model })] : [])].join(" "), 20_000);
+	}
+
 	/** Transcription pipeline shared by live recording and file transcription. */
 	private makePipeline(): TranscriptionPipeline {
 	const settings = this.plugin.settings;
@@ -557,12 +583,14 @@ export class LectureSession {
 				// `startServer`, not `server.ensureRunning`: after a Start on a low battery the server
 				// has never been started, and only this looks for the program before it starts it.
 				const baseUrl = await this.plugin.startServer();
+				const began = performance.now();
 				const result = await sendWav(this.plugin, baseUrl, wav, {
 					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
 					prompt: requestPrompt(settings.whisperVocabulary ? this.vocab : [], request),
 					language: settings.language === "auto" ? undefined : settings.language,
 				});
 				this.plugin.server.touch();
+				if (this.live && !speechUrl(settings)) this.requestSecs.push((performance.now() - began) / 1000);
 				return result;
 			},
 			{

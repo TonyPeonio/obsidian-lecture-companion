@@ -120,13 +120,17 @@ export function which(name: string): Promise<string | null> {
 	});
 }
 
-/** Starts a program for its `--help` and says how that ended. One that does not end in time runs. */
-export function tryRun(command: string, args: string[] = ["--help"], timeoutMs = 15_000): Promise<RunResult> {
+/**
+ * Starts a program for its `--help` and says how that ended. One the system cannot start ends at
+ * once; one that is still busy after `waitMs` (whisper.cpp prepares the graphics code of a Mac the
+ * first time) has started, and is left to finish.
+ */
+export function tryRun(command: string, args: string[] = ["--help"], waitMs = 5000): Promise<RunResult> {
 	return new Promise((resolve) => {
 		let output = "";
 		try {
-			// Ended by the timeout, the program has no exit code, which says nothing against it.
-			const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs });
+			const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+			AbortSignal.timeout(waitMs).addEventListener("abort", () => resolve({ code: null, output }), { once: true });
 			const add = (d: Buffer): void => {
 				if (output.length < 20_000) output += d.toString();
 			};

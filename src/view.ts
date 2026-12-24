@@ -17,6 +17,7 @@ import { t } from "./i18n";
 import { CaptionsModal, type CaptionsChoice } from "./captions-modal";
 import { isCaptionFile, parseCaptions } from "./core/captions";
 import { speechUrl } from "./speech";
+import { LAGGING_SEC } from "./session";
 import { noteButtons, type NoteBlock } from "./core/panel-state";
 import type { NoteTarget } from "./vault";
 
@@ -762,7 +763,7 @@ export class LectureView extends ItemView {
 			if (lag >= 1) bits.push(t("panel.behind", { seconds: Math.round(lag) }));
 			if (p.queued > 0) bits.push(t("panel.queued", { count: p.queued }));
 			this.progressText.setText(bits.join(" · "));
-			this.progressBar.toggleClass("lc-lagging", lag > 60);
+			this.progressBar.toggleClass("lc-lagging", lag > LAGGING_SEC);
 		} else {
 			this.progressText.setText("");
 		}
@@ -774,7 +775,7 @@ export class LectureView extends ItemView {
 		this.errorEl.toggleClass("is-hidden", !session.error);
 	}
 
-	/** What the battery saver has to say right now; "" when nothing. */
+	/** What the battery saver, or a computer that does not keep up, has to say right now; "" when nothing. */
 	private batteryNote(capturing: boolean): string {
 		const session = this.plugin.session;
 		if (capturing && session.audioOnly) {
@@ -785,6 +786,7 @@ export class LectureView extends ItemView {
 			if (percent > above) return t("panel.audioOnlyBatteryRising", { percent, resumeAt: Math.min(100, above + HOLD_RELEASE_MARGIN) });
 			return t("panel.audioOnlyBattery", { percent, above });
 		}
+		if (capturing && session.lagSec > LAGGING_SEC && !speechUrl(this.plugin.settings)) return t("panel.tooSlow", { model: this.plugin.settings.whisperModel });
 		// The lectures that wait have their own line (`renderQueue`), also during a recording.
 		return "";
 	}

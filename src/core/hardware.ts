@@ -9,6 +9,8 @@ export interface HardwareInfo {
 	arch: string;
 	/** Physical CPU cores (or a good guess). */
 	cpuCores: number;
+	/** What the system calls processors: two per core on most Intel and AMD laptops. */
+	logicalCpus?: number;
 	ramGb: number;
 	gpu: { vendor: "nvidia" | "apple" | "none"; name?: string; vramGb?: number };
 }
@@ -46,7 +48,11 @@ export function recommendModels(hw: HardwareInfo): Recommendation {
 		build = "Install with Homebrew (brew install whisper-cpp): it is built with Metal.";
 	} else {
 		build = hw.platform === "darwin" ? "Intel Mac: the Homebrew build runs on the CPU." : "No NVIDIA GPU found: use the CPU build.";
-		if (hw.cpuCores >= 8) {
+		if (hw.logicalCpus !== undefined && hw.logicalCpus <= 4) {
+			// Measured in CI on 4 logical CPUs (2 cores): 36 s for 17 s of speech with the 5-bit turbo model, 6 s with this one.
+			whisperModel = "small-q8_0";
+			whisperWhy = `${hw.logicalCpus} logical CPUs: a small model keeps up live (more mistakes on technical terms); the large ones take longer than the speech.`;
+		} else if (hw.cpuCores >= 8) {
 			whisperModel = "large-v3-turbo";
 			whisperWhy = `${hw.cpuCores} CPU cores keep up with the large turbo model live.`;
 		} else if (hw.cpuCores >= 6) {

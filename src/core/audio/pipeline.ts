@@ -1,6 +1,7 @@
 import type { AudioChunk } from "./chunker";
 import { collapseLoops, ECHO_MIN_WORDS, echoedWords, loopedWords, MAX_SPOKEN_WORDS_PER_SEC, promptTail, sameLoop, sameStart, splitWords, wordKey } from "./loops";
-import { encodeWav } from "./wav";
+import { concatFloat32, encodeWav } from "./wav";
+import { JOIN_UP_TO_SEC, SLOW_REQUEST_SEC } from "../whisper/speed";
 
 /**
  * whisper.cpp refuses audio shorter than one second ("input is too short"), and the chunk flushed
@@ -78,9 +79,17 @@ export interface PipelineOptions {
 	 * still loops, and keep a looped answer out of the next prompt (see loops.ts).
 	 */
 	loopGuard: boolean;
+	/**
+	 * When requests are slow and chunks wait, neighbours go out as one request of up to this many
+	 * seconds: Whisper takes as long for a short chunk as for a long one, so a computer that would
+	 * fall further behind with every chunk catches up. 0: every chunk is a request of its own.
+	 */
+	joinUpToSec: number;
+	/** Milliseconds, for timing the requests. */
+	now: () => number;
 }
 
-const DEFAULT_OPTIONS: PipelineOptions = { sampleRate: 16000, promptChars: 200, retries: 1, loopGuard: true };
+const DEFAULT_OPTIONS: PipelineOptions = { sampleRate: 16000, promptChars: 200, retries: 1, loopGuard: true, joinUpToSec: JOIN_UP_TO_SEC, now: () => Date.now() };
 
 /**
  * Feeds chunks to Whisper one at a time (whisper-server serialises inference anyway), stitches
@@ -97,6 +106,8 @@ export class TranscriptionPipeline {
 	/** The last answer looped: the next chunk is sent without the end of the transcript. */
 	private skipTail = false;
 	private abandoned = false;
+	/** How long the last two answers took, in seconds. */
+	private took: number[] = [];
 	/** On hold: chunks with speech are not sent to Whisper, they are reported as not transcribed. */
 	private hold = false;
 	/** The chunk whose request is in flight. */
@@ -200,7 +211,7 @@ export class TranscriptionPipeline {
 		try {
 			let next: AudioChunk | undefined;
 			while ((next = this.queue.shift()) !== undefined) {
-				await this.process(next);
+				await this.process(this.withNeighbours(next));
 			}
 		} finally {
 			this.busy = false;
@@ -208,6 +219,25 @@ export class TranscriptionPipeline {
 			const waiters = this.idleWaiters.splice(0);
 			for (const w of waiters) w();
 		}
+	}
+
+	/**
+	 * The chunk with the ones that follow it directly, as one, on a computer that is slow and behind.
+	 * Two slow answers in a row: the first one of a recording can be slow because the model is loaded.
+	 */
+	private withNeighbours(first: AudioChunk): AudioChunk {
+		if (first.silent || this.hold || this.took.length < 2 || Math.min(...this.took) < SLOW_REQUEST_SEC) return first;
+		const parts = [first];
+		let end = first.endSec;
+		for (let next = this.queue[0]; next; next = this.queue[0]) {
+			const follows = Math.abs(next.startSec - end) < 0.01 && !next.silent && !next.quiet === !first.quiet;
+			if (!follows || next.endSec - first.startSec > this.opts.joinUpToSec) break;
+			parts.push(next);
+			end = next.endSec;
+			this.queue.shift();
+		}
+		if (parts.length === 1) return first;
+		return { ...first, pcm: concatFloat32(parts.map((p) => p.pcm)), endSec: end, cut: parts[parts.length - 1]?.cut };
 	}
 
 	private async process(chunk: AudioChunk): Promise<void> {
@@ -225,7 +255,9 @@ export class TranscriptionPipeline {
 			this.current = chunk;
 			for (;;) {
 				try {
+					const began = this.opts.now();
 					const result = await this.transcribe(wav, { prompt });
+					this.took = [...this.took.slice(-1), (this.opts.now() - began) / 1000];
 					if (this.abandoned) break;
 					// Answered: the chunk after this one may continue from the transcript again. A chunk
 					// that is never answered leaves the looped text at the end of the transcript, and the
