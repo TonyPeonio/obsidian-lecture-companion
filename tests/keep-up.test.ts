@@ -102,6 +102,11 @@ describe("a computer that is slower than the lecture", () => {
 		expect(offeredModel("large-v3-turbo", "large-v3-turbo-q5_0", { "large-v3-turbo": 40 })).toBe("small-q8_0");
 		expect(offeredModel("large-v3-turbo", "large-v3-turbo-q5_0", { "large-v3-turbo": 40, "large-v3-turbo-q5_0": 15 })).toBe("large-v3-turbo-q5_0");
 		expect(offeredModel("base", "small-q8_0", { base: 30 })).toBeNull();
+		// The 8-bit large one first, where it is quick enough: much is gained on ARM, a third elsewhere.
+		expect(offeredModel("large-v3-turbo", "large-v3-turbo", { "large-v3-turbo": 24 })).toBe("large-v3-turbo-q8_0");
+		expect(offeredModel("large-v3-turbo", "large-v3-turbo-q8_0", { "large-v3-turbo": 40 }, true)).toBe("large-v3-turbo-q8_0");
+		expect(offeredModel("large-v3-turbo", "large-v3-turbo-q8_0", { "large-v3-turbo": 40, "large-v3-turbo-q8_0": 30 }, true)).toBe("small-q8_0");
+		expect(offeredModel("large-v3-turbo-q8_0", "large-v3-turbo-q8_0", { "large-v3-turbo-q8_0": 24 }, true)).toBe("small-q8_0");
 		expect(testClip().byteLength).toBe(44 + 5 * 16000 * 2);
 	});
 });

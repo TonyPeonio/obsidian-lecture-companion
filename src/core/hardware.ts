@@ -52,11 +52,12 @@ export function recommendModels(hw: HardwareInfo): Recommendation {
 			// Measured in CI on 4 logical CPUs (2 cores): 36 s for 17 s of speech with the 5-bit turbo model, 6 s with this one.
 			whisperModel = "small-q8_0";
 			whisperWhy = `${hw.logicalCpus} logical CPUs: a small model keeps up live (more mistakes on technical terms); the large ones take longer than the speech.`;
-		} else if (hw.cpuCores >= 8) {
+		} else if (hw.cpuCores >= 8 && hw.arch !== "arm64") {
 			whisperModel = "large-v3-turbo";
 			whisperWhy = `${hw.cpuCores} CPU cores keep up with the large turbo model live.`;
 		} else if (hw.cpuCores >= 4) {
-			// The 5-bit one was suggested for 4 cores until 0.9.1; measured, it takes 1.4 times as long as the 8-bit one.
+			// Measured in CI on four processors: the 5-bit one (suggested for 4 cores until 0.9.1) takes 1.1 to
+			// 3 times as long as the 8-bit one, and on ARM the full one 2.5 to 9 times as long.
 			whisperModel = "large-v3-turbo-q8_0";
 			whisperWhy = `${hw.cpuCores} CPU cores: the 8-bit large turbo model is the quickest large one, with nearly the same accuracy.`;
 		} else {

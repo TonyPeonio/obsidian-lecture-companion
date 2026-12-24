@@ -265,7 +265,7 @@ export class SetupModal extends Modal {
 		if (s.remoteWhisperUrl) return this.set("model", "ok", "The remote server has its own model.");
 		const entry = findModel(s.whisperModel);
 		const { rec } = await machineRecommendation();
-		const suggested = offeredModel(s.whisperModel, rec.whisperModel, this.plugin.whisperSpeeds);
+		const suggested = offeredModel(s.whisperModel, rec.whisperModel, this.plugin.whisperSpeeds, process.arch === "arm64" && process.platform !== "darwin");
 		const sec = this.plugin.whisperSpeeds[s.whisperModel];
 		const useRec = suggested ? [{ label: t("setup.use", { model: suggested }), cta: sec !== undefined && !keepsUp(sec), run: async () => {
 			s.whisperModel = suggested;

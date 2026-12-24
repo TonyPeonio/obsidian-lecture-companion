@@ -36,6 +36,9 @@ describe("model recommendations", () => {
 		expect(recommendModels({ ...base, cpuCores: 6 }).whisperModel).toBe("large-v3-turbo-q8_0");
 		expect(recommendModels({ ...base, cpuCores: 4 }).whisperModel).toBe("large-v3-turbo-q8_0");
 		expect(recommendModels({ ...base, cpuCores: 2, ramGb: 8 }).whisperModel).toBe("small-q8_0");
+		// On ARM the full model takes many times as long as the 8-bit one (measured).
+		expect(recommendModels({ ...base, arch: "arm64", cpuCores: 12, logicalCpus: 12 }).whisperModel).toBe("large-v3-turbo-q8_0");
+		expect(recommendModels({ ...base, cpuCores: 12, logicalCpus: 24 }).whisperModel).toBe("large-v3-turbo");
 		// Four logical CPUs are two cores: measured, the large models take longer than the speech. Eight are four cores.
 		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 4 }).whisperModel).toBe("small-q8_0");
 		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 8 }).whisperModel).toBe("large-v3-turbo-q8_0");
