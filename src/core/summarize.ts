@@ -1,3 +1,4 @@
+import { citeFromTranscript } from "./cite";
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { formatTimestamp, sectionBody } from "./notes";
@@ -540,8 +541,9 @@ export interface SummaryResult {
  * one more call for the one-sentence summary and the review questions. Only the last call
  * streams through `onDelta`; `onProgress` says which part is being read.
  * The notes on a part are judged as they come back (`judgeNotes`): timestamps in another form
- * are rewritten (`normalizeCitations`), and when nothing came back or fewer than MIN_CITED_SHARE
- * of the bullets cite a time, the part is asked for once more (`buildPartRetryMessages`: the
+ * are rewritten (`normalizeCitations`), points without one get the time of the paragraph their
+ * words are in (`citeFromTranscript`), and when nothing came back or fewer than MIN_CITED_SHARE
+ * of the bullets cite a time even so, the part is asked for once more (`buildPartRetryMessages`: the
  * model is shown its answer and told what is missing); the better of the two answers is kept (`betterNotes`), and when that one still
  * falls short the summary says so at its end. A part of a transcript without paragraph markers
  * has nothing to cite and is asked again only when it came back empty.
@@ -575,7 +577,8 @@ export async function summarizeLectureDetailed(
 	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${text}\n\n${leftOutNote(omissions)}` : text);
 	const plan = planSummary(input, cfg.numCtx);
 	if (plan.mode === "single") {
-		const text = await chat(buildSummaryMessages(input, cfg.numCtx), true);
+		const answer = stripOuterFence(await chat(buildSummaryMessages(input, cfg.numCtx), true));
+		const text = input.source === "notes" ? answer : withTimes(answer, input.transcript);
 		return { text: withNote(text, plan.omissions), calls, parts: 1, omissions: plan.omissions, partNotes: [], askedAgain: [] };
 	}
 	const count = plan.parts.length;
@@ -587,7 +590,7 @@ export async function summarizeLectureDetailed(
 		if (!part) continue;
 		const progress = { step: "part" as const, part: i + 1, parts: count, fromSec: part.fromSec, toSec: part.toSec };
 		const ask = async (messages: ChatMessage[]): Promise<string> => {
-			const text = normalizeCitations(stripOuterFence(await chat(messages, false)), part.text);
+			const text = withTimes(stripOuterFence(await chat(messages, false)), part.text);
 			// Headings with nothing under them are no notes: nothing of them would reach the summary.
 			return judgeNotes(text).items === 0 ? "" : text;
 		};
@@ -632,6 +635,11 @@ export async function summarizeLectureDetailed(
 	onProgress?.({ step: "merge", part: count, parts: count, fromSec: plan.parts[0]?.fromSec ?? null, toSec: last?.toSec ?? null });
 	const written = await chat(buildMergeMessages(input, plan.parts, view), true);
 	return { text: withNote(assembleSummary(written, body, kind), omissions), calls, parts: count, omissions, partNotes, askedAgain };
+}
+
+/** The model's timestamps in the form the plugin reads, and a time for the points it gave none. */
+function withTimes(text: string, transcript: string): string {
+	return citeFromTranscript(normalizeCitations(text, transcript), transcript).text;
 }
 
 /** `summarizeLectureDetailed`, returning only the summary text. */

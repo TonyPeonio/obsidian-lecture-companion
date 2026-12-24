@@ -149,7 +149,8 @@ export class OllamaClient implements ChatClient {
 
 	/**
 	 * Downloads a model (`ollama pull`), reporting progress (0..1, or -1 while Ollama is not
-	 * downloading, e.g. verifying). Needs streaming, so it uses fetch only.
+	 * downloading, e.g. verifying). Needs streaming, so it uses fetch only. Ollama reports thousands
+	 * of times a second on a quick connection; what is passed on is a new status or a new percent.
 	 */
 	async pull(model: string, onProgress?: (status: string, fraction: number) => void, signal?: AbortSignal): Promise<void> {
 		let response: Response;
@@ -161,16 +162,21 @@ export class OllamaClient implements ChatClient {
 		}
 		if (!response.ok) throw new OllamaError(extractError(await response.text(), response.status), response.status);
 		if (!response.body) throw new OllamaError("Ollama returned an empty response body");
+		let last = "";
 		for await (const chunk of ndjson(response.body, signal)) {
 			if (chunk.error) throw new OllamaError(typeof chunk.error === "string" ? chunk.error : JSON.stringify(chunk.error));
 			const total = Number(chunk.total ?? 0);
-			const done = Number(chunk.completed ?? 0);
-			onProgress?.(typeof chunk.status === "string" ? chunk.status : "", total > 0 ? done / total : -1);
+			const fraction = total > 0 ? Number(chunk.completed ?? 0) / total : -1;
+			const status = typeof chunk.status === "string" ? chunk.status : "";
+			const now = `${status} ${Math.floor(fraction * 100)}`;
+			if (now !== last) onProgress?.(status, fraction);
+			last = now;
 		}
 	}
 
 	private unreachable(err: unknown): OllamaError {
-		return new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? Start it with \`ollama serve\`. (${(err as Error).message})`, undefined, true);
+		const why = (err as Error).message;
+		return new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? Start it with \`ollama serve\`.${why ? ` (${why})` : ""}`, undefined, true);
 	}
 
 	/** Adds the fixing command to the errors a user can act on. */

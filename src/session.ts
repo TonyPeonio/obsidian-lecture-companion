@@ -1082,6 +1082,13 @@ export class LectureSession {
 		const series = meta?.course ?? (target === this.target && this.course ? this.course : await this.plugin.seriesOfNote(target.path));
 		const kind = this.plugin.noteKind(series);
 		const date = meta?.date ?? (target === this.target && this.date ? this.date : (/(\d{4}-\d{2}-\d{2})/.exec(target.parentHeading ?? target.path)?.[1] ?? toISODate()));
+		// Until the first word a model on this computer says nothing, for minutes where there is no
+		// graphics card (qwen3.5:4b on 4 threads: about a minute for each ten minutes of lecture).
+		const reading = t(settings.llmProvider === "ollama" ? "panel.modelReadsHere" : "panel.modelReads");
+		if (!background) {
+			this.summaryProgress = reading;
+			this.emit();
+		}
 		const result = await summarizeLectureDetailed(
 			client,
 			{
@@ -1102,6 +1109,10 @@ export class LectureSession {
 			},
 			(delta) => {
 				if (background) return;
+				if (this.summaryProgress === reading) {
+					this.summaryProgress = "";
+					this.emit();
+				}
 				this.summary += delta;
 				for (const l of this.summaryListeners) l(delta);
 			},

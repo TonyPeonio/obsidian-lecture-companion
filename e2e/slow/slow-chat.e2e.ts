@@ -10,9 +10,9 @@ const SILENT_MS = 330_000;
 type Plugin = { settings: Record<string, unknown>; createSample(): Promise<void> };
 type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
 
-describe("a chat model that thinks for minutes", function () {
-	it("writes the summary when the first word comes after five and a half minutes", async function () {
-		this.timeout(SILENT_MS * 2 + 120_000);
+describe("a chat model that thinks for minutes", () => {
+	// The time limit is on the command line: the runner does not heed one that is set here.
+	it("writes the summary when the first word comes after five and a half minutes", async () => {
 		const log: string[] = [];
 		const began = Date.now();
 		const at = (): string => `${((Date.now() - began) / 1000).toFixed(0)} s`;

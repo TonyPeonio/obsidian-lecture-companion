@@ -22,6 +22,7 @@ import { checkSummary } from "../src/core/faithfulness";
 import { hasOllama } from "../src/core/local-setup";
 import { transcriptToMarkdown } from "../src/core/notes";
 import { OllamaClient } from "../src/core/ollama";
+import { judgeNotes } from "../src/core/sectioned";
 import { summarizeLectureDetailed } from "../src/core/summarize";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { recommendModels } from "../src/core/hardware";
@@ -260,10 +261,13 @@ async function chat(lengths: number[]): Promise<void> {
 		let first = 0;
 		const result = await summarizeLectureDetailed(client, { model: rec.chatModel, numCtx: DEFAULT_SETTINGS.numCtx, temperature: 0.2, think: false }, { course: "Algorithms", date: "2026-12-24", transcript, kind: "lecture" }, () => (first ||= Date.now()));
 		const check = checkSummary(result.text, transcript);
+		// The review questions have none.
+		const judged = judgeNotes(result.text.split("### Questions to review")[0] ?? "");
 		const sec = (ms: number): string => (ms / 1000).toFixed(0);
-		note(`- A lecture of ${minutes} min (${transcript.length} characters): the first word after ${first ? sec(first - start) : "-"} s, the summary after ${sec(Date.now() - start)} s, ${result.calls} call(s), ${result.text.length} characters, ${check.supported} of ${check.citations} times supported by the transcript`);
+		note(`- A lecture of ${minutes} min (${transcript.length} characters): the first word after ${first ? sec(first - start) : "-"} s, the summary after ${sec(Date.now() - start)} s, ${result.calls} call(s), ${result.text.length} characters, ${judged.cited} of ${judged.items} points have a time, ${check.supported} of ${check.citations} times supported by the transcript`);
 		console.log(result.text);
 		if (!result.text.trim()) fail("the summary is empty");
+		if (judged.cited < judged.items / 2) fail("most points of the summary have no time to click");
 	}
 }
 

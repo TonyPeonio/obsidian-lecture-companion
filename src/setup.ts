@@ -7,10 +7,11 @@ import { findModel, formatBytes, isModelInstalled } from "./core/whisper/models"
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { LMS_LABELS } from "./core/lms";
+import { isThisComputer } from "./core/providers";
 import { hostOf } from "./core/whisper/speech-api";
-import { fasterModel, keepsUp, offeredModel } from "./core/whisper/speed";
+import { fasterModel, keepsUp, offeredModel, processorOf } from "./core/whisper/speed";
 import { HostedSetupModal } from "./hosted-setup";
-import { SETUP_STEPS, type SetupStep } from "./core/local-setup";
+import { hasOllama, SETUP_STEPS, type SetupStep } from "./core/local-setup";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
 import { t } from "./i18n";
@@ -265,7 +266,7 @@ export class SetupModal extends Modal {
 		if (s.remoteWhisperUrl) return this.set("model", "ok", "The remote server has its own model.");
 		const entry = findModel(s.whisperModel);
 		const { rec } = await machineRecommendation();
-		const suggested = offeredModel(s.whisperModel, rec.whisperModel, this.plugin.whisperSpeeds, process.arch === "arm64" && process.platform !== "darwin");
+		const suggested = offeredModel(s.whisperModel, rec.whisperModel, this.plugin.whisperSpeeds, processorOf(process.platform, process.arch));
 		const sec = this.plugin.whisperSpeeds[s.whisperModel];
 		const useRec = suggested ? [{ label: t("setup.use", { model: suggested }), cta: sec !== undefined && !keepsUp(sec), run: async () => {
 			s.whisperModel = suggested;
@@ -275,8 +276,8 @@ export class SetupModal extends Modal {
 		} }] : [];
 		if (!entry) return this.set("model", "missing", `Unknown model "${s.whisperModel}".`, useRec);
 		if (await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps())) {
-			const text = sec === undefined ? "setup.modelInstalled" : keepsUp(sec) ? "setup.modelTested" : fasterModel(entry.id) ? "setup.modelSlow" : "setup.modelSlowest";
-			return this.set("model", "ok", t(text, { model: entry.id, sec: String(sec ?? "") }), [{ label: t("setup.test"), run: (btn: HTMLButtonElement) => this.testModel(btn) }, ...useRec]);
+			const text = sec === undefined ? "setup.modelInstalled" : keepsUp(sec) ? (suggested ? "setup.modelRoom" : "setup.modelTested") : fasterModel(entry.id) ? "setup.modelSlow" : "setup.modelSlowest";
+			return this.set("model", "ok", t(text, { model: entry.id, sec: String(sec ?? ""), better: suggested ?? "" }), [{ label: t("setup.test"), run: (btn: HTMLButtonElement) => this.testModel(btn) }, ...useRec]);
 		}
 		this.set("model", "missing", t("setup.modelMissing", { model: entry.id, size: formatBytes(entry.bytes) }), [
 			{
@@ -321,8 +322,10 @@ export class SetupModal extends Modal {
 		try {
 			await Promise.race([client.version(), new Promise((_, reject) => window.setTimeout(() => reject(new Error("timed out")), 4000))]);
 		} catch {
-			this.set("chat", "missing", t("setup.chatUnreachable", { name, url: client.baseUrl }), [
-				...(ollama ? [{ label: t("setup.getOllama"), cta: true, run: () => window.open("https://ollama.com/download") }] : []),
+			// Installed and only not started (after a restart, say): there is nothing to download then.
+			const stopped = ollama && isThisComputer(client.baseUrl) && (await hasOllama(nodeLocateDeps()).catch(() => false));
+			this.set("chat", "missing", stopped ? t("setup.chatStopped") : t("setup.chatUnreachable", { name, url: client.baseUrl }), [
+				...(ollama && !stopped ? [{ label: t("setup.getOllama"), cta: true, run: () => window.open("https://ollama.com/download") }] : []),
 				{ label: t("setup.retry"), run: () => this.checkChat() },
 			]);
 			this.set("chatModel", "missing", "Needs the chat model server first.");

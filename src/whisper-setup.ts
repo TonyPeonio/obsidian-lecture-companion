@@ -9,7 +9,7 @@ import { runProblem, type RunProblem } from "./core/whisper/run-check";
 import { nodeDownloadDeps, nodeLocateDeps, runWindowsInstaller, tryRun } from "./node/deps";
 import { recommendModels, type HardwareInfo, type Recommendation } from "./core/hardware";
 import { cpuCount, defaultThreads, detectGpu, ramGb } from "./node/deps";
-import { fasterModel, keepsUp, suggestedModel, testClip } from "./core/whisper/speed";
+import { fasterModel, keepsUp, offeredModel, processorOf, suggestedModel, testClip } from "./core/whisper/speed";
 import { sendWav } from "./speech";
 import { LcNotice as Notice, logError } from "./report-modal";
 import { DEFAULT_SETTINGS } from "./settings";
@@ -164,8 +164,9 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 		ended: ({ speech, chat }) => {
 			const sec = elsewhere() ? undefined : plugin.whisperSpeeds[s.whisperModel];
 			const slow = speech && sec !== undefined && !keepsUp(sec) && fasterModel(s.whisperModel) !== null;
+			const better = speech && sec !== undefined && keepsUp(sec) ? offeredModel(s.whisperModel, s.whisperModel, plugin.whisperSpeeds, processorOf(process.platform, process.arch)) : null;
 			const done = t(speech && chat ? "notice.setupDone" : speech ? "notice.setupSpeech" : "notice.setupUnfinished");
-			new Notice(slow ? `${done} ${t("notice.setupSlow", { model: s.whisperModel })}` : done, 15_000);
+			new Notice(slow ? `${done} ${t("notice.setupSlow", { model: s.whisperModel })}` : better ? `${done} ${t("notice.setupRoom", { model: better })}` : done, 15_000);
 		},
 		log: (message) => logError(message),
 	});

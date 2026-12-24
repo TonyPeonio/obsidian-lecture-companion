@@ -40,10 +40,28 @@ export function suggestedModel(recommended: string, speeds: Record<string, numbe
 /** The quickest of the large models on every processor that was measured. */
 const EIGHT_BIT = "large-v3-turbo-q8_0";
 
+/** What the models' speeds compare like: on Apple silicon the graphics part does the work, on the others the processor. */
+export type Processor = "apple" | "arm" | "x64";
+
+export function processorOf(platform: string, arch: string): Processor {
+	return arch !== "arm64" ? "x64" : platform === "darwin" ? "apple" : "arm";
+}
+
 /** How many times as long the other large models take at least, measured in CI: 1.35 to 1.6 on Intel and AMD; on ARM 1.1 or 3 (5-bit), 2.5 or 9 (full). */
-function eightBitGain(model: string, arm: boolean): number {
-	if (!arm) return 1.3;
+function eightBitGain(model: string, processor: Processor): number {
+	if (processor === "apple") return 1;
+	if (processor === "x64") return 1.3;
 	return model.includes("q5") ? 1.1 : 2.4;
+}
+
+/**
+ * How long a request to a large model takes at most where a small one takes `sec`. Measured in CI
+ * (docs/measured.md): the 8-bit one 4.2 to 6 times as long, on Apple silicon twice as long; the
+ * full one 1.6 times as long as that, on ARM 9 times.
+ */
+function largeAtMost(model: string, sec: number, processor: Processor): number {
+	const eightBit = sec * (processor === "apple" ? 2.5 : 6);
+	return model === EIGHT_BIT ? eightBit : eightBit * (processor === "arm" ? 9.5 : 1.6);
 }
 
 /** The large and medium models read the sound in about equally slowly; what sets them apart is how they write it down. */
@@ -55,15 +73,19 @@ function sizeClass(model: string): number {
  * The model the checklist offers in place of the one in use, or null. What was measured counts for
  * more than what the processor suggests: a model that keeps up is not to be given up for a smaller
  * one, and one that does not is not to be changed for another of its size that nobody has timed,
- * except for the 8-bit one where that is quick enough. `arm`: an ARM processor that is not Apple's.
+ * except for the 8-bit one where that is quick enough. A small model that leaves room is changed
+ * for a large one, which makes fewer mistakes, where that one keeps up by the measured ratios.
  */
-export function offeredModel(current: string, recommended: string, speeds: Record<string, number>, arm = false): string | null {
+export function offeredModel(current: string, recommended: string, speeds: Record<string, number>, processor: Processor = "x64"): string | null {
 	const sec = speeds[current];
 	const suggested = suggestedModel(recommended, speeds);
 	if (sec === undefined) return suggested === current ? null : suggested;
-	if (keepsUp(sec)) return sizeClass(suggested) > sizeClass(current) ? suggested : null;
+	if (keepsUp(sec)) {
+		if (sizeClass(current) === 1) return [suggested, EIGHT_BIT].find((m) => sizeClass(m) === 2 && keepsUp(speeds[m] ?? largeAtMost(m, sec, processor))) ?? null;
+		return sizeClass(suggested) > sizeClass(current) ? suggested : null;
+	}
 	if (/^large/.test(current) && current !== EIGHT_BIT) {
-		const eightBit = speeds[EIGHT_BIT] ?? sec / eightBitGain(current, arm);
+		const eightBit = speeds[EIGHT_BIT] ?? sec / eightBitGain(current, processor);
 		if (keepsUp(eightBit)) return EIGHT_BIT;
 	}
 	const timed = speeds[suggested];

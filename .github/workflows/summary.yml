@@ -10,6 +10,7 @@ on:
     paths:
       - ".github/workflows/summary.yml"
       - "e2e/slow/**"
+      - "src/core/cite.ts"
       - "src/core/local-setup.ts"
       - "src/core/ollama.ts"
   workflow_dispatch:
@@ -55,7 +56,11 @@ jobs:
           nohup /Applications/Ollama.app/Contents/Resources/ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
       - name: Install Ollama (Linux)
         if: runner.os == 'Linux'
-        run: curl -fsSL https://ollama.com/install.sh | sh
+        # Where there is no systemd to start it, it is started by hand.
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          sleep 3
+          curl -s -m 3 http://localhost:11434/api/version || (nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &)
       - name: Find it, download the suggested model, summarize a lecture
         run: node .e2e/setup-check.cjs chat ${{ matrix.minutes }}
   # The page inside Obsidian is a browser, and browsers give up on answers that take too long to begin.
@@ -75,4 +80,4 @@ jobs:
           key: obsidian-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: node esbuild.config.mjs production
       - name: A summary whose first word takes five and a half minutes
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts --spec ./e2e/slow/slow-chat.e2e.ts
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts --spec ./e2e/slow/slow-chat.e2e.ts --mochaOpts.timeout 840000
