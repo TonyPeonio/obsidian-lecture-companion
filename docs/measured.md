@@ -78,3 +78,54 @@ The same workflow checks the probability that nobody speaks, which decides about
 (0.6 is the limit). As 0.9.1 asked, the same quiet voice got 0.05 or less at the start and 0.76 after
 a stretch with only a fan (`base`; `small-q8_0`: 0.01 and 0.83): it got the fan's number. As 0.10.0
 asks, the voice gets 0.05 and the fan 0.76 whatever came before.
+
+## Joined audio and accuracy (0.11.0)
+
+On a computer that is behind, 0.10.0 and later send the pieces of sound that wait as one request of up
+to 28 seconds. `.github/workflows/accuracy.yml` transcribes the benchmark's lectures twice on the same
+machine, with every piece on its own and joined as far as possible, with the course vocabulary on. One
+run each, Linux, 4 logical CPUs.
+
+| 18 recordings, about 9,900 words | `large-v3-turbo-q8_0` | `small-q8_0` |
+|---|---|---|
+| Requests: single / joined | 330 / 208 | 330 / 208 |
+| Wrong, missing or added words | 160 / 127 | 136 / 140 |
+| Word error rate | 1.61% / 1.28% | 1.37% / 1.42% |
+| Technical terms written correctly, of 967 | 947 / 947 | 936 / 934 |
+
+So joining does not cost accuracy here. Where a lecture has no pauses, or noise covers them, the pieces
+are close to 20 seconds long already and are not joined; the difference comes from the other
+recordings, where joining takes a third to a half of the requests. Half of the gain of the large model
+is one quiet recording to which it had added 15 words, so do not expect that much elsewhere.
+
+**Small or large?** Sent piece by piece, the small model made 136 errors and the large one 160: on
+clean, synthetic English the larger model is no better. In loud noise (5 dB) it is: 30 errors against
+49. OpenAI's own figures on real recordings ([paper](https://arxiv.org/abs/2212.04356), full-precision
+`small` and `large-v2`) are clearer: 22.3% against 19.6% on interviews with speakers of African
+American English, 11.1% against 9.7% on earnings calls, and 10.2% against 4.5% on German sentences
+read aloud. That is why the checklist offers the large model where it keeps up, and says what it is
+better at.
+
+## Summaries on a computer without a graphics card (0.11.0)
+
+`.github/workflows/summary.yml` installs Ollama on five clean GitHub machines, downloads the chat model
+the setup suggests there and summarizes the benchmark's lecture scripts as a transcript of 10 and of 50
+minutes. One run for each figure; the machines are virtual and small.
+
+| Machine | Suggested model | 10 minutes: first word / whole summary | 50 minutes |
+|---|---|---|---|
+| macOS, virtual M1, 7 GB | `qwen3.5:2b` | 29 s / 100 s | 67 s / 192 s |
+| Windows, x64, 4 logical CPUs, 16 GB | `qwen3.5:4b` | 75 s / 243 s | 134 s / 435 s |
+| Linux, x64, 4 logical CPUs, 15 GB | `qwen3.5:4b` | 41 s / 292 s | 210 s / 667 s |
+| Linux, ARM, 4 CPUs, 16 GB | `qwen3.5:4b` | 78 s / 229 s | 666 s / 921 s |
+| Windows, ARM, 4 CPUs, 16 GB | `qwen3.5:4b` | 189 s / 416 s | 826 s / 1097 s |
+
+A test in a real Obsidian waits twelve minutes for the first word and gets the summary from the one request.
+
+**Times.** `qwen3.5:2b` gave none of the 90 points of its first two summaries a time (in a later run it
+did so for the key points). From the transcript the plugin finds one for 77 of them. To see whether it
+finds the right one, the times `qwen3.5:4b` had written in four ten-minute summaries were taken out and
+looked up again: 183 of 184 were found, 147 in the paragraph the model had cited and 36 in the one next
+to it. In six summaries by `qwen3.5:4b`, 293 of 316 times pointed at a stretch that shares a
+word with the point. The other 23 were replaced, and read one by one: each now names the paragraph the
+point is about.

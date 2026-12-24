@@ -285,7 +285,7 @@ class World {
 		baseUrl: "http://127.0.0.1:2",
 		version: async () => "fake",
 		listModels: async () => [],
-		chat: async (req: { signal?: AbortSignal; messages?: { content: string }[] }): Promise<string> => {
+		chat: async (req: { signal?: AbortSignal; messages?: { content: string }[]; onDelta?: (text: string) => void }): Promise<string> => {
 			this.chats++;
 			this.chatAsked.push((req.messages ?? []).map((m) => m.content).join("\n"));
 			const n = this.chats;
@@ -311,7 +311,10 @@ class World {
 					};
 					if (req.signal?.aborted) cancelled();
 					req.signal?.addEventListener("abort", cancelled);
-					this.chat(n).then(resolve, reject);
+					this.chat(n).then((text) => {
+						req.onDelta?.(text);
+						resolve(text);
+					}, reject);
 				});
 			} finally {
 				left();
@@ -855,6 +858,20 @@ describe("LectureSession: recording on a low battery", () => {
 		expect(world.waiting()).toEqual([]);
 		session.reset();
 		expect(session.audioOnly).toBeNull();
+	});
+
+	it("says that the model is reading until its first word", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		world.notes.set(NOTE, `## Summary\n\n_No summary yet._\n\n## Transcript\n\n${WHOLE}\n`);
+		const said: string[] = [];
+		world.chat = async () => {
+			said.push(session.summaryProgress);
+			return "### In one sentence\nA lecture about cells.";
+		};
+		session.onSummaryDelta(() => said.push(session.summaryProgress));
+		await session.summarize({ path: NOTE }, { course: "Bio", date: "2026-11-18" });
+		expect(said).toEqual([expect.stringContaining("is reading the lecture"), ""]);
 	});
 
 	it("what the user starts by hand is not held back: Summarize at 20% writes the summary", async () => {
