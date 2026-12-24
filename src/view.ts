@@ -1,4 +1,4 @@
-import { type App, ItemView, MarkdownRenderer, Modal, setIcon, type WorkspaceLeaf } from "obsidian";
+import { type App, ItemView, MarkdownRenderer, Menu, Modal, setIcon, type WorkspaceLeaf } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
 import type { TranscriptSegment } from "./core/audio/pipeline";
 import { formatTimestamp, SECTION_MY_NOTES, toISODate } from "./core/notes";
@@ -13,6 +13,9 @@ import type { ServerState } from "./core/whisper/server";
 import { locateWhisperServer } from "./core/whisper/locate";
 import { nodeLocateDeps } from "./node/deps";
 import { t } from "./i18n";
+import { CaptionsModal, type CaptionsChoice } from "./captions-modal";
+import { isCaptionFile, parseCaptions } from "./core/captions";
+import { speechUrl } from "./speech";
 import { noteButtons, type NoteBlock } from "./core/panel-state";
 import type { NoteTarget } from "./vault";
 
@@ -30,10 +33,9 @@ export class LectureView extends ItemView {
 	private pauseBtn!: HTMLButtonElement;
 	private stopBtn!: HTMLButtonElement;
 	private newBtn!: HTMLButtonElement;
-	private fileBtn!: HTMLButtonElement;
-	private pasteBtn!: HTMLButtonElement;
-	private noteBtn!: HTMLButtonElement;
-	private urlBtn!: HTMLButtonElement;
+	private importBtn!: HTMLButtonElement;
+	/** The speech address when the setup hint was last decided. */
+	private speechUrlSeen = "";
 	private pullBtn!: HTMLButtonElement;
 	private summarizeBtn!: HTMLButtonElement;
 	private openNoteBtn!: HTMLButtonElement;
@@ -129,20 +131,19 @@ export class LectureView extends ItemView {
 		});
 
 		const buttons = bar.createDiv({ cls: "lc-buttons", attr: { role: "toolbar", "aria-label": t("panel.title") } });
-		this.recordBtn = iconButton(buttons, "mic", t("panel.record"), () => void this.startRecording());
+		this.recordBtn = labelButton(buttons, "mic", t("panel.recordShort"), t("panel.record"), () => void this.startRecording());
 		this.recordBtn.addClass("mod-cta");
 		this.pauseBtn = iconButton(buttons, "pause", t("panel.pause"), () => this.togglePause());
-		this.stopBtn = iconButton(buttons, "square", t("panel.stop"), () => void this.stopRecording());
+		this.stopBtn = labelButton(buttons, "square", t("panel.stopShort"), t("panel.stop"), () => void this.stopRecording());
 		this.importantBtn = iconButton(buttons, "star", t("panel.important"), () => this.plugin.markMoment("important"));
 		this.confusingBtn = iconButton(buttons, "help-circle", t("panel.confusing"), () => this.plugin.markMoment("confusing"));
 		this.catchUpBtn = iconButton(buttons, "history", t("panel.catchUp"), () => void this.catchUp());
 		this.newBtn = iconButton(buttons, "file-plus", t("panel.new"), () => this.newRecording());
-		this.fileInput = root.createEl("input", { type: "file", cls: "lc-file-input", attr: { accept: "audio/*,video/*,.webm,.m4a,.mp3,.wav,.ogg,.opus,.flac,.aac,.mp4" } });
+		this.fileInput = root.createEl("input", { type: "file", cls: "lc-file-input", attr: { accept: "audio/*,video/*,.webm,.m4a,.mp3,.wav,.ogg,.opus,.flac,.aac,.mp4,.vtt,.srt,.sbv" } });
 		this.fileInput.addEventListener("change", () => void this.transcribeChosenFile());
-		this.fileBtn = iconButton(buttons, "file-audio", t("panel.file"), () => this.pickAudioFile());
-		this.urlBtn = iconButton(buttons, "link", t("panel.url"), () => this.pickUrl());
-		this.pasteBtn = iconButton(buttons, "clipboard-paste", t("panel.paste"), () => void this.pasteNotes());
-		this.noteBtn = iconButton(buttons, "file-input", t("panel.importNote"), () => void this.plugin.importActiveNote());
+		// Everything that makes a lecture note from something that exists already, by name in one menu.
+		this.importBtn = labelButton(buttons, "folder-input", t("panel.import"), t("panel.importHint"), () => this.showImportMenu());
+		this.importBtn.setAttribute("aria-haspopup", "menu");
 		this.pullBtn = iconButton(buttons, "download", t("panel.pull"), () => void this.pullSlides());
 		this.summarizeBtn = iconButton(buttons, "sparkles", t("panel.summarize"), () => void this.summarize());
 		this.summarizeBtn.addClass("lc-summarize");
@@ -325,6 +326,9 @@ export class LectureView extends ItemView {
 	refresh(): void {
 		this.queueDirty = true;
 		if (this.batteryEl) this.render();
+		// The settings may say now that speech goes to a service (or no longer). Only then: the check
+		// looks for files, and this is called at every step of the waiting list.
+		if (this.setupHint && this.speechUrlSeen !== speechUrl(this.plugin.settings)) void this.checkSetup();
 	}
 
 	/** Unfolds the list of waiting lectures and brings it into view ("Show lectures waiting for battery"). */
@@ -465,11 +469,55 @@ export class LectureView extends ItemView {
 		this.plugin.askAboutLecture(target.path);
 	}
 
-	/** Shows the setup hint while whisper.cpp is missing (and no remote server is set). */
+	/** Shows the setup hint while whisper.cpp is missing (and speech is not sent to a server or a service). */
 	async checkSetup(): Promise<void> {
 		const s = this.plugin.settings;
-		const ok = !!s.remoteWhisperUrl || !!(await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps()).catch(() => null));
+		this.speechUrlSeen = speechUrl(s);
+		const ok = !!speechUrl(s) || !!(await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps()).catch(() => null));
 		this.setupHint.toggleClass("is-hidden", ok);
+	}
+
+	private showImportMenu(): void {
+		const menu = new Menu();
+		const add = (icon: string, title: string, run: () => void): void => {
+			menu.addItem((item) => item.setIcon(icon).setTitle(title).onClick(run));
+		};
+		add("file-audio", t("panel.file"), () => this.pickAudioFile());
+		add("captions", t("panel.captions"), () => this.pickCaptions());
+		add("link", t("panel.url"), () => this.pickUrl());
+		menu.addSeparator();
+		add("clipboard-paste", t("panel.paste"), () => void this.pasteNotes());
+		add("file-input", t("panel.importNote"), () => void this.plugin.importActiveNote());
+		const at = this.importBtn.getBoundingClientRect();
+		menu.showAtPosition({ x: at.left, y: at.bottom + 4 }, this.importBtn.ownerDocument);
+	}
+
+	/** Asks for captions or a transcript (a file or pasted text) and makes the lecture note from it. */
+	pickCaptions(): void {
+		if (this.plugin.session.isBusy) {
+			new Notice(t("notice.sessionBusy"));
+			return;
+		}
+		if (!this.courseOrAsk()) return;
+		new CaptionsModal(this.app, (choice) => void this.importCaptions(choice)).open();
+	}
+
+	private async importCaptions(choice: CaptionsChoice): Promise<void> {
+		const course = this.courseOrAsk();
+		if (!course) return;
+		if (this.plugin.session.isBusy) {
+			new Notice(t("notice.sessionBusy"));
+			return;
+		}
+		this.plugin.session.reset();
+		this.rebuildTranscript();
+		try {
+			await this.applyMeeting(course);
+			const target = await this.plugin.importCaptions(course, this.dateInput.value || toISODate(), choice.captions.segments, choice.video);
+			if (target) new Notice(t("notice.captionsWritten", { path: target.path }));
+		} catch (err) {
+			new Notice(t("notice.captionsFailed", { reason: (err as Error).message }), 10_000);
+		}
 	}
 
 	/** Asks for a link to a media file, downloads it and transcribes it like a picked file. */
@@ -505,7 +553,7 @@ export class LectureView extends ItemView {
 			});
 		} catch (err) {
 			notice.hide();
-			new Notice(`Could not transcribe the link: ${(err as Error).message}`, 10_000);
+			this.plugin.sayEnded(err as Error, `Could not transcribe the link: ${(err as Error).message}`);
 		}
 	}
 
@@ -530,6 +578,12 @@ export class LectureView extends ItemView {
 			this.courseInput.focus();
 			return;
 		}
+		if (isCaptionFile(file.name)) {
+			const captions = parseCaptions(await file.text());
+			if (captions) await this.importCaptions({ captions, video: "" });
+			else new Notice(t("captions.none"), 8000);
+			return;
+		}
 		this.rebuildTranscript();
 		const notice = new Notice(`Decoding ${file.name}…`, 0);
 		try {
@@ -544,7 +598,7 @@ export class LectureView extends ItemView {
 			});
 		} catch (err) {
 			notice.hide();
-			new Notice(`Could not transcribe ${file.name}: ${(err as Error).message}`, 10_000);
+			this.plugin.sayEnded(err as Error, `Could not transcribe ${file.name}: ${(err as Error).message}`);
 		}
 	}
 
@@ -556,6 +610,14 @@ export class LectureView extends ItemView {
 		}
 		const text = await new PasteModal(this.app).ask();
 		if (!text) return;
+		// A transcript with times (YouTube's "Show transcript", a caption file's text) belongs under
+		// Transcript, where its times can be cited.
+		const captions = this.courseInput.value.trim() ? parseCaptions(text, true) : null;
+		if (captions) {
+			new Notice(t("notice.pastedTranscript"), 8000);
+			await this.importCaptions({ captions, video: "" });
+			return;
+		}
 		await this.plugin.importText(text, {
 			sourceName: "pasted notes",
 			course: this.courseInput.value.trim(),
@@ -598,7 +660,7 @@ export class LectureView extends ItemView {
 			const target = await this.plugin.session.stop();
 			if (target) new Notice(`Lecture note written: ${target.path}`);
 		} catch (err) {
-			new Notice(`Stop failed: ${(err as Error).message}`, 8000);
+			this.plugin.sayEnded(err as Error, `Stop failed: ${(err as Error).message}`);
 		}
 	}
 
@@ -642,10 +704,7 @@ export class LectureView extends ItemView {
 
 		this.recordBtn.toggleClass("is-hidden", live || session.status === "summarizing");
 		this.newBtn.toggleClass("is-hidden", !(session.status === "done" || session.status === "error"));
-		this.fileBtn.toggleClass("is-hidden", live || session.status === "summarizing");
-		this.pasteBtn.toggleClass("is-hidden", live || session.status === "summarizing");
-		this.noteBtn.toggleClass("is-hidden", live || session.status === "summarizing");
-		this.urlBtn.toggleClass("is-hidden", live || session.status === "summarizing");
+		this.importBtn.toggleClass("is-hidden", live || session.status === "summarizing");
 		// Without a course site there is nothing to pull: the button goes away instead of nagging.
 		this.pullBtn.toggleClass("is-hidden", !this.plugin.lms().configured);
 		this.pauseBtn.toggleClass("is-hidden", !(session.status === "recording" || session.status === "paused"));
@@ -672,7 +731,8 @@ export class LectureView extends ItemView {
 		// Only when something they depend on changed: this runs many times a second while recording.
 		if (this.noteButtonsNow() !== this.noteButtonsKey) this.syncNoteButtons();
 
-		this.serverPill.setText(serverLabel(server));
+		// The pill is about the program that turns speech into text: with a speech service there is none.
+		this.serverPill.setText(this.plugin.settings.speechProvider === "api" ? t("server.api") : serverLabel(server));
 		this.serverPill.className = `lc-pill lc-pill-${server.status}`;
 		this.serverPill.setAttribute("aria-label", server.message ?? server.baseUrl ?? "");
 
@@ -888,6 +948,15 @@ function setTextIfChanged(el: HTMLElement, text: string): void {
 function iconButton(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLButtonElement {
 	const btn = parent.createEl("button", { cls: "lc-btn clickable-icon", attr: { "aria-label": label } });
 	setIcon(btn, icon);
+	btn.addEventListener("click", onClick);
+	return btn;
+}
+
+/** A button that says what it does; `hint` is its longer description. */
+function labelButton(parent: HTMLElement, icon: string, text: string, hint: string, onClick: () => void): HTMLButtonElement {
+	const btn = parent.createEl("button", { cls: "lc-btn lc-btn-label", attr: { "aria-label": hint } });
+	setIcon(btn.createSpan({ cls: "lc-btn-icon", attr: { "aria-hidden": "true" } }), icon);
+	btn.createSpan({ text });
 	btn.addEventListener("click", onClick);
 	return btn;
 }

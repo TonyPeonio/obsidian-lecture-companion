@@ -1,0 +1,168 @@
+# Installing Lecture Companion
+
+Install the plugin itself from Obsidian: Settings → Community plugins → Browse → *Lecture
+Companion*. Then open the panel with the microphone in the ribbon; the setup checklist opens the
+first time and does most of what is described here with a click.
+
+Speech can be transcribed in two ways. You can change your mind at any time under Settings →
+Lecture Companion → *Where speech is transcribed*.
+
+| | On this computer | With an API key |
+|---|---|---|
+| Install | whisper.cpp and a Whisper model (1.5 GB for the default one); Ollama and a chat model for summaries | Nothing |
+| Cost | Free | The service charges your account |
+| Works offline | Yes | No |
+| Your audio and transcripts | Stay on your computer | Are sent to the service you choose |
+| Speed | Depends on the computer: good on Apple silicon and NVIDIA cards, fine on most recent laptops | Does not depend on the computer |
+
+## With an API key
+
+1. Run **Setup checklist** (or open Settings → Lecture Companion) and press **Set up with a key**.
+2. Choose the service, paste your key and press **Check the key**. Only the list of models is asked
+   for at this point; no audio is sent.
+3. Keep the suggested models or pick others, read what is sent where, and press **Use this service**.
+
+You can use the service for speech only and keep summaries on Ollama, or the other way round: untick
+the one you do not want.
+
+- **Groq** lists `whisper-large-v3-turbo` at $0.04 per hour of audio
+  ([models and prices](https://console.groq.com/docs/models)). An account can be limited to a number
+  of audio seconds per hour, and the limit in the published table is 30 minutes of audio per hour
+  ([rate limits](https://console.groq.com/docs/rate-limits)), which is too little for a whole
+  lecture. Look at *Settings → Limits* in Groq's console before you rely on it in class.
+- **OpenAI** needs an account with credit. Choose `whisper-1`: it returns a time for every segment.
+  The `gpt-4o-…-transcribe` models return text only, so a paragraph gets the time its chunk began.
+- **Another service or your own server**: anything with the OpenAI speech endpoint
+  (`/v1/audio/transcriptions`), for example [Speaches](https://github.com/speaches-ai/speaches) or
+  [LocalAI](https://localai.io) on a computer at home. An address on your own network keeps the audio
+  there.
+
+When the service cannot be reached during a lecture, or its limit is used up, the recording goes on.
+The lecture goes on the waiting list and the missing stretches are transcribed from the recording
+later (this needs *Keep the audio*, which is on by default).
+
+The key is saved in the plugin's `data.json` inside your vault, like other plugins' settings. Anyone
+you share the vault folder with can read it. It is never part of a problem report.
+
+## On this computer: what you need
+
+Desktop Obsidian (Windows, macOS or Linux). The plugin uses the microphone (or the computer's own
+audio output, see *Remote and recorded lectures*), starts a local process and reads files, which
+mobile Obsidian does not allow.
+
+1. **whisper.cpp** — the `whisper-server` binary. The plugin does not download it (Obsidian's
+   developer policy forbids plugins installing their own dependencies); it finds it on your
+   PATH or in the usual places once you install it. See [Installing whisper.cpp](#installing-whispercpp)
+   below.
+2. **A Whisper model** — downloaded with one click in settings from the official
+   `ggerganov/whisper.cpp` repository on Hugging Face and verified by SHA-256. The default,
+   `large-v3-turbo` (1.5 GB), keeps up with live speech on a modern 8-core laptop CPU and is
+   the most accurate option; `large-v3-turbo-q8_0` (830 MB) is noticeably faster with almost
+   the same accuracy; `small` is for older machines.
+3. **Ollama** with a chat model, for summaries (optional). `ollama pull qwen3.5:9b` is the
+   default. Ollama can run on another machine: set its URL in settings.
+4. **A Canvas access token**, for slides (optional). In Canvas: Account → Settings → Approved
+   Integrations → *New Access Token*. Paste it into the plugin settings.
+
+## Installing whisper.cpp
+
+The plugin looks for `whisper-server` (`whisper-server.exe` on Windows) on your PATH and in
+these folders: `%LOCALAPPDATA%\whisper.cpp`, `~\whisper.cpp`, `C:\whisper.cpp` and the Scoop
+app folder on Windows; `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and
+`~/whisper.cpp/build/bin` elsewhere. Put it anywhere else and paste the full path into
+*Settings → Lecture Companion → whisper-server binary*.
+
+### Windows
+
+**Option A — from inside Obsidian.** Settings → Lecture Companion → *Install whisper.cpp*.
+The plugin checks for an NVIDIA GPU and offers **Install GPU build** (CUDA, 10× faster) or
+**Install CPU build**. Clicking one opens a PowerShell window that runs the same script as
+option B, where you can watch it download the official release, verify the checksum and
+unpack it to `%LOCALAPPDATA%\whisper.cpp`. When it prints *Installed*, click **Detect**. The
+GPU option also adds `-fa` (flash attention) to the server arguments for you.
+
+**Option B — the install script by hand (no package manager needed).** Download
+[`scripts/install-whisper-windows.ps1`](../scripts/install-whisper-windows.ps1) from this
+repository, then run it from a **PowerShell** window (the default when you open Terminal or
+press Win+X):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\install-whisper-windows.ps1"
+```
+
+In a **Command Prompt** (`cmd.exe`) window, write the path as
+`"%USERPROFILE%\Downloads\install-whisper-windows.ps1"` instead. The two shells expand
+variables differently; if you see *"The argument … does not exist"*, you used the other shell's
+form. The script downloads the official `whisper-bin-x64.zip` from the whisper.cpp releases page,
+checks its SHA-256, and unpacks it to `%LOCALAPPDATA%\whisper.cpp`. The last lines print
+`Installed: …\whisper-server.exe` and the program's usage text. Read the script first if you
+like: it is 30 lines.
+
+**Option C — by hand.** Download `whisper-bin-x64.zip` from the
+[whisper.cpp releases page](https://github.com/ggml-org/whisper.cpp/releases) (pick a release
+that lists Windows zip files; the plain `vX.Y.Z` tags have no files, the `bNNNN` build tags do).
+Unzip it, and either move the contents of its `Release` folder to
+`C:\Users\<you>\AppData\Local\whisper.cpp`, or paste the full path of `whisper-server.exe` into
+the plugin's *whisper-server binary* setting.
+
+**Option D — Scoop.** If you already use [Scoop](https://scoop.sh): `scoop install whisper-cpp`.
+If Windows says *"'scoop' is not recognized"*, Scoop is not installed; use option A instead.
+
+**Have an NVIDIA card?** Use the CUDA build; it transcribes 10× faster than the CPU build and
+`large-v3-turbo` runs many times faster than real time. Option A offers it automatically when
+it detects the GPU; with the script, pass `-Cuda` (it downloads the 650 MB
+`whisper-bin-win-cuda-12.4.0-x64.zip`, which bundles the CUDA runtime; any NVIDIA driver from
+2024 or later works):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\install-whisper-windows.ps1" -Cuda
+```
+
+(`"%USERPROFILE%\Downloads\install-whisper-windows.ps1"` in a Command Prompt window.)
+
+Then add `-fa` under *Extra whisper-server arguments* in the plugin settings (flash attention,
+faster on GPUs). If you had the CPU build installed through Scoop, also clear the *whisper-server
+binary* path or set it to `%LOCALAPPDATA%\whisper.cpp\whisper-server.exe`, because the Scoop
+copy is found first.
+
+Things that trip people up:
+
+- **Command Prompt vs PowerShell.** Commands starting with `$` or `Set-ExecutionPolicy` are
+  PowerShell; they fail in Command Prompt with *"is not recognized as an internal or external
+  command"*. The `powershell -File …` line above works in both.
+- **No NVIDIA GPU needed.** The CPU build is the right one for laptops; it uses every core.
+  The `cuda` zips are only for machines with an NVIDIA card and the matching CUDA runtime.
+- **SmartScreen / antivirus** may ask about `whisper-server.exe` the first time it runs. It is
+  the unmodified official build; the script verified its checksum.
+
+### macOS
+
+```
+brew install whisper-cpp
+```
+
+### Linux
+
+Download `whisper-bin-ubuntu-x64.tar.gz` from the releases page, extract it, and copy
+`whisper-server` to `~/.local/bin`; or build from source
+(`cmake -B build && cmake --build build -j`, then the binary is `build/bin/whisper-server`).
+
+### After installing
+
+Settings → Lecture Companion → **Detect** should say `Found: <path>`. Then **Download model**
+(wait for *Installed*) and **Start**; the status line should read `ready · http://127.0.0.1:<port>`.
+
+## Mac (Apple silicon)
+
+Install whisper.cpp with Homebrew (`brew install whisper-cpp`): on M1 and later its build uses the
+GPU through Metal, so even `large-v3-turbo` runs several times faster than real time and keeps up
+live. The plugin finds it in `/opt/homebrew/bin` on its own. The setup checklist counts unified
+memory when it suggests a chat model (about 60% of it is usable by the model). On an Intel Mac the
+Homebrew build runs on the CPU; choose a quantized model (`large-v3-turbo-q5_0`) if it falls behind.
+
+## Mobile
+
+Lecture Companion is desktop-only (`isDesktopOnly`). It starts a local program (whisper-server),
+reads models and runs converters through Node.js, none of which exists in Obsidian mobile, and the
+plugin's code imports those Node modules when it loads. Notes it wrote work on mobile like any
+other notes; clicking a timestamp to play the recording needs the desktop app.

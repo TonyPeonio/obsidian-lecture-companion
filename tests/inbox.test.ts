@@ -1,3 +1,4 @@
+import { CAPTION_EXTENSIONS } from "../src/core/captions";
 import { readFileSync } from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
@@ -68,13 +69,14 @@ describe("which files count", () => {
 		expect(isInboxAudio("Phone/.stversions/rec.m4a", "Phone")).toBe(false);
 	});
 
-	it("lists the extensions the panel's file picker lists", () => {
+	it("lists the audio extensions the panel's file picker lists (which takes caption files too)", () => {
 		const view = readFileSync(path.join(__dirname, "..", "src", "view.ts"), "utf8");
 		const accept = /accept: "([^"]+)"/.exec(view)?.[1] ?? "";
 		const listed = accept
 			.split(",")
 			.filter((part) => part.startsWith("."))
-			.map((part) => part.slice(1));
+			.map((part) => part.slice(1))
+			.filter((ext) => !(CAPTION_EXTENSIONS as readonly string[]).includes(ext));
 		expect(listed.length).toBeGreaterThan(0);
 		expect([...INBOX_AUDIO_EXTENSIONS].sort()).toEqual(listed.sort());
 	});

@@ -1,0 +1,132 @@
+// What a new user meets first, in a real Obsidian: the setup dialog with its two ways, the panel's
+// Import menu, a lecture note made from a pasted transcript, and the short settings list. It also
+// saves pictures of them (e2e-screenshots/, an artifact of the workflow) for the README. No Whisper,
+// no chat model and no service is asked for anything.
+
+import { mkdirSync } from "fs";
+import * as path from "path";
+import { browser, expect } from "@wdio/globals";
+
+const SHOTS = path.resolve("e2e-screenshots");
+type Plugin = { settings: Record<string, unknown>; refreshViews(): void; openSetup(): void; createSample(): Promise<void> };
+type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
+
+async function shot(name: string): Promise<void> {
+	mkdirSync(SHOTS, { recursive: true });
+	await browser.pause(400); // fonts and transitions
+	await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
+}
+
+async function closeModals(): Promise<void> {
+	await browser.execute(() => {
+		for (const button of Array.from(document.querySelectorAll<HTMLElement>(".modal-container .modal-close-button"))) button.click();
+	});
+	await browser.waitUntil(() => browser.execute(() => document.querySelector(".modal-container") === null), { timeout: 10_000, timeoutMsg: "a modal stayed open" });
+}
+
+async function openPanel(): Promise<void> {
+	await browser.executeObsidian(({ app }) => {
+		const settings = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings;
+		settings.setupShown = true;
+		settings.summarizeOnStop = false;
+	});
+	await browser.executeObsidianCommand("lecture-companion:open-panel");
+	await (await browser.$(".lc-root .lc-course")).waitForDisplayed({ timeout: 10_000 });
+	await closeModals();
+}
+
+describe("Lecture Companion for the first time", function () {
+	beforeEach(async function () {
+		await browser.reloadObsidian({ vault: "./e2e/vault" });
+		await closeModals();
+	});
+
+	it("offers the sample and two ways to set it up, and the key dialog switches nothing before the key is checked", async function () {
+		await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].openSetup());
+		const ways = await browser.$(".lc-setup-modal .lc-setup-ways");
+		await ways.waitForDisplayed({ timeout: 10_000 });
+		expect(await browser.$$(".lc-setup-modal .lc-setup-way").length).toBe(2);
+		await shot("setup");
+
+		await (await ways.$("button")).click();
+		const hosted = await browser.$(".lc-hosted-modal");
+		await hosted.waitForDisplayed({ timeout: 10_000 });
+		expect(await (await hosted.$(".modal-button-container .mod-cta")).isEnabled()).toBe(false);
+		expect(await (await hosted.$(".lc-hosted-privacy")).getText()).toContain("api.groq.com");
+		await shot("api-key");
+		await closeModals();
+		const provider = await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings.speechProvider);
+		expect(provider).toBe("whisper");
+	});
+
+	it("makes a lecture note from a transcript pasted through the Import menu, with the video's address", async function () {
+		await openPanel();
+		await (await browser.$(".lc-root .lc-course")).setValue("Algo");
+		await (await browser.$(".lc-root button[aria-haspopup='menu']")).click();
+		const item = await browser.$(".menu .menu-item*=Captions");
+		await item.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the Import menu has no entry for captions" });
+		await shot("import-menu");
+		await item.click();
+		const area = await browser.$("textarea.lc-paste-area");
+		await area.waitForDisplayed({ timeout: 10_000 });
+		await area.setValue("0:00\nToday is about graphs.\n0:07\nA graph has nodes and edges.\n1:05\nThat is all for today.");
+		await (await browser.$(".modal .lc-url-input")).setValue("https://www.youtube.com/watch?v=abc");
+		await (await browser.$(".modal .modal-button-container .mod-cta")).click();
+		const note = async (): Promise<string> =>
+			browser.executeObsidian(({ app }) =>
+				Promise.all(
+					app.vault
+						.getMarkdownFiles()
+						.filter((f) => f.path.startsWith("Courses/Algo/"))
+						.map((f) => app.vault.read(f)),
+				).then((all) => all.find((text) => text.includes("That is all for today.")) ?? ""),
+			);
+		await browser.waitUntil(async () => (await note()).includes("**[1:05]** That is all for today."), { timeout: 20_000, timeoutMsg: "the transcript is not in the lecture note" });
+		await browser.waitUntil(async () => (await note()).includes("youtube.com/watch?v=abc"), { timeout: 10_000, timeoutMsg: "the note does not have the video's address" });
+	});
+
+	it("shows the short settings list, and every setting with Show all settings on", async function () {
+		type Settings = { setting: { open(): void; openTabById(id: string): void; close(): void } };
+		await browser.executeObsidian(({ app }) => {
+			const { setting } = app as unknown as Settings;
+			setting.open();
+			setting.openTabById("lecture-companion");
+		});
+		const visible = (name: string): Promise<boolean> =>
+			browser.execute((n) => Array.from(document.querySelectorAll<HTMLElement>(".setting-item-name")).some((el) => el.textContent === n && el.offsetParent !== null), name);
+		await browser.waitUntil(() => visible("Where speech is transcribed"), { timeout: 10_000, timeoutMsg: "the settings are not shown" });
+		expect(await visible("Threads")).toBe(false);
+		expect(await visible("Speech service key")).toBe(false);
+		await shot("settings");
+		await browser.execute(() => {
+			const row = Array.from(document.querySelectorAll<HTMLElement>(".setting-item")).find((el) => el.querySelector(".setting-item-name")?.textContent === "Show all settings");
+			row?.querySelector<HTMLElement>(".checkbox-container")?.click();
+		});
+		await browser.waitUntil(() => visible("Threads"), { timeout: 10_000, timeoutMsg: "the other settings did not appear" });
+		await browser.executeObsidian(({ app }) => (app as unknown as Settings).setting.close());
+	});
+
+	it("shows the panel beside the sample lecture (for the README's picture)", async function () {
+		await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].createSample());
+		await openPanel();
+		await browser.executeObsidian(({ app }) => {
+			type Segment = { start: number; end: number; text: string };
+			type Live = Plugin & { session: { course: string; status: string; segments: Segment[]; segmentListeners: Set<(s: Segment[]) => void>; emit(): void } };
+			const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Live;
+			const said: Segment[] = [
+				{ start: 0, end: 38, text: "Good morning everyone. Today is about binary search, which is how you find things fast in sorted data." },
+				{ start: 41, end: 110, text: "Let's start with linear search. You check every element in turn until you find the target." },
+				{ start: 118, end: 180, text: "Now the idea of binary search. You compare the target with the middle element." },
+			];
+			plugin.session.course = "Sample course";
+			plugin.session.status = "recording";
+			plugin.session.segments.push(...said);
+			for (const listener of plugin.session.segmentListeners) listener(said);
+			plugin.session.emit();
+			plugin.refreshViews();
+		});
+		await (await browser.$(".lc-root .lc-transcript")).waitForDisplayed({ timeout: 10_000 });
+		expect(await (await browser.$(".lc-root .lc-btn-label*=Stop")).isDisplayed()).toBe(true);
+		await shot("panel");
+	});
+});

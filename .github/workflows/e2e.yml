@@ -1,7 +1,8 @@
 name: E2E (real Obsidian)
 
 # End-to-end tests in a real Obsidian downloaded by wdio-obsidian-service: course-note migration,
-# course rename, clickable timestamps, the sample lecture and importing a note. Separate from the
+# course rename, clickable timestamps, the sample lecture, importing a note, and what a new user
+# meets first (setup, Import menu, settings). Separate from the
 # release gate (CI + Release), so a flaky desktop session never blocks a release.
 
 on:
@@ -32,6 +33,15 @@ jobs:
         run: |
           set -o pipefail
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts 2>&1 | tee e2e.log
+      # Pictures of the setup, the panel and the settings, for the README and for a look at a change.
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: e2e-screenshots/
+          if-no-files-found: ignore
+          retention-days: 14
       # Raw job logs need a GitHub sign-in; annotations are public, so a failure is readable on the run page.
       - name: Report failures as annotations
         if: failure()

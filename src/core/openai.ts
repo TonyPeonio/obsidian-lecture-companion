@@ -65,6 +65,26 @@ export class OpenAiClient implements ChatClient {
 		const url = `${this.baseUrl}/chat/completions`;
 		const body: Record<string, unknown> = { model: req.model, messages: req.messages, stream: true };
 		if (req.options?.temperature !== undefined) body.temperature = req.options.temperature;
+		return this.send(url, body, req, 0);
+	}
+
+	/** One request; a refusal that a changed or a later request gets past is answered with that one. */
+	private async send(url: string, body: Record<string, unknown>, req: ChatRequest, waits: number): Promise<string> {
+		/** What to send instead after this refusal, or null when it stands. */
+		const again = async (status: number, text: string, retryAfter: string | null): Promise<string | null> => {
+			// Reasoning models of hosted services take no temperature but their own.
+			if (status === 400 && body.temperature !== undefined && /temperature/i.test(text)) {
+				const { temperature: _own, ...rest } = body;
+				return this.send(url, rest, req, waits);
+			}
+			// "Too many requests" for a moment: the summary of a long lecture is several requests.
+			const wait = Number(retryAfter ?? "");
+			if (status === 429 && waits < MAX_WAITS && Number.isFinite(wait) && wait <= MAX_WAIT_SEC) {
+				await pause((retryAfter ? wait : 5 * (waits + 1)) * 1000 + 250, req.signal);
+				return this.send(url, body, req, waits + 1);
+			}
+			return null;
+		};
 		let response: Response;
 		try {
 			response = await this.fetchImpl(url, { method: "POST", headers: this.headers(), body: JSON.stringify(body), signal: req.signal });
@@ -72,12 +92,21 @@ export class OpenAiClient implements ChatClient {
 			if (req.signal?.aborted) throw err;
 			if (!this.fallback) throw this.unreachable(err);
 			const r = await this.fallback(url, "POST", JSON.stringify({ ...body, stream: false }), this.headers());
-			if (r.status >= 400) throw new OpenAiError(errorText(r.text, r.status), r.status);
+			if (r.status >= 400) {
+				const retried = await again(r.status, r.text, null);
+				if (retried !== null) return retried;
+				throw new OpenAiError(errorText(r.text, r.status), r.status);
+			}
 			const content = messageContent(parse(r.text));
 			if (content) req.onDelta?.(content);
 			return content;
 		}
-		if (!response.ok) throw new OpenAiError(errorText(await response.text(), response.status), response.status);
+		if (!response.ok) {
+			const refusal = await response.text();
+			const retried = await again(response.status, refusal, response.headers?.get("retry-after") ?? null);
+			if (retried !== null) return retried;
+			throw new OpenAiError(errorText(refusal, response.status), response.status);
+		}
 		if (!response.body) throw new OpenAiError("The server returned an empty response body");
 		let text = "";
 		for await (const event of sse(response.body, req.signal)) {
@@ -97,6 +126,25 @@ export class OpenAiClient implements ChatClient {
 	private unreachable(err: unknown): OpenAiError {
 		return new OpenAiError(`Cannot reach the OpenAI-compatible server at ${this.baseUrl}. Is it running, with its local server started? (${(err as Error).message})`);
 	}
+}
+
+/** "Too many requests" is waited out this often, and only when the service asks for a short wait. */
+const MAX_WAITS = 3;
+const MAX_WAIT_SEC = 60;
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const stop = (): void => {
+			window.clearTimeout(timer);
+			reject(new DOMException("Aborted", "AbortError"));
+		};
+		const timer = window.setTimeout(() => {
+			signal?.removeEventListener("abort", stop);
+			resolve();
+		}, ms);
+		if (signal?.aborted) stop();
+		else signal?.addEventListener("abort", stop, { once: true });
+	});
 }
 
 function parse(text: string): Record<string, unknown> {

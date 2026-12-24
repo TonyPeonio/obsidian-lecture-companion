@@ -3,6 +3,7 @@
 
 import { apiVersion, type App, Modal, Notice, Platform } from "obsidian";
 import { buildReport, issueUrl, LogBuffer, looksLikeError, redact, type RedactOptions } from "./core/report";
+import { hostOf } from "./core/whisper/speech-api";
 import type LectureCompanionPlugin from "./main";
 
 /** The plugin's log (one per Obsidian window); filled by LcNotice and `logError`. */
@@ -48,6 +49,8 @@ export function diagnosticSettings(plugin: Pick<LectureCompanionPlugin, "setting
 		useVad: s.useVad,
 		extraServerArgs: s.extraServerArgs,
 		remoteWhisperUrl: s.remoteWhisperUrl ? "(set)" : "",
+		speechProvider: s.speechProvider,
+		speechApi: s.speechProvider === "api" ? `${hostOf(s.speechApiUrl)}, ${s.speechApiModel}, key ${s.speechApiKey ? "(set)" : "(empty)"}` : "",
 		whisperBinaryPath: s.whisperBinaryPath,
 		audioSource: s.audioSource,
 		keepAudio: s.keepAudio,
@@ -90,7 +93,7 @@ export function redactionFor(plugin: LectureCompanionPlugin): RedactOptions {
 		homeDir = undefined;
 	}
 	const s = plugin.settings;
-	return { vaultPath: adapter.getBasePath?.(), homeDir, secrets: [s.canvasToken, s.moodleToken, s.openaiKey].filter(Boolean) };
+	return { vaultPath: adapter.getBasePath?.(), homeDir, secrets: [s.canvasToken, s.moodleToken, s.openaiKey, s.speechApiKey].filter(Boolean) };
 }
 
 async function statusLines(plugin: LectureCompanionPlugin): Promise<string[]> {

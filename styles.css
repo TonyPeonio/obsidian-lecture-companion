@@ -40,7 +40,19 @@
 
 .lc-buttons {
 	display: flex;
+	flex-wrap: wrap;
 	gap: var(--size-2-2);
+}
+
+/* 0.9.0: Record, Stop and Import say what they are */
+.lc-btn-label {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-2-2);
+}
+
+.lc-btn-icon {
+	display: inline-flex;
 }
 
 .lc-file-input,
@@ -427,6 +439,11 @@
 	margin-bottom: var(--size-4-3);
 }
 
+.lc-import-form.is-hidden,
+.lc-import-form > .is-hidden {
+	display: none;
+}
+
 .lc-import-form > label:first-child,
 .lc-import-form > label:nth-child(odd) {
 	color: var(--text-muted);
@@ -650,18 +667,70 @@
 	max-width: 45%;
 }
 
-.lc-survey {
-	margin-top: var(--size-4-4);
-	padding: var(--size-4-2);
+/* 0.9.0: the sample first, then the two ways to set it up */
+.lc-setup-sample,
+.lc-setup-way,
+.lc-hosted-privacy {
+	padding: var(--size-4-3);
 	border-radius: var(--radius-m);
 	background: var(--background-secondary);
 }
 
-.lc-survey-options {
+.lc-setup-sample {
 	display: flex;
 	flex-wrap: wrap;
-	gap: var(--size-2-2);
-	margin: var(--size-4-2) 0;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-4-2);
+}
+
+.lc-setup-sample > div {
+	flex: 1 1 16em;
+}
+
+.lc-setup-ways {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(15em, 1fr));
+	gap: var(--size-4-3);
+	margin-bottom: var(--size-4-4);
+}
+
+.lc-setup-way {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--size-4-2);
+}
+
+/* 0.9.0: "Set up with an API key" */
+.lc-hosted-key {
+	display: flex;
+	gap: var(--size-4-2);
+}
+
+.lc-hosted-key > input {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.lc-hosted-check {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-3);
+}
+
+.lc-hosted-privacy {
+	font-size: var(--font-ui-small);
+}
+
+.lc-hosted-privacy:empty {
+	display: none;
+}
+
+.lc-hosted-privacy > p {
+	margin: var(--size-2-2) 0 0;
 }
 
 /* 0.3.0: panel */

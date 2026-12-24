@@ -111,7 +111,7 @@ class World {
 	/** What the vault's local storage holds for the waiting list (JSON, as there). */
 	waitingStored: string | null = null;
 	battery = new FakeBattery();
-	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS, chunkSeconds: 5, summarizeOnStop: true, alignSlides: false, keepAudio: true, flashcards: false };
+	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS, batterySummaryAtLeast: 80, chunkSeconds: 5, summarizeOnStop: true, alignSlides: false, keepAudio: true, flashcards: false };
 	httpCalls = 0;
 	serverStarts = 0;
 	serverFails = false;
@@ -2353,5 +2353,145 @@ describe("0.7.0: deadlines, typed notes and the inbox's file on top of the waiti
 		expect(world.backgroundBesideLive).toBe(0);
 		expect(world.backgroundCalls).toBe(12);
 		expect(hasGaps(world.transcript(OLD))).toBe(false);
+	});
+});
+
+// ------------------------------------------------------------- 0.9.0
+
+describe("a transcript that exists already", () => {
+	const SEGMENTS = Array.from({ length: 12 }, (_, i) => ({ start: i * 5, end: i * 5 + 5, text: `Line ${i + 1} ${WORDS}.` }));
+
+	it("becomes the lecture's transcript without Whisper, then slides and the summary follow", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		const target = await session.importTranscript("Bio", "2026-11-18", SEGMENTS);
+		expect(target).toEqual({ path: NOTE });
+		expect(world.serverStarts).toBe(0);
+		expect(world.httpCalls).toBe(0);
+		expect(world.transcript()).toContain(`**[0:00]** Line 1 ${WORDS}.`);
+		expect(world.transcript()).toContain(`Line 12 ${WORDS}.`);
+		expect(world.slideRuns).toBe(1);
+		expect(world.summary()).toContain("A lecture about cells.");
+		expect(session.status).toBe("done");
+	});
+
+	it("runs to the end on a low battery, like a file the user chose to transcribe", async () => {
+		const world = new World();
+		world.battery.set(30);
+		const session = world.start(new FakeRecorder());
+		await session.importTranscript("Bio", "2026-11-18", SEGMENTS);
+		expect(world.transcript()).toContain("Line 12");
+		expect(world.chats).toBe(1);
+		expect(world.waiting()).toEqual([]);
+	});
+
+	it("without a chat model the transcript is written all the same, and the panel says that the summary failed", async () => {
+		const world = new World();
+		world.chatFailures = 9;
+		const session = world.start(new FakeRecorder());
+		let atHook = "";
+		const target = await session.importTranscript("Bio", "2026-11-18", SEGMENTS, async (t) => void (atHook = world.transcript(t.path)));
+		expect(target).toEqual({ path: NOTE });
+		// Told once the transcript is there, before the summary is asked for.
+		expect(atHook).toContain("Line 12");
+		expect(world.transcript()).toBe(atHook); // and written once, not twice
+		expect(session.error).toContain("the chat model is not reachable");
+		expect(session.onlySummaryMissing).toBe(true);
+		expect(session.isBusy).toBe(false);
+	});
+
+	it("a recording that ends without a chat model says that only its summary is missing; one whose note cannot be written does not", async () => {
+		const world = new World();
+		world.chatFailures = 9;
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(60);
+		await idle(session);
+		await expect(session.stop()).rejects.toThrow("the chat model is not reachable");
+		expect(session.onlySummaryMissing).toBe(true);
+		expect(world.transcript()).toContain("Part 12");
+
+		const locked = new World();
+		const other = new FakeRecorder();
+		const second = locked.start(other);
+		await second.start("Bio", "2026-11-18");
+		other.speak(60);
+		await idle(second);
+		locked.writeFails = () => true;
+		await expect(second.stop()).rejects.toThrow("EBUSY");
+		expect(second.onlySummaryMissing).toBe(false);
+	});
+
+	it("refuses captions without text and a missing course, and leaves the note alone", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		await expect(session.importTranscript("Bio", "2026-11-18", [])).rejects.toThrow("no text");
+		await expect(session.importTranscript(" ", "2026-11-18", SEGMENTS)).rejects.toThrow("Choose a course");
+		expect(world.notes.size).toBe(0);
+	});
+});
+
+describe("Make flashcards from this lecture note", () => {
+	const NOTE_WITH = (summary: string): string => `## Summary\n\n${summary}\n\n## Transcript\n\n**[0:00]** Cells have membranes. ${WORDS}.\n\n${[30, 45, 59].map((s) => `**[0:${s}]** ${WORDS} ${WORDS} ${WORDS}.`).join("\n\n")}\n`;
+	const QUESTIONS = "### In one sentence\nCells.\n\n### Questions to review\n1. What do cells have?";
+
+	it("answers the summary's questions, also with the setting off", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		world.notes.set(NOTE, NOTE_WITH(QUESTIONS));
+		world.chat = async () => "1. Cells have membranes.";
+		expect(await session.makeFlashcards({ path: NOTE })).toBe(1);
+		expect(sectionBody(world.notes.get(NOTE) ?? "", "Flashcards")).toContain("What do cells have?::Cells have membranes.");
+		expect(world.chats).toBe(1);
+		expect(session.status).toBe("done");
+	});
+
+	it("writes the summary first when there is none", async () => {
+		const world = new World();
+		const session = world.start(new FakeRecorder());
+		world.notes.set(NOTE, NOTE_WITH("_No summary yet._"));
+		world.chat = async (n) => (n === 1 ? QUESTIONS : "1. Cells have membranes.");
+		expect(await session.makeFlashcards({ path: NOTE })).toBe(1);
+		expect(world.summary()).toContain("Questions to review");
+		expect(world.chats).toBe(2);
+	});
+});
+
+describe("a speech service", () => {
+	const service = (world: World): void => {
+		world.settings.speechProvider = "api";
+		world.settings.speechApiKey = "gsk_test";
+	};
+
+	it("transcribes live on a low battery: nothing of it runs here", async () => {
+		const world = new World();
+		service(world);
+		world.battery.set(20);
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		await session.start("Bio", "2026-11-18");
+		expect(session.audioOnly).toBeNull();
+		recorder.speak(60);
+		await idle(session);
+		await session.stop();
+		expect(world.httpCalls).toBeGreaterThan(0);
+		expect(hasGaps(world.transcript())).toBe(false);
+	});
+
+	it("that is not reachable leaves the lecture on the waiting list, with its recording", async () => {
+		const world = new World();
+		service(world);
+		world.battery.set(90);
+		world.whisper = async () => ({ status: 503, text: "overloaded" });
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(20);
+		await idle(session);
+		await session.stop();
+		expect(hasGaps(world.transcript())).toBe(true);
+		expect(world.waiting()).toMatchObject([{ path: NOTE, owed: { transcript: true, summary: true } }]);
+		expect(world.audio().length).toBeGreaterThan(0);
 	});
 });

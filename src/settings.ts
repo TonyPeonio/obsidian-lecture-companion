@@ -1,5 +1,6 @@
 import type { AudioSource } from "./core/audio/sources";
 import type { LmsKind } from "./core/lms";
+import type { SpeechProvider } from "./core/providers";
 export type LlmProvider = "ollama" | "openai";
 export type NoteMode = "per-lecture" | "per-course-section";
 export type ThinkingMode = "auto" | "on" | "off";
@@ -115,8 +116,6 @@ export interface LectureCompanionSettings {
 	translateLanguage: string;
 	/** The setup checklist was shown once. */
 	setupShown: boolean;
-	/** The one-question survey was answered or dismissed. */
-	surveyDone: boolean;
 	/** Set once the course notes from before 0.1.19 (`<folder>/<course>.md`) were moved into their course folders. */
 	courseNotesInFolders: boolean;
 	/** Set once links left pointing at a course's old folder name (renames before 0.3.1) were repaired. */
@@ -141,6 +140,14 @@ export interface LectureCompanionSettings {
 	deadlinesToTodo: boolean;
 	/** A vault folder where phone recordings arrive; an audio file that appears there is offered for transcription (never transcribed by itself). Empty = off. */
 	recordingInboxFolder: string;
+	// 0.9.0
+	/** whisper.cpp (this computer or a whisper-server elsewhere), or an OpenAI-compatible speech API. */
+	speechProvider: SpeechProvider;
+	speechApiUrl: string;
+	speechApiModel: string;
+	speechApiKey: string;
+	/** Show every setting; off for a new install, where the settings tab shows the ones most people need. */
+	showAdvanced: boolean;
 }
 
 export const DEFAULT_SETTINGS: LectureCompanionSettings = {
@@ -206,15 +213,24 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	summaryLanguage: "",
 	translateLanguage: "English",
 	setupShown: false,
-	surveyDone: false,
 	batterySaver: true,
 	batteryTranscribeAbove: 50,
-	batterySummaryAtLeast: 80,
+	// Most laptops in a lecture hall are below 80%, and a first recording that ends without a summary
+	// looks broken. An install from before 0.9.0 keeps its 80 (see migrateSettings).
+	batterySummaryAtLeast: 40,
 	batteryIgnoreWhenCharging: false,
 	catchUpWhileRecording: true,
 	deadlinesToTodo: true,
 	recordingInboxFolder: "",
+	speechProvider: "whisper",
+	speechApiUrl: "https://api.groq.com/openai/v1",
+	speechApiModel: "whisper-large-v3-turbo",
+	speechApiKey: "",
+	showAdvanced: false,
 };
+
+/** The summary threshold of 0.5.0 to 0.8.1, kept by everyone who had the plugin then. */
+export const SUMMARY_THRESHOLD_BEFORE_0_9 = 80;
 
 /**
  * Settings saved by an earlier version, with defaults filled in. Before 0.3.0 Canvas was the only
@@ -223,6 +239,12 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
  */
 export function migrateSettings(saved: Partial<LectureCompanionSettings> | null): LectureCompanionSettings {
 	const out: LectureCompanionSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+	// An install from before 0.9.0: its settings tab keeps every row, and the battery threshold for
+	// summaries stays what it was.
+	if (saved && saved.showAdvanced === undefined) {
+		out.showAdvanced = true;
+		if (saved.batterySummaryAtLeast === undefined) out.batterySummaryAtLeast = SUMMARY_THRESHOLD_BEFORE_0_9;
+	}
 	if (saved && saved.lms === undefined) {
 		out.lms = saved.canvasUrl && saved.canvasToken ? "canvas" : "none";
 		if (saved.setupShown === undefined && (saved.whisperBinaryPath !== undefined || saved.canvasUrl)) out.setupShown = true;

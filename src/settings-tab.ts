@@ -16,12 +16,15 @@ import { lectureCount } from "./core/waiting";
 import { LMS_LABELS, parseLms } from "./core/lms";
 import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation } from "./whisper-setup";
+import { HostedSetupModal } from "./hosted-setup";
 import { t, type MessageKey } from "./i18n";
 
 interface Row {
 	name: string;
 	desc?: string;
 	visible?: () => boolean;
+	/** Few people ever change it: hidden until "Show all settings" is on. */
+	advanced?: boolean;
 	/** Adds the controls; may return a cleanup function. */
 	render: (setting: Setting) => unknown;
 }
@@ -65,6 +68,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 		else this.display();
 	}
 
+	/** Whether a row is on the page: what it depends on applies, and it is not one of the hidden few-people-need-it rows. */
+	private shown(r: Row): boolean {
+		return (!r.advanced || this.s.showAdvanced) && (r.visible?.() ?? true);
+	}
+
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		return this.sections().map((sec) => ({
 			type: "group" as const,
@@ -73,7 +81,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 			items: sec.rows.map((r) => ({
 				name: r.name,
 				desc: r.desc,
-				visible: r.visible,
+				visible: () => this.shown(r),
 				render: (setting: Setting) => {
 					setting.setName(r.name);
 					setting.settingEl.addClass("lc-setting");
@@ -93,7 +101,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 			if (sec.visible && !sec.visible()) continue;
 			new Setting(containerEl).setName(t(sec.heading)).setHeading();
 			for (const r of sec.rows) {
-				if (r.visible && !r.visible()) continue;
+				if (!this.shown(r)) continue;
 				const setting = new Setting(containerEl).setName(r.name);
 				setting.settingEl.addClass("lc-setting");
 				if (r.desc) setting.setDesc(r.desc);
@@ -209,7 +217,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					},
 					{ name: "Keep the audio", desc: "Save an Opus recording next to the note (about 20 MB per hour) and embed it in the transcript; click a timestamp to play from there. It is written while you record, so it survives a crash, and parts that could not be transcribed can be transcribed again from it. With the battery saver on and a battery in the computer, the recording is kept even when this is off: it is the only way back to what was not transcribed.", render: this.toggle("keepAudio") },
 					{
-						name: "Attachment folder",
+						name: "Attachment folder", advanced: true,
 						desc: "Where recordings and downloaded slides are saved. {{notefolder}} is the lecture note's folder, so the default keeps each course's files in Courses/<course>/attachments. Leave empty to use Obsidian's own attachment setting.",
 						render: this.text("attachmentFolder", { placeholder: DEFAULT_SETTINGS.attachmentFolder }),
 					},
@@ -219,15 +227,15 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						render: this.text("recordingInboxFolder", { placeholder: "e.g. Phone recordings" }),
 					},
 					{ name: "Stop automatically after (minutes)", desc: "Hard limit on one recording, for the day you forget to press stop. Sleeping the laptop also stops and finishes the recording. 0 = no limit.", render: this.number("maxRecordingMinutes", 0) },
-					{ name: "Stop after silence (minutes)", desc: "Stop when nobody has spoken for this long. Set it longer than the quiet stretches in your classes (group work, exercises). 0 = never.", render: this.number("autoStopSilenceMinutes", 0) },
+					{ name: "Stop after silence (minutes)", advanced: true, desc: "Stop when nobody has spoken for this long. Set it longer than the quiet stretches in your classes (group work, exercises). 0 = never.", render: this.number("autoStopSilenceMinutes", 0) },
 					{
-						name: "Mark questions from class",
+						name: "Mark questions from class", advanced: true,
 						desc: "Prefix short turns that end in a question mark and come after a pause with **Q:** in the transcript, and list them under Questions from class in the summary. Speakers are not identified: a question the lecturer asks the room can be marked too, and a question that runs straight into the answer is missed.",
 						render: this.toggle("detectQuestions"),
 					},
-					{ name: "Catch me up (minutes)", desc: "The panel's Catch me up button summarizes this many minutes of the live transcript. Shown in the panel only; Add to My notes keeps it.", render: this.number("catchUpMinutes", 1) },
+					{ name: "Catch me up (minutes)", advanced: true, desc: "The panel's Catch me up button summarizes this many minutes of the live transcript. Shown in the panel only; Add to My notes keeps it.", render: this.number("catchUpMinutes", 1) },
 					{
-						name: "Maximum chunk length (seconds)",
+						name: "Maximum chunk length (seconds)", advanced: true,
 						desc: "Audio is sent to Whisper at pauses, but never later than this. Shorter = text appears sooner, slightly less context per chunk.",
 						render: (st) =>
 							st.addSlider((sl) =>
@@ -238,7 +246,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 							),
 					},
 					{
-						name: "Pause length that ends a chunk (ms)",
+						name: "Pause length that ends a chunk (ms)", advanced: true,
 						render: (st) =>
 							st.addSlider((sl) =>
 								sl.setLimits(300, 2000, 50).setValue(s.silenceCutMs).onChange(async (v) => {
@@ -254,7 +262,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				rows: [
 					{
 						name: "Battery saver",
-						desc: "On a low battery, Record still records the audio, but Whisper and the chat model wait: the transcript and the summary are written later, by themselves, once the battery is high enough again. A computer without a battery is never held back. What you start yourself (Summarize, Transcribe the missing parts, Transcribe an audio file, Catch me up) always runs, whatever the level.",
+						desc: "On a low battery, Record still records the audio, but Whisper and the chat model wait: the transcript and the summary are written later, by themselves, once the battery is high enough again. A computer without a battery is never held back, and neither is work another computer does (a speech service, a chat server on your network). What you start yourself (Summarize, Transcribe the missing parts, Transcribe an audio file, Catch me up) always runs, whatever the level.",
 						render: (st) => {
 							const out = this.result(st);
 							const describe = (): void => {
@@ -274,22 +282,22 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						},
 					},
 					{
-						name: "Transcribe live above (%)",
+						name: "Transcribe live above (%)", advanced: true,
 						desc: "While the battery is at or below this, a recording is audio only: nothing is sent to Whisper, and the transcript says “Not transcribed” for that stretch until it is filled in from the recording. Live transcription comes back by itself 2 points above this. 0 = always transcribe live.",
 						render: this.number("batteryTranscribeAbove", 0, () => this.plugin.waiting?.onBatteryChange()),
 					},
 					{
-						name: "Summarize from (%)",
+						name: "Summarize from (%)", advanced: true,
 						desc: "The summary after Stop (with the course-note sentence, action items and flashcards) is written only when the battery is at this level or above; otherwise the lecture waits. 0 = always summarize.",
 						render: this.number("batterySummaryAtLeast", 0, () => this.plugin.waiting?.onBatteryChange()),
 					},
 					{
-						name: "No limits while charging",
+						name: "No limits while charging", advanced: true,
 						desc: "Off: the level decides, plugged in or not, so a laptop at 40% on its charger still records audio only until it is above the threshold. On: a battery that is charging is never held back.",
 						render: this.toggle("batteryIgnoreWhenCharging", () => this.plugin.waiting?.onBatteryChange()),
 					},
 					{
-						name: "Catch up while recording",
+						name: "Catch up while recording", advanced: true,
 						desc: "On: while you record, lectures on the waiting list are still finished (while a file is transcribed, only their summaries). A piece of a waiting lecture is sent to Whisper only while no piece of the live recording is waiting, so the live transcript can be later by one background request; that happens often, on any computer. A background request that took more than 10 seconds is the last one sent during that recording, and a waiting recording larger than 16 MB (about 45 minutes) is begun only when you are not recording. If the live transcript falls behind more than you want, turn this off. Off: the list waits until the recording has ended.",
 						// Told at once: switched off during a recording, the work in progress stops now;
 						// switched on, the list is looked at now and not at the next slow look.
@@ -319,12 +327,12 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						},
 					},
 					{
-						name: "Use the course calendar",
+						name: "Use the course calendar", advanced: true,
 						desc: "Also take class times from your courses' Canvas calendar events (timed events of 20 minutes to 4 hours). Many courses do not put class meetings there; the weekly schedule works without a course site.",
 						visible: () => s.lms === "canvas",
 						render: this.toggle("classRemindersCanvas"),
 					},
-					{ name: "Ask this many minutes before", render: this.number("reminderLeadMinutes", 1) },
+					{ name: "Ask this many minutes before", advanced: true, render: this.number("reminderLeadMinutes", 1) },
 				],
 			},
 			{
@@ -346,10 +354,10 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 									}),
 							),
 					},
-					{ name: "Date heading", desc: "Heading used in the course note for each day. {{date}} becomes YYYY-MM-DD.", render: this.text("dateHeading", { fallback: DEFAULT_SETTINGS.dateHeading }) },
+					{ name: "Date heading", advanced: true, desc: "Heading used in the course note for each day. {{date}} becomes YYYY-MM-DD.", render: this.text("dateHeading", { fallback: DEFAULT_SETTINGS.dateHeading }) },
 					{ name: "Courses (manual list)", desc: "One per line, for the course picker. Course-site courses and existing folders are added automatically; without a course site, this list is your course picker.", render: this.area("manualCourses") },
 					{
-						name: "Tell Local Vault Agent about lecture notes",
+						name: "Tell Local Vault Agent about lecture notes", advanced: true,
 						desc: "When AGENT.md exists in the vault root, append a short block (between markers, once) describing the lecture note shape so the agent can answer \"what did the professor say about X, and when\" with the transcript timestamp and a link.",
 						render: (st) => {
 							this.toggle("agentBridge", async (v) => {
@@ -363,7 +371,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 			{
 				heading: "h.meetings",
 				rows: [
-					{ name: "Meeting folder", desc: "Work, club and other meetings go to <folder>/<name>/<date>.md, with a series note <folder>/<name>/<name>.md that lists them and keeps the TODO list.", render: this.text("meetingFolder", { fallback: DEFAULT_SETTINGS.meetingFolder }) },
+					{ name: "Meeting folder", advanced: true, desc: "Work, club and other meetings go to <folder>/<name>/<date>.md, with a series note <folder>/<name>/<name>.md that lists them and keeps the TODO list.", render: this.text("meetingFolder", { fallback: DEFAULT_SETTINGS.meetingFolder }) },
 					{
 						name: "Meeting series",
 						desc: "One name per line. These are never looked up on the course site; the summary lists decisions and action items, and action items are added to the series TODO list. Ticking Meeting in the panel adds a name here.",
@@ -378,7 +386,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				rows: [
 					{ name: "Summary language", desc: "Language of summaries, flashcards, catch-ups and review notes. Empty = the language of the lecture. Write it out, e.g. English, Deutsch, Español.", render: this.text("summaryLanguage", { placeholder: "Same as the lecture" }) },
 					{ name: "Translate transcripts to", desc: "Target language of the command \"Translate the transcript of this note\", which adds a translated copy of the transcript (same timestamps) under its own heading, using the chat model.", render: this.text("translateLanguage", { placeholder: "English", fallback: "English" }) },
-					{ name: "Interface language", desc: "The plugin follows Obsidian's language. Only English is translated so far; contributions are welcome (see i18n-en.ts in the repository).", render: () => undefined },
+					{ name: "Interface language", advanced: true, desc: "The plugin follows Obsidian's language. Only English is translated so far; contributions are welcome (see i18n-en.ts in the repository).", render: () => undefined },
 				],
 			},
 		];
@@ -395,6 +403,16 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				},
 			},
 			{
+				name: "Show all settings",
+				desc: "The settings most people never change (threads, thresholds, chunk lengths, folders, overrides) are hidden until this is on.",
+				render: this.toggle("showAdvanced", () => this.refreshRows()),
+			},
+			{
+				name: "Suggest something",
+				desc: "What is missing, confusing or in the way. Opens a new issue on GitHub (you need an account there); you write and post it.",
+				render: (st) => st.addButton((b) => b.setButtonText(t("cmd.feedback")).onClick(() => this.plugin.openFeedback())),
+			},
+			{
 				name: "Report a problem",
 				desc: "Opens a report you review and edit (versions, status, settings without secrets, recent errors), then copy or open as a GitHub issue. Nothing is sent automatically.",
 				render: (st) => st.addButton((b) => b.setButtonText("Report a problem").onClick(() => this.plugin.openReport())),
@@ -404,6 +422,8 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 
 	private whisperRows(): Row[] {
 		const s = this.s;
+		const local = (): boolean => s.speechProvider === "whisper";
+		const hosted = (): boolean => !local();
 		const hint = installHint(process.platform);
 		let detectResult: HTMLElement | undefined;
 		const detect = async (): Promise<void> => {
@@ -413,7 +433,54 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 		};
 		return [
 			{
-				name: "whisper-server binary",
+				name: "Where speech is transcribed",
+				desc: "On this computer (whisper.cpp): free, private, works offline. By a speech service, with an API key you have: nothing to install and quick on any laptop, but the audio of every lecture is sent to that service.",
+				render: (st) => {
+					st.addDropdown((d) =>
+						d
+							.addOption("whisper", "On this computer")
+							.addOption("api", "By a speech service (API key)")
+							.setValue(s.speechProvider)
+							.onChange(async (v) => {
+								// Never switched over without the dialog that says what is sent, unless it was set up before.
+								if (v === "api" && !s.speechApiKey) return this.setUpHosted();
+								s.speechProvider = v === "api" ? "api" : "whisper";
+								await this.save();
+								this.plugin.server.stop();
+								this.plugin.refreshViews();
+								this.refreshRows();
+							}),
+					);
+					st.addButton((b) => b.setButtonText(t("setup.hostedButton")).onClick(() => this.setUpHosted()));
+				},
+			},
+			{
+				name: "Speech service address",
+				desc: "An OpenAI-compatible server with /audio/transcriptions: Groq https://api.groq.com/openai/v1, OpenAI https://api.openai.com/v1, or one of your own (speaches, LocalAI).",
+				visible: hosted,
+				render: this.text("speechApiUrl", { placeholder: DEFAULT_SETTINGS.speechApiUrl, fallback: DEFAULT_SETTINGS.speechApiUrl }),
+			},
+			{
+				name: "Speech model",
+				desc: "As the service names it. A model that returns times for each sentence (whisper-large-v3-turbo, whisper-1) gives finer timestamps than one that returns text only.",
+				visible: hosted,
+				render: this.text("speechApiModel", { placeholder: DEFAULT_SETTINGS.speechApiModel, fallback: DEFAULT_SETTINGS.speechApiModel }),
+			},
+			{
+				name: "Speech service key",
+				desc: "Stored in this plugin's data.json inside your vault; never included in problem reports.",
+				visible: hosted,
+				render: (st) =>
+					st.addText((c) => {
+						c.inputEl.type = "password";
+						c.setValue(s.speechApiKey).onChange(async (v) => {
+							s.speechApiKey = v.trim();
+							await this.save();
+						});
+					}),
+			},
+			{
+				name: "whisper-server binary", visible: local,
 				desc: "Leave empty to auto-detect (%LOCALAPPDATA%\\whisper.cpp, PATH, Scoop, Homebrew, ~/whisper.cpp). Use the installer below if it is not found.",
 				render: (st) => {
 					detectResult = this.result(st);
@@ -423,7 +490,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				},
 			},
 			{
-				name: "Install whisper.cpp",
+				name: "Install whisper.cpp", visible: local,
 				desc: hint.text,
 				render: (st) => {
 					const gpuLine = this.result(st);
@@ -455,7 +522,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				},
 			},
 			{
-				name: "Model",
+				name: "Model", visible: local,
 				desc: "Downloaded once from huggingface.co (ggerganov/whisper.cpp) into the plugin folder and verified by SHA-256.",
 				render: (st) => {
 					const status = this.result(st);
@@ -500,27 +567,27 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					void refresh();
 				},
 			},
-			{ name: "Threads", desc: `CPU threads for whisper-server. 0 = one per physical core (${defaultThreads()} here; ${cpuCount()} logical CPUs). More than the physical core count is usually slower, not faster.`, render: this.number("threads", 0) },
-			{ name: "Extra whisper-server arguments", desc: 'Advanced. Appended to the command line, e.g. "-fa" (flash attention) on a CUDA build, or "-p 2".', render: this.text("extraServerArgs", { placeholder: "-fa", after: () => this.plugin.server.stop() }) },
+			{ name: "Threads", advanced: true, visible: local, desc: `CPU threads for whisper-server. 0 = one per physical core (${defaultThreads()} here; ${cpuCount()} logical CPUs). More than the physical core count is usually slower, not faster.`, render: this.number("threads", 0) },
+			{ name: "Extra whisper-server arguments", advanced: true, visible: local, desc: 'Advanced. Appended to the command line, e.g. "-fa" (flash attention) on a CUDA build, or "-p 2".', render: this.text("extraServerArgs", { placeholder: "-fa", after: () => this.plugin.server.stop() }) },
 			{ name: "Language", desc: 'Two-letter code ("en", "de", …) or "auto".', render: this.text("language", { fallback: "en" }) },
 			{
-				name: "Course vocabulary",
+				name: "Course vocabulary", advanced: true,
 				desc: "Tell Whisper the words of the course before each chunk: the course name and code, its teachers, distinctive terms from this lecture's slides (else the last lecture's) and terms defined in recent summaries. Names and jargon are spelled right more often. At most 80 words, so the transcript's last sentence still fits Whisper's prompt.",
 				render: this.toggle("whisperVocabulary"),
 			},
-			{ name: "Extra vocabulary", desc: "Words Whisper keeps getting wrong, one line per course: `Machine Learning = Prof. Nguyen, Kullback-Leibler, softmax`. A line without = applies to every course.", render: this.area("vocabularyExtra", "Machine Learning = Prof. Nguyen, Kullback-Leibler") },
+			{ name: "Extra vocabulary", advanced: true, desc: "Words Whisper keeps getting wrong, one line per course: `Machine Learning = Prof. Nguyen, Kullback-Leibler, softmax`. A line without = applies to every course.", render: this.area("vocabularyExtra", "Machine Learning = Prof. Nguyen, Kullback-Leibler") },
 			{
-				name: "Voice activity detection",
+				name: "Voice activity detection", advanced: true, visible: local,
 				desc: "Lets whisper-server skip silence inside each chunk (needs the small Silero VAD model, downloaded on first use).",
 				render: this.toggle("useVad", async (v) => {
 					if (v && !(await isModelInstalled(this.plugin.modelsDir, VAD_MODEL, nodeDownloadDeps()))) await downloadWhisperModel(this.plugin, VAD_MODEL, () => undefined, undefined, false);
 					this.plugin.server.stop();
 				}),
 			},
-			{ name: "Stop server when idle", desc: "Minutes without a request after which the local whisper-server is stopped to free RAM. 0 keeps it running.", render: this.number("idleUnloadMinutes", 0) },
-			{ name: "Remote whisper-server URL", desc: "Optional. Use an existing whisper.cpp server (e.g. on another PC over Tailscale, or Docker) instead of starting one here.", render: this.text("remoteWhisperUrl", { placeholder: "http://100.x.y.z:8080", after: () => this.plugin.server.stop() }) },
+			{ name: "Stop server when idle", advanced: true, visible: local, desc: "Minutes without a request after which the local whisper-server is stopped to free RAM. 0 keeps it running.", render: this.number("idleUnloadMinutes", 0) },
+			{ name: "Remote whisper-server URL", advanced: true, visible: local, desc: "Optional. Use an existing whisper.cpp server (e.g. on another PC over Tailscale, or Docker) instead of starting one here.", render: this.text("remoteWhisperUrl", { placeholder: "http://100.x.y.z:8080", after: () => this.plugin.server.stop() }) },
 			{
-				name: "Server",
+				name: "Server", visible: local,
 				render: (st) => {
 					const out = this.result(st);
 					const render = (): void => {
@@ -546,6 +613,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				},
 			},
 		];
+	}
+
+	/** The dialog for a service with an API key; the rows are read again after it, whatever was chosen. */
+	private setUpHosted(): void {
+		new HostedSetupModal(this.app, this.plugin, () => this.rerender()).open();
 	}
 
 	private lmsRows(lmsOn: () => boolean): Row[] {
@@ -629,7 +701,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					),
 			},
 			{
-				name: "Link the transcript to the slides",
+				name: "Link the transcript to the slides", advanced: true,
 				desc: "After a deck is attached, compare each transcript paragraph with each slide page and add a link like [[deck.pdf#page=12|slide 12]] where the slide changes. Works with decks you attach yourself too (command \"Link transcript paragraphs to slides in this note\").",
 				render: this.toggle("alignSlides"),
 			},
@@ -645,7 +717,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					});
 				},
 			},
-			{ name: "Keep the original .pptx", desc: "Also save the PowerPoint file next to the PDF.", render: this.toggle("keepPptx") },
+			{ name: "Keep the original .pptx", advanced: true, desc: "Also save the PowerPoint file next to the PDF.", render: this.toggle("keepPptx") },
 			{
 				name: "Course names in the vault",
 				desc: "Notes are filed under these names (Courses/<name>/…). By default a course uses its full title on the course site; type a shorter name here. Whatever you type in the panel's course box is remembered automatically. The eye button hides a course you never record.",
@@ -705,9 +777,9 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					return () => rows.remove();
 				},
 			},
-			{ name: "Course names (raw list)", desc: "The same mapping as text, one per line: `course id, code or name = name in the vault`.", visible: lmsOn, render: this.area("courseAliases", "12345 = CSCI578") },
-			{ name: "Course note overrides", desc: "Optional, one per line: `course id or name = Folder/Note.md`. Used with the \"sections in the course note\" layout.", visible: lmsOn, render: this.area("courseNotes", "12345 = Courses/CS101.md") },
-			{ name: "Look back (days)", desc: "\"Today's\" slides include files changed in the last N days, so decks posted the evening before are picked up. 1 = the chosen day only.", visible: lmsOn, render: this.number("lookbackDays", 1) },
+			{ name: "Course names (raw list)", advanced: true, desc: "The same mapping as text, one per line: `course id, code or name = name in the vault`.", visible: lmsOn, render: this.area("courseAliases", "12345 = CSCI578") },
+			{ name: "Course note overrides", advanced: true, desc: "Optional, one per line: `course id or name = Folder/Note.md`. Used with the \"sections in the course note\" layout.", visible: lmsOn, render: this.area("courseNotes", "12345 = Courses/CS101.md") },
+			{ name: "Look back (days)", advanced: true, desc: "\"Today's\" slides include files changed in the last N days, so decks posted the evening before are picked up. 1 = the chosen day only.", visible: lmsOn, render: this.number("lookbackDays", 1) },
 			{ name: "Pull slides automatically once a day", desc: "When Obsidian starts, fetch today's new PDF/PPTX files from every active course.", visible: lmsOn, render: this.toggle("autoPullDaily") },
 		];
 	}
@@ -735,7 +807,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 		return [
 			{
 				name: "Chat model server",
-				desc: "Ollama (default), or any OpenAI-compatible server: LM Studio, llama.cpp's llama-server, Jan, vLLM, LocalAI. Both run on your machine or your network.",
+				desc: "Ollama (default), or any OpenAI-compatible server: LM Studio, llama.cpp's llama-server, Jan, vLLM, LocalAI. Those run on your machine or your network; a hosted service with an API key works too, and then the transcripts are sent to it.",
 				render: (st) =>
 					st.addDropdown((d) =>
 						d
@@ -811,9 +883,9 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						});
 					}),
 			},
-			{ name: "Context window (num_ctx)", desc: "Tokens the model may read (Ollama). A one-hour lecture is roughly 10–12k tokens of transcript; a lecture that does not fit is read in parts and the notes on the parts are merged into one summary. For an OpenAI-compatible server, set the context length when you load the model there.", render: this.number("numCtx", 2048) },
+			{ name: "Context window (num_ctx)", advanced: true, desc: "Tokens the model may read (Ollama). A one-hour lecture is roughly 10–12k tokens of transcript; a lecture that does not fit is read in parts and the notes on the parts are merged into one summary. For an OpenAI-compatible server, set the context length when you load the model there.", render: this.number("numCtx", 2048) },
 			{
-				name: "Thinking",
+				name: "Thinking", advanced: true,
 				desc: "For reasoning models (Qwen3, DeepSeek-R1) on Ollama. Off is faster and fine for summaries.",
 				visible: ollama,
 				render: (st) =>
@@ -836,8 +908,8 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 				render: this.toggle("deadlinesToTodo"),
 			},
 			{
-				name: "Flashcards for Spaced Repetition",
-				desc: "After the summary, answer its review questions from the transcript (one more model call) and write a Flashcards section of Question::Answer lines, tagged #flashcards, for the Spaced Repetition plugin.",
+				name: "Flashcards after each lecture",
+				desc: "After the summary, answer its review questions from the transcript (one more model call) and write a Flashcards section of Question::Answer lines, tagged #flashcards. The Spaced Repetition plugin reads them as they are; the command \"Export this course's flashcards for Anki\" writes them as a file Anki imports.",
 				render: this.toggle("flashcards"),
 			},
 			{ name: "Extra summary instructions", desc: "Appended to the summary prompt, e.g. \"Always list formulas\".", render: this.area("summaryInstructions") },

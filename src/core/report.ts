@@ -77,7 +77,7 @@ export function redact(text: string, opts: RedactOptions = {}): string {
 	out = out.replace(/\bhttps?:\/\/[^\s"')\]]+/g, (u) => redactUrl(u));
 	out = out.replace(/\b(Bearer|token[=:]\s*|access_token[=:]\s*|wstoken[=:]\s*|api[_-]?key[=:]\s*)\s*[A-Za-z0-9~._\-+/]{8,}/gi, (_m, p: string) => `${p}[redacted]`);
 	// Canvas tokens look like 1234~AbCd…; OpenAI-style keys like sk-…
-	out = out.replace(/\b\d{1,6}~[A-Za-z0-9]{20,}\b/g, "[redacted]").replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
+	out = out.replace(/\b\d{1,6}~[A-Za-z0-9]{20,}\b/g, "[redacted]").replace(/\b(?:sk-|gsk_)[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
 	return out;
 }
 

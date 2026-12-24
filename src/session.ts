@@ -4,6 +4,7 @@
 import { LcNotice as Notice, logError } from "./report-modal";
 import { Chunker } from "./core/audio/chunker";
 import { TranscriptionPipeline, type PipelineProgress, type TranscriptSegment } from "./core/audio/pipeline";
+import { flashcardsOfNote } from "./core/anki";
 import { generateFlashcards, renderFlashcards, SECTION_FLASHCARDS, type FlashcardInput } from "./core/flashcards";
 import { extractTodos, safeFileName, sectionBody, SECTION_MY_NOTES, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
@@ -16,7 +17,8 @@ import { waitingNotice } from "./core/waiting-runner";
 import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
-import { transcribeWav } from "./core/whisper/client";
+import { SpeechUnavailableError } from "./core/whisper/speech-api";
+import { chunkLengths, sendWav } from "./speech";
 import type { ChatClient } from "./core/ollama";
 import type LectureCompanionPlugin from "./main";
 import { explainCaptureError, parseAudioSource } from "./core/audio/sources";
@@ -134,6 +136,11 @@ export class LectureSession {
 	private beforeStopListeners = new Set<() => void>();
 	/** `finish` is summarizing its own recording or file (the only summary that may start while the session is live). */
 	private summaryAfterStop = false;
+	/**
+	 * The transcript of this session is in its note, and only the summary after it failed or was
+	 * cancelled (no chat model yet, most often). The error that ends `stop` is then not a lost lecture.
+	 */
+	onlySummaryMissing = false;
 	private segmentListeners = new Set<(segments: TranscriptSegment[]) => void>();
 	private summaryListeners = new Set<(delta: string) => void>();
 
@@ -252,6 +259,7 @@ export class LectureSession {
 	/** Clears a finished or failed session so a new one can start. */
 	reset(): void {
 		if (this.isBusy) return;
+		this.onlySummaryMissing = false;
 		this.status = "idle";
 		this.course = "";
 		this.date = "";
@@ -329,11 +337,7 @@ export class LectureSession {
 			const settings = this.plugin.settings;
 			this.vocab = await this.plugin.courseVocabulary(name, this.target).catch(() => []);
 			this.pipeline = this.makePipeline();
-			this.chunker = new Chunker({
-				sampleRate: TARGET_RATE,
-				maxChunkSec: Math.max(5, settings.chunkSeconds),
-				silenceCutMs: Math.max(200, settings.silenceCutMs),
-			});
+			this.chunker = new Chunker({ sampleRate: TARGET_RATE, ...chunkLengths(settings) });
 			// The audio copy goes to its file while the lecture runs, under its final name, and the
 			// journal says a recording is open: a crash leaves the file and the note as they are.
 			// Decided here, once: an audio file begun in the middle of a lecture would not line up with
@@ -545,12 +549,14 @@ export class LectureSession {
 	/** Transcription pipeline shared by live recording and file transcription. */
 	private makePipeline(): TranscriptionPipeline {
 	const settings = this.plugin.settings;
+	/** Set by `onError` for the `onGap` that follows it: the speech service is not available. */
+	let unavailable = false;
 	return new TranscriptionPipeline(
 			async (wav, request) => {
 				// `startServer`, not `server.ensureRunning`: after a Start on a low battery the server
 				// has never been started, and only this looks for the program before it starts it.
 				const baseUrl = await this.plugin.startServer();
-				const result = await transcribeWav(this.plugin.http, baseUrl, wav, {
+				const result = await sendWav(this.plugin, baseUrl, wav, {
 					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
 					prompt: requestPrompt(settings.whisperVocabulary ? this.vocab : [], request),
 					language: settings.language === "auto" ? undefined : settings.language,
@@ -565,6 +571,7 @@ export class LectureSession {
 				},
 				onProgress: () => this.emit(),
 				onError: (err) => {
+					unavailable = err instanceof SpeechUnavailableError;
 					this.error = `A chunk could not be transcribed: ${err.message}`;
 					logError(this.error);
 					this.emit();
@@ -572,7 +579,10 @@ export class LectureSession {
 				// The transcript says where text is missing; the saved audio can be transcribed again there.
 				onGap: (gap, _chunk, held) => {
 					this.gaps.push(gap);
-					if (held) this.heldAny = true;
+					// A speech service that cannot be reached, or whose limit is used up, is not a fault of
+					// the audio: with the recording kept, the lecture waits and is finished from it later.
+					if (held || (unavailable && this.audioPath !== undefined)) this.heldAny = true;
+					unavailable = false;
 				},
 			},
 			{ sampleRate: TARGET_RATE },
@@ -629,6 +639,9 @@ export class LectureSession {
 					this.summaryAfterStop = true;
 					try {
 						await this.summarize();
+					} catch (err) {
+						this.onlySummaryMissing = true;
+						throw err;
 					} finally {
 						this.summaryAfterStop = false;
 					}
@@ -764,7 +777,7 @@ export class LectureSession {
 			const settings = this.plugin.settings;
 			this.vocab = await this.plugin.courseVocabulary(name, this.target).catch(() => []);
 			this.pipeline = this.makePipeline();
-			this.chunker = new Chunker({ sampleRate: TARGET_RATE, maxChunkSec: Math.max(5, settings.chunkSeconds), silenceCutMs: Math.max(200, settings.silenceCutMs) });
+			this.chunker = new Chunker({ sampleRate: TARGET_RATE, ...chunkLengths(settings) });
 			this.status = "transcribing";
 			this.emit();
 			// Feed in 100 ms frames so chunk boundaries fall at pauses, exactly like the mic path.
@@ -805,6 +818,90 @@ export class LectureSession {
 			throw err;
 		}
 		return this.target;
+	}
+
+	/**
+	 * A transcript that exists already (captions from Zoom, Teams or YouTube): written into the lecture
+	 * note like a recording's, then slides and summary follow. Whisper is not started. `onWritten` is
+	 * told as soon as the transcript is in the note. A summary that fails (no chat model yet) is
+	 * shown in the panel and does not make the import one that failed.
+	 */
+	async importTranscript(course: string, date: string, segments: TranscriptSegment[], onWritten?: (target: NoteTarget) => Promise<void>): Promise<NoteTarget | undefined> {
+		if (this.isBusy) throw new Error("A session is already running");
+		const name = course.trim();
+		if (!name) throw new Error("Choose a course first");
+		if (segments.length === 0) throw new Error("There is no text in these captions");
+		this.reset();
+		this.course = name;
+		this.date = date;
+		this.status = "starting";
+		this.emit();
+		this.awaitTarget();
+		this.plugin.waiting?.interrupt();
+		try {
+			await this.plugin.learnCourseAlias(name);
+			this.target = await this.plugin.ensureLectureNote(name, date);
+			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is imported.");
+			this.settle();
+			this.plugin.waiting?.interrupt();
+			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
+			this.status = "transcribing";
+			this.segments.push(...segments);
+			for (const l of this.segmentListeners) l(segments);
+			this.emit();
+			await this.writeTranscript();
+			await onWritten?.(this.target);
+		} catch (err) {
+			this.status = "error";
+			this.settle();
+			this.error = (err as Error).message;
+			this.emit();
+			throw err;
+		}
+		// `summarize` has said what went wrong (the panel's error line, the log).
+		await this.finish().catch(() => undefined);
+		return this.target;
+	}
+
+	/**
+	 * Flashcards for a lecture note on request, whatever the setting says. They answer the summary's
+	 * review questions, so a note without a summary gets one first. Answers how many were written.
+	 */
+	async makeFlashcards(target: NoteTarget): Promise<number> {
+		if (this.isBusy) throw new Error("Wait until the transcription or summary has finished");
+		const section = async (heading: string): Promise<string> => cleanTranscript((await this.plugin.vault.readSection(target, heading)) ?? "", false).trim();
+		let summary = await section(SECTION_SUMMARY);
+		if (!summary) {
+			summary = await this.summarize(target);
+			if (!summary) return 0;
+			// With the setting on, the summary has just made them.
+			const made = flashcardsOfNote(`## ${SECTION_FLASHCARDS}\n${await section(SECTION_FLASHCARDS)}`).length;
+			if (made > 0) return made;
+		}
+		const transcript = (await section(SECTION_TRANSCRIPT)) || (await section(SECTION_MY_NOTES));
+		const slideText = await section(SECTION_SLIDES);
+		const course = await this.plugin.seriesOfNote(target.path);
+		const date = /(\d{4}-\d{2}-\d{2})/.exec(target.parentHeading ?? target.path)?.[1] ?? toISODate();
+		// As in `summarize`: the note and the chat model are taken while this runs.
+		this.summaryNote = target;
+		this.status = "summarizing";
+		this.error = undefined;
+		const releaseModel = this.plugin.chatOwner?.hold();
+		this.plugin.waiting?.interrupt();
+		this.summaryProgress = "Making flashcards…";
+		this.emit();
+		this.summaryAbort = new AbortController();
+		try {
+			return await this.writeFlashcards(target, { course, date, summary, transcript, slideText: slideText || undefined }, this.plugin.chatModel(), this.plugin.settings.numCtx, this.summaryAbort.signal, this.plugin.llm(), () => Promise.resolve());
+		} finally {
+			this.status = "done";
+			this.summaryAbort = undefined;
+			this.summaryProgress = "";
+			this.summaryNote = undefined;
+			releaseModel?.();
+			this.emit();
+			if (!this.disposed) this.plugin.waiting?.nudge();
+		}
 	}
 
 	/** Summarizes the current session's transcript (or the target note's sections) into the Summary section. */
@@ -1055,19 +1152,20 @@ export class LectureSession {
 	 * Answers the summary's review questions from the transcript and replaces the `## Flashcards`
 	 * section (never duplicated on a re-run). A failure here is reported but does not fail the summary.
 	 */
-	private async writeFlashcards(target: NoteTarget, input: FlashcardInput, model: string, numCtx: number, signal: AbortSignal, client: ChatClient, allowWrite: () => Promise<void>): Promise<void> {
+	private async writeFlashcards(target: NoteTarget, input: FlashcardInput, model: string, numCtx: number, signal: AbortSignal, client: ChatClient, allowWrite: () => Promise<void>): Promise<number> {
 		try {
 			const cards = await generateFlashcards(client, { model, numCtx, temperature: 0.2, think: false }, input, signal);
 			if (cards.length === 0) {
 				new Notice("No flashcards: the model could not answer the review questions from the transcript.", 6000);
-				return;
+				return 0;
 			}
 			await allowWrite();
 			await this.plugin.vault.writeSection(target, SECTION_FLASHCARDS, renderFlashcards(cards), "replace");
 			new Notice(`${cards.length} flashcard${cards.length === 1 ? "" : "s"} written.`, 4000);
+			return cards.length;
 		} catch (err) {
-			if (err instanceof Error && err.name === "AbortError") return;
-			new Notice(`Flashcards failed: ${(err as Error).message}`, 8000);
+			if (!(err instanceof Error && err.name === "AbortError")) new Notice(`Flashcards failed: ${(err as Error).message}`, 8000);
+			return 0;
 		}
 	}
 

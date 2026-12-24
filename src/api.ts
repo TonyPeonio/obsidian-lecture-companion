@@ -8,7 +8,7 @@ import { normalizePath, TFile } from "obsidian";
 import type { ActivityFeed, LcActivity } from "./core/lc-activity";
 import { oneLineSummary, safeFileName, sectionBody, SECTION_SUMMARY, SECTION_TRANSCRIPT } from "./core/notes";
 import { parseTranscript } from "./core/transcript";
-import { transcribeWav } from "./core/whisper/client";
+import { sendWav } from "./speech";
 import type LectureCompanionPlugin from "./main";
 import { partOption, playNote, recordingOf, type AudioPlayer } from "./play-api";
 import { TranscriptSearch } from "./said-index";
@@ -157,7 +157,7 @@ export function createApi(plugin: LectureCompanionPlugin, index: LectureIndex, p
 		async transcribe(wav16kMono: ArrayBuffer) {
 			const baseUrl = await plugin.startServer();
 			const language = plugin.settings.language === "auto" ? undefined : plugin.settings.language;
-			const result = await transcribeWav(plugin.http, baseUrl, wav16kMono, { language });
+			const result = await sendWav(plugin, baseUrl, wav16kMono, { language });
 			plugin.server.touch();
 			return result.text.replace(/\s+/g, " ").trim();
 		},

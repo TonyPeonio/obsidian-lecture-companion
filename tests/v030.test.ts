@@ -10,7 +10,6 @@ import { alignTranscriptToSlides } from "../src/core/align";
 import { sectionBody } from "../src/core/notes";
 import { parseTranscript } from "../src/core/transcript";
 import { buildSummaryMessages, languageInstruction } from "../src/core/summarize";
-import { surveyUrl } from "../src/setup";
 import { WHISPER_MODELS } from "../src/core/whisper/models";
 
 const base: HardwareInfo = { platform: "win32", arch: "x64", cpuCores: 8, ramGb: 16, gpu: { vendor: "none" } };
@@ -144,13 +143,5 @@ describe("summary language", () => {
 		expect(languageInstruction("Deutsch")).toMatch(/^Write your whole answer in Deutsch/);
 		const [sys] = buildSummaryMessages({ course: "C", date: "d", transcript: "**[0:00]** hi", language: "Español" }, 8192);
 		expect(sys?.content).toContain("Write your whole answer in Español");
-	});
-});
-
-describe("survey", () => {
-	it("only builds a link (nothing is sent)", () => {
-		const url = surveyUrl("Meetings");
-		expect(url.startsWith("https://github.com/TonyPeonio/obsidian-lecture-companion/discussions/new?")).toBe(true);
-		expect(decodeURIComponent(url)).toContain("**Meetings**");
 	});
 });

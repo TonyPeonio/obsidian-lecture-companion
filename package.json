@@ -1,7 +1,7 @@
 {
   "name": "lecture-companion",
-  "version": "0.8.1",
-  "description": "Record lectures with live local transcription (whisper.cpp), pull the day's slides from Canvas LMS, and summarize with Ollama — all into your course notes.",
+  "version": "0.9.0",
+  "description": "Record lectures and watch the transcript appear live, then get a summary with clickable timestamps, matched slides, deadlines and flashcards. Runs fully on your computer, or with your own API key.",
   "main": "main.js",
   "private": true,
   "scripts": {
@@ -23,7 +23,10 @@
     "transcription",
     "canvas",
     "lecture",
-    "ollama"
+    "ollama",
+    "captions",
+    "flashcards",
+    "anki"
   ],
   "author": "Tony Peonio",
   "license": "MIT",

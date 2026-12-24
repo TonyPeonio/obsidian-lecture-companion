@@ -1,13 +1,14 @@
 // First-run setup checklist: each requirement with its live status and a button that fixes it,
-// models recommended for this computer, a sample lecture to see results at once, and an optional
-// one-question survey that only opens a pre-filled GitHub discussion (no network call of its own).
+// models recommended for this computer, a sample lecture to see results at once, and the way
+// around all of it: a service the student has an API key for.
 
 import { type App, Modal, setIcon } from "obsidian";
 import { findModel, formatBytes, isModelInstalled } from "./core/whisper/models";
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
-import { REPO_URL } from "./core/report";
 import { LMS_LABELS } from "./core/lms";
+import { hostOf } from "./core/whisper/speech-api";
+import { HostedSetupModal } from "./hosted-setup";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
 import { t } from "./i18n";
@@ -19,13 +20,6 @@ interface RowEls {
 	icon: HTMLElement;
 	status: HTMLElement;
 	actions: HTMLElement;
-}
-
-/** The survey answer as a pre-filled GitHub Discussions link (the user posts it, or not). */
-export function surveyUrl(answer: string): string {
-	const title = `Using Lecture Companion for: ${answer}`;
-	const body = `I'll use Lecture Companion for: **${answer}**\n\n<!-- Anything else you'd like to share: what you study, what would make it more useful. -->`;
-	return `${REPO_URL}/discussions/new?category=general&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
 }
 
 export class SetupModal extends Modal {
@@ -45,6 +39,26 @@ export class SetupModal extends Modal {
 		this.titleEl.setText(t("setup.title"));
 		const c = this.contentEl;
 		c.createEl("p", { cls: "setting-item-description", text: t("setup.intro") });
+		const sample = c.createDiv({ cls: "lc-setup-sample" });
+		const sampleText = sample.createDiv();
+		sampleText.createDiv({ cls: "lc-setup-label", text: t("setup.sample") });
+		sampleText.createDiv({ cls: "lc-setup-status", text: t("setup.sampleDesc") });
+		sample.createEl("button", { text: t("setup.trySample") }).addEventListener("click", () => {
+			this.close();
+			void this.plugin.createSample();
+		});
+		c.createEl("h4", { text: t("setup.waysTitle") });
+		const ways = c.createDiv({ cls: "lc-setup-ways" });
+		const way = (title: string, desc: string): HTMLElement => {
+			const el = ways.createDiv({ cls: "lc-setup-way" });
+			el.createDiv({ cls: "lc-setup-label", text: title });
+			el.createDiv({ cls: "lc-setup-status", text: desc });
+			return el;
+		};
+		way(t("setup.localTitle"), t("setup.localDesc"));
+		way(t("setup.hostedTitle"), t("setup.hostedDesc"))
+			.createEl("button", { text: t("setup.hostedButton") })
+			.addEventListener("click", () => new HostedSetupModal(this.app, this.plugin, (used) => { if (used) void this.refresh(); }).open());
 		const rec = c.createDiv({ cls: "lc-setup-rec", attr: { "aria-live": "polite" } });
 		rec.setText(`${t("setup.recommended")}: ${t("setup.checking")}`);
 		void machineRecommendation().then(({ hw, rec: r }) => {
@@ -59,7 +73,6 @@ export class SetupModal extends Modal {
 			["chat", t("setup.chatServer")],
 			["chatModel", t("setup.chatModel")],
 			["lms", t("setup.lms")],
-			["sample", t("setup.sample")],
 		] as const) {
 			const li = list.createEl("li", { cls: "lc-setup-row" });
 			const icon = li.createSpan({ cls: "lc-setup-icon", attr: { "aria-hidden": "true" } });
@@ -69,7 +82,6 @@ export class SetupModal extends Modal {
 			const actions = li.createDiv({ cls: "lc-setup-actions" });
 			this.rows.set(id, { icon, status, actions });
 		}
-		if (!this.plugin.settings.surveyDone) this.renderSurvey(c);
 		const buttons = c.createDiv({ cls: "modal-button-container" });
 		buttons.createEl("button", { text: t("setup.openSettings") }).addEventListener("click", () => {
 			this.close();
@@ -101,14 +113,22 @@ export class SetupModal extends Modal {
 	}
 
 	async refresh(): Promise<void> {
-		for (const id of this.rows.keys()) if (id !== "sample") this.set(id, "checking", t("setup.checking"));
-		this.set("sample", "optional", t("setup.sampleDesc"), [{ label: t("setup.trySample"), run: () => { this.close(); void this.plugin.createSample(); } }]);
+		for (const id of this.rows.keys()) this.set(id, "checking", t("setup.checking"));
 		this.checkLms();
 		await Promise.all([this.checkWhisper(), this.checkModel(), this.checkChat()]);
 	}
 
 	private async checkWhisper(): Promise<void> {
 		const s = this.plugin.settings;
+		if (s.speechProvider === "api") {
+			return this.set("whisper", "ok", t("setup.speechHosted", { host: hostOf(s.speechApiUrl) }), [{ label: t("setup.useLocal"), run: async () => {
+				s.speechProvider = "whisper";
+				await this.plugin.saveSettings();
+				this.plugin.server.stop();
+				this.plugin.refreshViews();
+				await this.refresh();
+			} }]);
+		}
 		if (s.remoteWhisperUrl) return this.set("whisper", "ok", `Remote whisper-server: ${s.remoteWhisperUrl}`);
 		const found = await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps());
 		if (found) return this.set("whisper", "ok", t("setup.whisperFound", { path: found }));
@@ -131,6 +151,7 @@ export class SetupModal extends Modal {
 
 	private async checkModel(): Promise<void> {
 		const s = this.plugin.settings;
+		if (s.speechProvider === "api") return this.set("model", "ok", t("setup.speechHostedModel", { model: s.speechApiModel }));
 		if (s.remoteWhisperUrl) return this.set("model", "ok", "The remote server has its own model.");
 		const entry = findModel(s.whisperModel);
 		const { rec } = await machineRecommendation();
@@ -211,22 +232,5 @@ export class SetupModal extends Modal {
 		const lms = this.plugin.lms();
 		if (lms.configured) this.set("lms", "ok", t("setup.lmsOk", { lms: LMS_LABELS[lms.kind] }));
 		else this.set("lms", "optional", t("setup.lmsNone"), [{ label: t("setup.openSettings"), run: () => { this.close(); this.plugin.openSettings(); } }]);
-	}
-
-	private renderSurvey(c: HTMLElement): void {
-		const box = c.createDiv({ cls: "lc-survey", attr: { role: "group", "aria-label": t("survey.question") } });
-		box.createDiv({ cls: "lc-survey-q", text: t("survey.question") });
-		const row = box.createDiv({ cls: "lc-survey-options" });
-		const finish = async (answer?: string): Promise<void> => {
-			this.plugin.settings.surveyDone = true;
-			await this.plugin.saveSettings();
-			box.remove();
-			if (answer) window.open(surveyUrl(answer));
-		};
-		for (const key of ["survey.lectures", "survey.online", "survey.meetings", "survey.other"] as const) {
-			row.createEl("button", { text: t(key) }).addEventListener("click", () => void finish(t(key)));
-		}
-		row.createEl("button", { text: t("survey.skip"), cls: "mod-muted" }).addEventListener("click", () => void finish());
-		box.createDiv({ cls: "setting-item-description", text: t("survey.note") });
 	}
 }

@@ -1,4 +1,4 @@
-import { Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 import { LcNotice as Notice, logError } from "./report-modal";
 import { describePull, pullSlides } from "./canvas-pull";
 import { conventionsBlock, upsertConventions } from "./core/agent-bridge";
@@ -14,6 +14,7 @@ import { ClassReminders } from "./reminders";
 import { TimestampLinks } from "./timestamps";
 import { RecordingInbox } from "./inbox";
 import type { MarkKind } from "./core/transcript";
+import type { TranscriptSegment } from "./core/audio/pipeline";
 import { recordingTimeInsert } from "./core/typed-note";
 import { addLectureLink, addTodos, courseNotePath, planCourseLinkRepairs, formatTimestamp, renamedAttachment, sectionBody, ensureTodoSection, retargetLinks, extractTodos, replaceAttachmentRefs, renameAttachmentRefs, refersToAttachment, SECTION_MY_NOTES, dateHeading, detectDate, lectureNotePath, migrateCourseIndex, oneLineSummary, renderLectureNote, safeFileName, SECTION_SLIDES, SECTION_SUMMARY, setLectureLinkSummary, SECTION_TRANSCRIPT, stripFrontmatter, toISODate, type NoteKind } from "./core/notes";
 import { ImportModal, importNotesAsLecture, listImportableNotes } from "./import";
@@ -26,6 +27,9 @@ import { MoodleClient } from "./core/moodle";
 import { NoLms, type CourseFilesProvider } from "./core/lms";
 import { ReportModal, setReporter } from "./report-modal";
 import { SetupModal } from "./setup";
+import { ankiFile, flashcardsOfNote, type AnkiNote } from "./core/anki";
+import { VIDEO_PROPERTY } from "./core/video-link";
+import { REPO_URL } from "./core/report";
 import { t } from "./i18n";
 import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
@@ -33,7 +37,7 @@ import { buildTranslateMessages, cleanTranslation, translatedHeading, translatio
 import { hasGaps, parseTranscript } from "./core/transcript";
 import { CLOSING_GRACE_MS, recoverInterrupted, recoveryNotice } from "./core/recording";
 import { applyGapFills, fillGaps, gapFillSummary, type GapFillResult } from "./core/retranscribe";
-import { transcribeWav } from "./core/whisper/client";
+import { chunkLengths, sendWav, speechUrl } from "./speech";
 import { decodeAudioFile, TARGET_RATE } from "./recorder";
 import { SAMPLE_COURSE, SAMPLE_DECK, sampleLectureNote, samplePdf } from "./core/sample";
 import { locateWhisperServer } from "./core/whisper/locate";
@@ -185,14 +189,9 @@ export default class LectureCompanionPlugin extends Plugin {
 			() => this.settings.moodleToken,
 			this.http,
 		);
-		this.openai = new OpenAiClient(
+		this.openai = this.openAiClient(
 			() => this.settings.openaiUrl,
 			() => this.settings.openaiKey,
-			(input, init) => window.fetch(input, init),
-			async (url, method, body, headers) => {
-				const res = await requestUrl({ url, method, body, headers, contentType: body === undefined ? undefined : "application/json", throw: false });
-				return { status: res.status, text: res.text };
-			},
 		);
 		setReporter((summary) => new ReportModal(this.app, this, summary).open());
 		this.setUpBatterySaver();
@@ -248,7 +247,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (!checking) {
 					this.session.stop().then(
 						(target) => target && new Notice(`Lecture note written: ${target.path}`),
-						(err: Error) => new Notice(`Stop failed: ${err.message}`, 8000),
+						(err: Error) => this.sayEnded(err, `Stop failed: ${err.message}`),
 					);
 				}
 				return true;
@@ -474,6 +473,42 @@ export default class LectureCompanionPlugin extends Plugin {
 				return true;
 			},
 		});
+		this.addCommand({
+			id: "import-captions",
+			name: t("cmd.importCaptions"),
+			checkCallback: (checking) => {
+				if (this.session.isBusy) return false;
+				if (!checking) void this.activateView().then((view) => view?.pickCaptions());
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "make-flashcards",
+			name: t("cmd.makeFlashcards"),
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!(file instanceof TFile) || file.extension !== "md" || this.session.isBusy) return false;
+				if (!checking) {
+					void this.activateView();
+					this.session.makeFlashcards(this.targetForExistingNote(file.path)).catch((err: Error) => {
+						if (err.name !== "AbortError") new Notice(t("notice.flashcardsFailed", { reason: err.message }), 10_000);
+					});
+				}
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "export-anki",
+			name: t("cmd.exportAnki"),
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				const course = file ? this.courseOfPath(file.path) : "";
+				if (!course) return false;
+				if (!checking) void this.exportAnki(course).catch((err: Error) => new Notice(t("notice.flashcardsFailed", { reason: err.message }), 10_000));
+				return true;
+			},
+		});
+		this.addCommand({ id: "feedback", name: t("cmd.feedback"), callback: () => this.openFeedback() });
 		this.addCommand({ id: "report-problem", name: t("cmd.report"), callback: () => this.openReport() });
 		this.addCommand({ id: "setup-checklist", name: t("cmd.setup"), callback: () => this.openSetup() });
 		this.addCommand({ id: "try-sample", name: t("cmd.sample"), callback: () => void this.createSample() });
@@ -883,6 +918,14 @@ export default class LectureCompanionPlugin extends Plugin {
 		}
 	}
 
+	/** A client for an OpenAI-compatible server (the one in the settings, or one that is being tried in the setup dialog). */
+	openAiClient(url: () => string, key: () => string): OpenAiClient {
+		return new OpenAiClient(url, key, (input, init) => window.fetch(input, init), async (address, method, body, headers) => {
+			const res = await requestUrl({ url: address, method, body, headers, contentType: body === undefined ? undefined : "application/json", throw: false });
+			return { status: res.status, text: res.text };
+		});
+	}
+
 	/**
 	 * The chat server for everything the user starts: summaries, flashcards, catch-up, review notes,
 	 * translation, the test in the settings. Each request takes the chat model for as long as it
@@ -921,7 +964,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			language: s.language,
 			vadModelPath: s.useVad ? modelPath(this.modelsDir, VAD_MODEL) : undefined,
 			extraArgs: parseExtraArgs(s.extraServerArgs),
-			remoteUrl: s.remoteWhisperUrl || undefined,
+			remoteUrl: speechUrl(s) || undefined,
 			idleUnloadMs: s.idleUnloadMinutes * 60_000,
 		};
 	}
@@ -933,7 +976,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		// (the server manager, disposed then, spawns nothing either; see `WhisperServerManager.dispose`).
 		const unloaded = (): Error => new Error("Lecture Companion was unloaded; Whisper is not started.");
 		if (this.unloaded) throw unloaded();
-		if (!this.settings.remoteWhisperUrl && !this.server.isRunning) {
+		if (!speechUrl(this.settings) && !this.server.isRunning) {
 			this.cachedBinary = (await locateWhisperServer(this.settings.whisperBinaryPath, nodeLocateDeps())) ?? "";
 			if (this.unloaded) throw unloaded();
 		}
@@ -1707,6 +1750,63 @@ export default class LectureCompanionPlugin extends Plugin {
 		else new Notice(`Backups are in ${root}`, 10_000);
 	}
 
+	/** Captions or a transcript that exists already become the lecture note; the video's address goes into its properties. */
+	async importCaptions(course: string, date: string, segments: TranscriptSegment[], video: string): Promise<NoteTarget | undefined> {
+		return this.session.importTranscript(course, date, segments, async (target) => {
+			const file = target.parentHeading ? null : this.vault.file(target.path);
+			if (!file || !video) return;
+			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+				// The first video stays: the times of the transcript above belong to it.
+				fm[VIDEO_PROPERTY] ??= video;
+			});
+		});
+	}
+
+	/** Writes the course's flashcards as a file Anki imports, next to the course note, and shows it in the file manager. */
+	async exportAnki(course: string): Promise<void> {
+		const paths = new Set(this.api.lectures(course).map((l) => l.path));
+		paths.add(this.noteTargetFor(course, toISODate()).path);
+		paths.add(courseNotePath(this.folderFor(course), course));
+		const notes: AnkiNote[] = [];
+		let lectures = 0;
+		for (const path of paths) {
+			const file = this.vault.file(path);
+			if (!file) continue;
+			const cards = flashcardsOfNote(await this.app.vault.cachedRead(file));
+			if (cards.length > 0) lectures++;
+			notes.push(...cards.map((c) => ({ ...c, date: /(\d{4}-\d{2}-\d{2})/.exec(file.name)?.[1] ?? "" })));
+		}
+		if (notes.length === 0) {
+			new Notice(t("notice.noFlashcards", { course, command: t("cmd.makeFlashcards") }), 10_000);
+			return;
+		}
+		const name = safeFileName(course);
+		const path = normalizePath(`${this.folderFor(course)}/${name}/${name} flashcards for Anki.txt`);
+		// Not through the vault: Obsidian does not index .txt files, and the export is made anew each time.
+		await this.app.vault.adapter.write(path, ankiFile(course, notes));
+		new Notice(t("notice.ankiWritten", { count: notes.length, lectures, path }), 15_000);
+		const adapter = this.app.vault.adapter;
+		const shell = (window.require?.("electron") as { shell?: { showItemInFolder(p: string): void } } | undefined)?.shell;
+		if (adapter instanceof FileSystemAdapter) shell?.showItemInFolder(adapter.getFullPath(path));
+	}
+
+	/**
+	 * The notice for a recording or a file that ended with an error. When the transcript is in the
+	 * note and only the summary is missing, it says that, not that the lecture failed: it is what
+	 * everyone sees who records before a chat model is set up.
+	 */
+	sayEnded(err: Error, failed: string): void {
+		const { onlySummaryMissing, target } = this.session;
+		if (!onlySummaryMissing || !target) new Notice(failed, 10_000);
+		else if (err.name === "AbortError") new Notice(`Lecture note written: ${target.path}`);
+		else new Notice(t("notice.writtenNoSummary", { path: target.path, reason: err.message }), 15_000);
+	}
+
+	/** Opens GitHub's new-issue page for a suggestion; the user writes and posts it, or not. */
+	openFeedback(): void {
+		window.open(`${REPO_URL}/issues/new?title=${encodeURIComponent("Suggestion: ")}`);
+	}
+
 	/** "Try a sample": a lecture note with transcript, slides (a small generated PDF) and summary, no setup needed. */
 	async createSample(): Promise<void> {
 		const date = toISODate();
@@ -1835,7 +1935,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		const vocab = settings.whisperVocabulary ? await this.courseVocabulary(await this.seriesOfNote(target.path), target).catch(() => []) : [];
 		const result = await fillGaps(section, {
 			sampleRate: TARGET_RATE,
-			chunker: { maxChunkSec: Math.max(5, settings.chunkSeconds), silenceCutMs: Math.max(200, settings.silenceCutMs) },
+			chunker: chunkLengths(settings),
 			markQuestions: settings.detectQuestions,
 			loadAudio: async (link) => {
 				const file = this.app.metadataCache.getFirstLinkpathDest(link, target.path);
@@ -1858,8 +1958,8 @@ export default class LectureCompanionPlugin extends Plugin {
 				stillWanted();
 				const baseUrl = await this.server.ensureRunning();
 				stillWanted();
-				const send = (): ReturnType<typeof transcribeWav> =>
-					transcribeWav(this.http, baseUrl, wav, {
+				const send = (): ReturnType<typeof sendWav> =>
+					sendWav(this, baseUrl, wav, {
 						// `plain`: the first answer looped or repeated the prompt, so this request carries none.
 						prompt: requestPrompt(vocab, request),
 						language: settings.language === "auto" ? undefined : settings.language,

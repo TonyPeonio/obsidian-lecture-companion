@@ -7,6 +7,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { editorInfoField, type MarkdownPostProcessorContext, TFile } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
 import { findTimestamps } from "./core/transcript";
+import { VIDEO_PROPERTY, videoAt, videoUrl } from "./core/video-link";
 import type LectureCompanionPlugin from "./main";
 import { PLAY_WAIT_MS, startOrPutAway } from "./play-api";
 
@@ -41,6 +42,12 @@ export class TimestampLinks {
 		return null;
 	}
 
+	/** The address of the video the note's transcript belongs to (its `video` property), for a lecture that has no recording here. */
+	videoOf(sourcePath: string): string | null {
+		const file = this.plugin.app.vault.getAbstractFileByPath(sourcePath);
+		return file instanceof TFile ? videoUrl(this.plugin.app.metadataCache.getFileCache(file)?.frontmatter?.[VIDEO_PROPERTY]) : null;
+	}
+
 	private process(el: HTMLElement, ctx: MarkdownPostProcessorContext): void {
 		if (!/\[\d{1,3}:\d{2}/.test(el.textContent ?? "")) return;
 		// Right after Obsidian starts, a note can render before the metadata index has reached it,
@@ -48,7 +55,7 @@ export class TimestampLinks {
 		// again and says so if there is none); skip only notes that are indexed and have no recording.
 		const file = this.plugin.app.vault.getAbstractFileByPath(ctx.sourcePath);
 		const indexed = file instanceof TFile && this.plugin.app.metadataCache.getFileCache(file) !== null;
-		if (indexed && !this.audioFileOf(ctx.sourcePath)) return;
+		if (indexed && !this.audioFileOf(ctx.sourcePath) && !this.videoOf(ctx.sourcePath)) return;
 		const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
 			acceptNode: (node) => (node.parentElement?.closest("code, pre, a, .lc-timestamp") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
 		});
@@ -83,7 +90,7 @@ export class TimestampLinks {
 	}
 
 	private editorExtension() {
-		const hasAudio = (path: string): boolean => this.audioFileOf(path) !== null;
+		const hasAudio = (path: string): boolean => this.audioFileOf(path) !== null || this.videoOf(path) !== null;
 		const seek = (path: string, seconds: number, from: HTMLElement): Promise<void> => this.seek(path, seconds, from);
 		const mark = (seconds: number) => Decoration.mark({ class: "lc-timestamp", attributes: { "data-lc-seconds": String(seconds), "aria-label": "Play the recording from here (Alt-click to edit)" } });
 		const build = (view: EditorView): DecorationSet => {
@@ -127,7 +134,9 @@ export class TimestampLinks {
 	async seek(sourcePath: string, seconds: number, from: HTMLElement): Promise<void> {
 		const file = this.audioFileOf(sourcePath);
 		if (!file) {
-			new Notice("This note has no recording to play.");
+			const video = this.videoOf(sourcePath);
+			if (video) window.open(videoAt(video, seconds));
+			else new Notice("This note has no recording to play.");
 			return;
 		}
 		const src = this.plugin.app.vault.getResourcePath(file).split("?")[0] ?? "";

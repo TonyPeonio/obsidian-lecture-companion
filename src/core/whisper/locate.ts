@@ -77,7 +77,7 @@ export interface InstallHint {
 }
 
 export const WHISPER_RELEASES_URL = "https://github.com/ggml-org/whisper.cpp/releases";
-export const INSTALL_GUIDE_URL = "https://github.com/TonyPeonio/obsidian-lecture-companion#installing-whispercpp";
+export const INSTALL_GUIDE_URL = "https://github.com/TonyPeonio/obsidian-lecture-companion/blob/main/docs/install.md";
 
 export function installHint(platform: string): InstallHint {
 	if (platform === "win32") {
@@ -87,7 +87,7 @@ export function installHint(platform: string): InstallHint {
 			url: WHISPER_RELEASES_URL,
 			guideUrl: INSTALL_GUIDE_URL,
 			text:
-				"Easiest: run the install script from the plugin's README (Install guide button) in Command Prompt or PowerShell; it downloads the official whisper-bin-x64.zip, verifies it and unpacks it to %LOCALAPPDATA%\\whisper.cpp. " +
+				"Easiest: run the install script from the install guide (Install guide button) in Command Prompt or PowerShell; it downloads the official whisper-bin-x64.zip, verifies it and unpacks it to %LOCALAPPDATA%\\whisper.cpp. " +
 				"Or unzip whisper-bin-x64.zip from the releases page yourself (use a bNNNN build tag; the vX.Y.Z tags carry no files) and paste the path to whisper-server.exe above. " +
 				"The CPU build is the right one; no NVIDIA card needed.",
 		};

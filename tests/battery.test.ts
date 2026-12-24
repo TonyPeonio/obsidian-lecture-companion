@@ -31,10 +31,29 @@ function tone(seconds: number, amplitude = 0.3): Float32Array {
 // ------------------------------------------------------------------- policy
 
 describe("battery policy", () => {
-	it("is on by default with 50 and 80, and the level decides also while charging", () => {
-		expect(batteryPolicy(DEFAULT_SETTINGS)).toEqual(POLICY);
-		// An install from before 0.5.0 gets the same.
+	it("is on by default with 50 and 40, and the level decides also while charging; an earlier install keeps its 80", () => {
+		expect(batteryPolicy(DEFAULT_SETTINGS)).toEqual({ ...POLICY, summaryAtLeast: 40 });
+		expect(batteryPolicy(migrateSettings(null))).toEqual({ ...POLICY, summaryAtLeast: 40 });
+		// An install from before 0.9.0, also from before the battery saver (0.5.0): nothing changes for it.
 		expect(batteryPolicy(migrateSettings({ keepAudio: false }))).toEqual(POLICY);
+		expect(batteryPolicy(migrateSettings({ batterySummaryAtLeast: 65 }))).toMatchObject({ summaryAtLeast: 65 });
+	});
+
+	it("shows every setting to an earlier install and the short list to a new one, and keeps a choice", () => {
+		expect(migrateSettings(null).showAdvanced).toBe(false);
+		expect(migrateSettings({ keepAudio: false }).showAdvanced).toBe(true);
+		expect(migrateSettings({ showAdvanced: false }).showAdvanced).toBe(false);
+		// Saved once by 0.9.0 with the new default: it is a choice now, not a missing value.
+		expect(migrateSettings({ showAdvanced: false }).batterySummaryAtLeast).toBe(40);
+	});
+
+	it("holds back only what runs on this computer", () => {
+		const s = migrateSettings({ keepAudio: false });
+		expect(batteryPolicy({ ...s, speechProvider: "api" })).toMatchObject({ transcribeAbove: 0, summaryAtLeast: 80 });
+		expect(batteryPolicy({ ...s, remoteWhisperUrl: "http://100.64.0.2:8080" })).toMatchObject({ transcribeAbove: 0, summaryAtLeast: 80 });
+		expect(batteryPolicy({ ...s, remoteWhisperUrl: "http://127.0.0.1:8080" })).toMatchObject({ transcribeAbove: 50 });
+		expect(batteryPolicy({ ...s, llmProvider: "openai", openaiUrl: "https://api.openai.com/v1" })).toMatchObject({ transcribeAbove: 50, summaryAtLeast: 0 });
+		expect(batteryPolicy({ ...s, llmProvider: "openai", openaiUrl: "http://localhost:1234" })).toMatchObject({ summaryAtLeast: 80 });
 	});
 
 	it("“Catch up while recording” is on by default, also for an install from before 0.6.0, and a saved “off” is kept", () => {

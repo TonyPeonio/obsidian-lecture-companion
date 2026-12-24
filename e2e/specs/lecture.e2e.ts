@@ -249,7 +249,7 @@ describe("Lecture Companion in Obsidian", function () {
 		await row.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the command did not unfold the list" });
 		expect(await (await row.$(".lc-queue-open")).getText()).toBe("Algo 2026-09-01");
 		expect(await (await row.$(".lc-queue-owed")).getText()).toContain("still to do: summary");
-		expect(await (await row.$(".lc-queue-state")).getText()).toBe("waiting for the battery to be at 80% or more");
+		expect(await (await row.$(".lc-queue-state")).getText()).toBe("waiting for the battery to be at 40% or more");
 
 		// The summary is written by hand (as Summarize says it): the lecture waits no more, and the line is gone.
 		await browser.executeObsidian(({ app }, path) => {

@@ -8,3 +8,4 @@ models/
 test-vault/.obsidian/workspace*.json
 .obsidian-cache/
 .bench-cache/
+e2e-screenshots/

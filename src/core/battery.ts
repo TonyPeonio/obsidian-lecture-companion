@@ -4,6 +4,8 @@
 // A reading of null means "not known": the API is missing, it was refused, or it has not answered
 // yet. Not known is never treated as low. Everything then runs as it did before 0.5.0.
 
+import { chatRunsHere, speechRunsHere, type ProviderSettings } from "./providers";
+
 /** What the battery says right now. */
 export interface BatteryReading {
 	/** 0 (empty) to 1 (full). */
@@ -31,7 +33,7 @@ export interface BatteryPolicy {
 }
 
 /** The settings the policy is read from (a part of the plugin's settings). */
-export interface BatterySettings {
+export interface BatterySettings extends ProviderSettings {
 	batterySaver: boolean;
 	batteryTranscribeAbove: number;
 	batterySummaryAtLeast: number;
@@ -49,12 +51,16 @@ function percentSetting(value: unknown, fallback: number): number {
 	return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : fallback;
 }
 
-/** The policy the settings describe; a number that is missing or out of range is brought into 0 to 100. */
+/**
+ * The policy the settings describe; a number that is missing or out of range is brought into 0 to 100.
+ * Work that another computer or a service does costs this battery next to nothing, so a threshold
+ * applies only to what runs here: 0 for the rest, which holds nothing back.
+ */
 export function batteryPolicy(s: Partial<BatterySettings>): BatteryPolicy {
 	return {
 		enabled: s.batterySaver !== false,
-		transcribeAbove: percentSetting(s.batteryTranscribeAbove, 50),
-		summaryAtLeast: percentSetting(s.batterySummaryAtLeast, 80),
+		transcribeAbove: speechRunsHere(s) ? percentSetting(s.batteryTranscribeAbove, 50) : 0,
+		summaryAtLeast: chatRunsHere(s) ? percentSetting(s.batterySummaryAtLeast, 80) : 0,
 		ignoreWhenCharging: s.batteryIgnoreWhenCharging === true,
 	};
 }
