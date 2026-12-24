@@ -1,4 +1,5 @@
 import { citeFromTranscript } from "./cite";
+import { languageOf } from "./language";
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { formatTimestamp, sectionBody } from "./notes";
@@ -37,6 +38,21 @@ export interface SummaryInput {
 	kind?: "lecture" | "meeting";
 	/** Write the summary in this language (empty: the lecture's language). */
 	language?: string;
+}
+
+/**
+ * The language a summary is asked for in: the one that is set, else the lecture's by name. Asked for
+ * "in the language of the lecture" alone, every model tried answered in English (docs/measured.md).
+ * Nothing is added for a lecture in English, nor where the words do not say which language it is.
+ * The section headings are what deadlines, flashcards and the course note find the summary's parts by.
+ */
+function summaryLanguage(input: SummaryInput): string {
+	const set = input.language?.trim();
+	const spoken = set ? "" : languageOf(input.transcript);
+	const language = set || (spoken === "English" ? "" : spoken);
+	if (!language) return "";
+	const rule = `${languageInstruction(language)} Copy the section headings (###) exactly as they are given above, do not translate them.`;
+	return !set && input.extraInstructions?.trim() ? `${rule} Only if the additional instructions ask for another language, write in that one.` : rule;
 }
 
 /** The instruction that sets the output language, or "" for the lecture's own language. */
@@ -247,7 +263,7 @@ export function buildSummaryMessages(input: SummaryInput, numCtx: number): ChatM
 	if (input.extraInstructions?.trim()) parts.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
 	const source = input.source ?? "transcript";
 	const hints = source === "transcript" ? transcriptHints(fitted.transcript) : "";
-	const system = [meeting ? meetingPrompt(source) : systemPrompt(source), languageInstruction(input.language)].filter(Boolean).join("\n");
+	const system = [meeting ? meetingPrompt(source) : systemPrompt(source), summaryLanguage(input)].filter(Boolean).join("\n");
 	return [
 		{ role: "system", content: hints ? `${system}\n${hints}` : system },
 		{ role: "user", content: parts.join("\n") },
@@ -474,7 +490,7 @@ export function buildPartMessages(input: SummaryInput, part: PlannedPart, index:
 	if (part.slideText) user.push("", "## Slide text", "", part.slideText);
 	user.push("", `## Transcript, ${partHeading(index, count, part)}`, "", part.text);
 	if (input.extraInstructions?.trim()) user.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
-	const system = [partPrompt(meeting ? "meeting" : "lecture", index, count), languageInstruction(input.language), transcriptHints(part.text)].filter(Boolean).join("\n");
+	const system = [partPrompt(meeting ? "meeting" : "lecture", index, count), summaryLanguage(input), transcriptHints(part.text)].filter(Boolean).join("\n");
 	return [
 		{ role: "system", content: system },
 		{ role: "user", content: user.join("\n") },
@@ -490,7 +506,7 @@ export function buildMergeMessages(input: SummaryInput, parts: { fromSec: number
 		user.push("", `## Notes on ${partHeading(i, notes.length, part)}`, "", text.trim() || "(no notes for this part)");
 	});
 	if (input.extraInstructions?.trim()) user.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
-	const system = [closingPrompt(meeting ? "meeting" : "lecture", notes.length), languageInstruction(input.language)].filter(Boolean).join("\n");
+	const system = [closingPrompt(meeting ? "meeting" : "lecture", notes.length), summaryLanguage(input)].filter(Boolean).join("\n");
 	return [
 		{ role: "system", content: system },
 		{ role: "user", content: user.join("\n") },

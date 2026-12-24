@@ -8,8 +8,6 @@
 //
 import { appendFileSync } from "fs";
 import * as os from "os";
-import { Readable } from "stream";
-import { request } from "http";
 import type { TranscriptSegment } from "../src/core/audio/pipeline";
 import { LECTURE_SCRIPTS, writtenForm } from "../src/core/bench/scripts";
 import { checkSummary } from "../src/core/faithfulness";
@@ -20,19 +18,11 @@ import { judgeNotes } from "../src/core/sectioned";
 import { buildSummaryMessages, withTimes } from "../src/core/summarize";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { LECTURES } from "./lectures";
+import { patientFetch } from "./patient-fetch";
 
 const URL = "http://localhost:11434";
 
-/** Node's fetch gives up on an answer that takes more than five minutes to begin. */
-function post(path: string, body: unknown): Promise<Response> {
-	return new Promise((resolve, reject) => {
-		const req = request(`${URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json" } }, (res) =>
-			resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status: res.statusCode })),
-		);
-		req.on("error", reject);
-		req.end(JSON.stringify(body));
-	});
-}
+const post = (path: string, body: unknown): Promise<Response> => patientFetch(`${URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 function note(line: string): void {
 	console.log(line);

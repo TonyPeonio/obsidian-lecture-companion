@@ -1,34 +1,49 @@
 // Whether summaries are written in the language of the lecture. Runs in CI only
-// (.github/workflows/language.yml): it downloads several GB of models. Each lecture of
-// scripts/lectures.ts is summarized by one model, once for each way to ask, and every line of the
-// answer is looked at: written in the lecture's language or not, and are the section headings, which
-// the plugin finds the summary's parts by, still the ones asked for.
+// (.github/workflows/language.yml): it downloads several GB of models. The lectures of scripts/lectures.ts
+// are summarized by one model with the plugin's own code, and every line is looked at: is it in the
+// lecture's language, and are the section headings, which the plugin finds the summary's parts by, still
+// the ones asked for.
 //
-//   summary-language <model> <language code,...> <way,...> [most tokens to write]
+//   summary-language <model> <language code,...> <case,...>
 //
 import { appendFileSync } from "fs";
-import { Readable } from "stream";
-import { request } from "http";
 import type { TranscriptSegment } from "../src/core/audio/pipeline";
+import { deadlineBullets } from "../src/core/deadlines";
+import { generateFlashcards } from "../src/core/flashcards";
 import { transcriptToMarkdown } from "../src/core/notes";
-import type { ChatMessage } from "../src/core/ollama";
-import { OllamaClient } from "../src/core/ollama";
-import { buildSummaryMessages } from "../src/core/summarize";
+import { type ChatMessage, OllamaClient } from "../src/core/ollama";
+import { judgeNotes } from "../src/core/sectioned";
+import { summarizeLectureDetailed, type SummaryInput } from "../src/core/summarize";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { type Lecture, LECTURES } from "./lectures";
+import { patientFetch } from "./patient-fetch";
+
+interface Case {
+	/** How often the lecture is read, one after the other. */
+	times?: number;
+	numCtx?: number;
+	input?: Partial<SummaryInput>;
+	/** Without the last paragraph, which has the announcements. */
+	noEnd?: boolean;
+	cards?: boolean;
+	/** The request says nothing about the language but "in the language of the lecture", as before 0.11.2. */
+	unnamed?: boolean;
+	english?: boolean;
+}
+
+const CASES: Record<string, Case> = {
+	plain: { cards: true },
+	before: { unnamed: true },
+	/** Fifty minutes: the instruction is far from the end of what the model reads. */
+	long: { times: 17, cards: true },
+	/** Too long for the window: read in parts. */
+	parts: { times: 10, numCtx: 8192, cards: true },
+	quiet: { noEnd: true },
+	meeting: { input: { kind: "meeting" } },
+	english: { input: { extraInstructions: "Write the summary in English." }, english: true },
+};
 
 const URL = "http://localhost:11434";
-
-/** Node's fetch gives up on an answer that takes more than five minutes to begin. */
-function post(path: string, body: unknown): Promise<Response> {
-	return new Promise((resolve, reject) => {
-		const req = request(`${URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json" } }, (res) =>
-			resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status: res.statusCode })),
-		);
-		req.on("error", reject);
-		req.end(JSON.stringify(body));
-	});
-}
 
 function note(line: string): void {
 	console.log(line);
@@ -36,10 +51,10 @@ function note(line: string): void {
 }
 
 /** 150 words a minute; four characters a second where words are not set apart. */
-function transcriptOf(lecture: Lecture): string {
+function transcriptOf(paragraphs: string[][], times: number): string {
 	const segments: TranscriptSegment[] = [];
 	let at = 0;
-	for (const paragraph of lecture.paragraphs) {
+	for (const paragraph of Array.from({ length: times }, () => paragraphs).flat()) {
 		for (const text of paragraph) {
 			const sec = Math.max(text.split(/\s+/).length / 2.5, /[\u3040-\u30ff\u4e00-\u9fff]/.test(text) ? text.length / 4 : 0);
 			segments.push({ start: at, end: at + sec, text });
@@ -52,50 +67,57 @@ function transcriptOf(lecture: Lecture): string {
 
 const ENGLISH = /(?<!\p{L})(?:the|of|is|and|are|was|with|that|which|from|for|by|this|how|what|why|when|between|because)(?!\p{L})/giu;
 const count = (text: string, re: RegExp): number => (text.match(re) ?? []).length;
-
-type Way = (input: Parameters<typeof buildSummaryMessages>[0], lecture: Lecture, numCtx: number) => ChatMessage[];
-const last = (messages: ChatMessage[], line: string): ChatMessage[] => messages.map((m, i) => (i === messages.length - 1 ? { ...m, content: `${m.content}\n\n${line}` } : m));
-const WAYS: Record<string, Way> = {
-	/** What the plugin sends. */
-	now: (input, _lecture, numCtx) => buildSummaryMessages(input, numCtx),
-	/** The setting Summary language, filled in. */
-	setting: (input, lecture, numCtx) => buildSummaryMessages({ ...input, language: lecture.language }, numCtx),
-	/** Said once more after the transcript, without naming the language. */
-	end: (input, _lecture, numCtx) => last(buildSummaryMessages(input, numCtx), "Now write the summary, in the language the transcript above is in. Keep the section headings exactly as given."),
-	/** Said once more after the transcript, by name. */
-	named: (input, lecture, numCtx) => last(buildSummaryMessages(input, numCtx), `Now write the summary in ${lecture.language}, the language of the transcript above. Keep the section headings exactly as given, in English.`),
-};
+const isHeading = (line: string): boolean => /^\s*#{1,6}\s/.test(line);
+const spokenIn = (lines: string[], own: RegExp, other: RegExp): number => lines.filter((l) => count(l, own) > count(l, other)).length;
 
 async function main(): Promise<void> {
-	const [model = "", languages = "de", ways = "now", most = ""] = process.argv.slice(2);
-	const client = new OllamaClient(() => URL, fetch);
+	const [model = "", languages = "de", cases = "plain"] = process.argv.slice(2);
+	let asked = "";
+	let unnamed = false;
+	const client = new OllamaClient(() => URL, patientFetch);
+	const chat = client.chat.bind(client);
+	client.chat = (request) => {
+		const messages: ChatMessage[] = request.messages.map((m) => (unnamed && m.role === "system" ? { ...m, content: m.content.replace(/\nWrite your whole answer in .*$/m, "") } : m));
+		asked += `${messages[0]?.content ?? ""}\n`;
+		return chat({ ...request, messages });
+	};
 	await client.pull(model, () => undefined);
-	const options = { num_ctx: DEFAULT_SETTINGS.numCtx, temperature: 0.2, ...(Number(most) ? { num_predict: Number(most) } : {}) };
-	note(`${model}, Ollama ${await client.version()}${Number(most) ? `, the first ${most} tokens` : ""}\n`);
-	note("| Language | Asked | Lines in it | in English | Headings as asked | others | Announced | Terms | s |");
-	note("|---|---|---|---|---|---|---|---|---|");
+	note(`${model}, Ollama ${await client.version()}\n`);
+	note("| Language | Case | Lines in it | in English | Headings as asked | others | Points with a time | Deadlines found | Announced | Terms | Cards in it | Requests | s |");
+	note("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 	const texts: string[] = [];
 	for (const code of languages.split(",")) {
 		const lecture = (LECTURES as Record<string, Lecture>)[code];
 		if (!lecture) throw new Error(`no lecture in ${code}`);
-		const transcript = transcriptOf(lecture);
-		for (const way of ways.split(",")) {
-			const messages = WAYS[way]?.({ course: "BIO 101", date: "2026-12-24", transcript, kind: "lecture" }, lecture, options.num_ctx);
-			if (!messages) throw new Error(`no way ${way}`);
+		for (const name of cases.split(",")) {
+			const it = CASES[name];
+			if (!it) throw new Error(`no case ${name}`);
+			unnamed = !!it.unnamed;
+			asked = "";
+			const transcript = transcriptOf(it.noEnd ? lecture.paragraphs.slice(0, -1) : lecture.paragraphs, it.times ?? 1);
+			const input: SummaryInput = { course: "BIO 101", date: "2026-12-24", transcript, kind: "lecture", ...it.input };
+			const cfg = { model, numCtx: it.numCtx ?? DEFAULT_SETTINGS.numCtx, temperature: 0.2, think: false };
 			const start = Date.now();
-			const response = await post("/api/chat", { model, messages, options, keep_alive: "10m", think: false, stream: false });
-			const text = ((JSON.parse(await response.text()) as { message?: { content?: string } }).message?.content ?? "").trim();
-			const lines = text.split("\n").filter((l) => l.trim());
-			const headings = lines.filter((l) => /^\s*#{1,6}\s/.test(l)).map((l) => l.replace(/^[\s#]+|[\s:]+$/g, ""));
-			const asked = [...(messages[0]?.content ?? "").matchAll(/^### (.+)$/gm)].map((m) => m[1] ?? "");
-			const said = lines.filter((l) => !/^\s*#{1,6}\s/.test(l));
-			const inIt = said.filter((l) => count(l, lecture.common) > count(l, ENGLISH));
-			const english = said.filter((l) => count(l, ENGLISH) > count(l, lecture.common));
-			const announcements = /### Announcements and deadlines([\s\S]*?)(?:\n###|$)/.exec(text)?.[1]?.replace(/\[[\d:]+\]/g, "") ?? "";
-			const has = lecture.announced.filter((n) => new RegExp(`(?<!\\d)${n}(?!\\d)`).test(announcements)).length;
-			const named = lecture.terms.filter((t) => text.toLowerCase().includes(t.toLowerCase())).length;
-			note(`| ${code} | ${way} | **${inIt.length}/${said.length}** | ${english.length} | ${headings.filter((h) => asked.includes(h)).length} | ${headings.filter((h) => !asked.includes(h)).join("; ") || "none"} | ${has}/${lecture.announced.length} | ${named}/${lecture.terms.length} | ${((Date.now() - start) / 1000).toFixed(0)} |`);
-			texts.push(`\n===== ${code}, ${way}\n${text}`);
+			try {
+				const { text, calls, conversation } = await summarizeLectureDetailed(client, cfg, input);
+				const sec = (Date.now() - start) / 1000;
+				const headingsAsked = new Set([...asked.matchAll(/^### (.+)$/gm)].map((m) => m[1] ?? ""));
+				const lines = text.split("\n").filter((l) => l.trim());
+				const headings = lines.filter(isHeading).map((l) => l.replace(/^[\s#]+|[\s:]+$/g, ""));
+				const said = lines.filter((l) => !isHeading(l));
+				const [own, other] = it.english ? [ENGLISH, lecture.common] : [lecture.common, ENGLISH];
+				const points = judgeNotes(text.split("### Questions to review")[0] ?? "");
+				const deadlines = deadlineBullets(text);
+				const found = lecture.announced.filter((n) => deadlines.some((d) => new RegExp(`(?<!\\d)${n}(?!\\d)`).test(d.replace(/\[[\d:]+\]/g, "")))).length;
+				const terms = lecture.terms.filter((t) => text.toLowerCase().includes(t.toLowerCase())).length;
+				const cards = it.cards ? await generateFlashcards(client, cfg, { course: input.course, date: input.date, summary: text, transcript, conversation }) : [];
+				note(
+					`| ${code} | ${name} | **${spokenIn(said, own, other)}/${said.length}** | ${it.english ? "–" : spokenIn(said, ENGLISH, lecture.common)} | ${headings.filter((h) => headingsAsked.has(h)).length} | ${headings.filter((h) => !headingsAsked.has(h)).join("; ") || "none"} | ${points.cited}/${points.items} | ${deadlines.length} | ${found}/${lecture.announced.length} | ${terms}/${lecture.terms.length} | ${it.cards ? `${spokenIn(cards.map((c) => c.answer), own, other)}/${cards.length}` : "–"} | ${calls} | ${sec.toFixed(0)} |`,
+				);
+				texts.push(`\n===== ${code}, ${name}\n${text}${cards.length ? `\n--- cards\n${cards.map((c) => `${c.question}::${c.answer}`).join("\n")}` : ""}`);
+			} catch (err) {
+				note(`| ${code} | ${name} | failed: ${(err as Error).message.replaceAll("|", "/").slice(0, 200)} |`);
+			}
 		}
 	}
 	console.log(texts.join("\n"));
