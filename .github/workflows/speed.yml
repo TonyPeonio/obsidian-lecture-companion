@@ -1,0 +1,68 @@
+name: Speed of summaries
+
+# Where the minutes of a summary go on computers without a graphics card, and which model or option
+# makes it quicker (scripts/summary-speed.ts). By hand only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Minutes of lecture"
+        default: "10"
+      os:
+        description: "Machines (JSON list)"
+        default: '["ubuntu-latest", "windows-latest", "windows-11-arm"]'
+      choices:
+        description: "What each machine compares, one job for each line of the list (JSON): model|option=value model ..."
+        default: '["qwen3.5:4b qwen3.5:4b|num_thread=4"]'
+
+permissions:
+  contents: read
+
+jobs:
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+        choices: ${{ fromJSON(inputs.choices) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build the check
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts=false --prefix "$RUNNER_TEMP/tools" esbuild@$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+          "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" scripts/summary-speed.ts --bundle --platform=node --format=cjs --outfile=.e2e/summary-speed.cjs --log-level=warning
+      - name: Install Ollama (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/OllamaSetup.exe" https://ollama.com/download/OllamaSetup.exe
+          MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/OllamaSetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          curl -s -m 3 http://localhost:11434/api/version || powershell -NoProfile -Command 'Start-Process "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" serve -WindowStyle Hidden'
+      - name: Install Ollama (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/Ollama.zip" https://ollama.com/download/Ollama-darwin.zip
+          ditto -x -k "$RUNNER_TEMP/Ollama.zip" /Applications
+          nohup /Applications/Ollama.app/Contents/Resources/ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+      - name: Install Ollama (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          sleep 3
+          curl -s -m 3 http://localhost:11434/api/version || (nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &)
+      - name: Compare
+        env:
+          CHOICES: ${{ matrix.choices }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          for i in $(seq 1 45); do curl -s -m 3 http://localhost:11434/api/version && break; sleep 2; done
+          read -ra choices <<< "$CHOICES"
+          node .e2e/summary-speed.cjs "$MINUTES" "${choices[@]}"

@@ -1,0 +1,116 @@
+// Where the minutes of a summary go on a computer without a graphics card, and what makes it quicker.
+// Runs in CI only (.github/workflows/speed.yml): it downloads several GB of models. Each choice gets the
+// request the plugin sends, one after the other on the same machine, and Ollama's own timing of loading
+// the model, reading the lecture and writing the summary. Next to it what the summary is worth: how many
+// of the lecture's technical terms it names, and whether its times are supported by the transcript.
+//
+//   summary-speed <minutes> <model[|option=value...]> [...]
+//
+import { appendFileSync } from "fs";
+import * as os from "os";
+import { Readable } from "stream";
+import { request } from "http";
+import type { TranscriptSegment } from "../src/core/audio/pipeline";
+import { LECTURE_SCRIPTS, writtenForm } from "../src/core/bench/scripts";
+import { checkSummary } from "../src/core/faithfulness";
+import { transcriptToMarkdown } from "../src/core/notes";
+import { ndjson, OllamaClient } from "../src/core/ollama";
+import { judgeNotes } from "../src/core/sectioned";
+import { buildSummaryMessages, withTimes } from "../src/core/summarize";
+import { DEFAULT_SETTINGS } from "../src/settings";
+
+const URL = "http://localhost:11434";
+
+/** Node's fetch gives up on an answer that takes more than five minutes to begin. */
+function post(path: string, body: unknown): Promise<Response> {
+	return new Promise((resolve, reject) => {
+		const req = request(`${URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json" } }, (res) =>
+			resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status: res.statusCode })),
+		);
+		req.on("error", reject);
+		req.end(JSON.stringify(body));
+	});
+}
+
+function note(line: string): void {
+	console.log(line);
+	if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+}
+
+/** The benchmark's lecture scripts read one after the other at 150 words a minute, and the terms said in them. */
+function lecture(minutes: number): { transcript: string; terms: string[] } {
+	const segments: TranscriptSegment[] = [];
+	const scripts = Object.values(LECTURE_SCRIPTS);
+	let at = 0;
+	for (let i = 0; at < minutes * 60; i++) {
+		for (const paragraph of scripts[i % scripts.length]?.paragraphs ?? []) {
+			for (const sentence of paragraph.say.map(writtenForm)) {
+				const sec = sentence.split(/\s+/).length / 2.5;
+				if (at < minutes * 60) segments.push({ start: at, end: at + sec, text: sentence });
+				at += sec;
+			}
+			at += 2;
+		}
+	}
+	const transcript = transcriptToMarkdown(segments);
+	const terms = [...new Set(scripts.flatMap((s) => s.terms))].filter((t) => names(transcript, t));
+	return { transcript, terms };
+}
+
+const plain = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
+const names = (text: string, term: string): boolean => plain(text).includes(plain(term).trim());
+
+async function main(): Promise<void> {
+	const [minutes = "10", ...choices] = process.argv.slice(2);
+	const { transcript, terms } = lecture(Number(minutes));
+	const client = new OllamaClient(() => URL, fetch);
+	note(`${os.cpus()[0]?.model.trim()}, ${os.cpus().length} logical CPUs, ${Math.round(os.totalmem() / 2 ** 30)} GB, Ollama ${await client.version()}; ${minutes} minutes, ${transcript.length} characters\n`);
+	note("| Model | Load s | Read s | Tokens/s | Write s | Tokens/s | **Whole s** | GB | Characters | Points | Own times | Times | Supported | Terms |");
+	note("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+	const texts: string[] = [];
+	for (const choice of choices) {
+		const [model = "", ...set] = choice.split("|");
+		const options: Record<string, number> = { num_ctx: DEFAULT_SETTINGS.numCtx, temperature: 0.2 };
+		for (const s of set) options[s.split("=")[0] ?? ""] = Number(s.split("=")[1]);
+		try {
+			await client.pull(model, () => undefined);
+			const start = Date.now();
+			const body: Record<string, unknown> = { model, messages: buildSummaryMessages({ course: "Algorithms", date: "2026-12-24", transcript, kind: "lecture" }, options.num_ctx ?? 0), options, keep_alive: "10m", think: false, stream: true };
+			let response = await post("/api/chat", body);
+			if (response.status === 400) {
+				delete body.think;
+				response = await post("/api/chat", body);
+			}
+			if (!response.ok || !response.body) throw new Error(`${response.status} ${(await response.text()).slice(0, 300)}`);
+			let text = "";
+			let end: Record<string, unknown> = {};
+			for await (const chunk of ndjson(response.body)) {
+				if (chunk.error) throw new Error(JSON.stringify(chunk.error));
+				text += ((chunk.message ?? {}) as { content?: string }).content ?? "";
+				if (chunk.done) end = chunk;
+			}
+			const whole = (Date.now() - start) / 1000;
+			const sec = (key: string): number => Number(end[key] ?? 0) / 1e9;
+			const rate = (count: string, time: string): string => (Number(end[count] ?? 0) / sec(time)).toFixed(1);
+			const running = (await (await fetch(`${URL}/api/ps`)).json()) as { models?: { size?: number }[] };
+			const body0 = (t: string): string => t.split("### Questions to review")[0] ?? "";
+			const own = judgeNotes(body0(text));
+			const timed = withTimes(text, transcript);
+			const judged = judgeNotes(body0(timed));
+			const check = checkSummary(timed, transcript);
+			const named = terms.filter((t) => names(text, t)).length;
+			note(
+				`| \`${choice.replaceAll("|", " ")}\` | ${sec("load_duration").toFixed(0)} | ${sec("prompt_eval_duration").toFixed(0)} | ${rate("prompt_eval_count", "prompt_eval_duration")} | ${sec("eval_duration").toFixed(0)} | ${rate("eval_count", "eval_duration")} | **${whole.toFixed(0)}** | ${((running.models?.[0]?.size ?? 0) / 1e9).toFixed(1)} | ${text.length} | ${judged.items} | ${own.cited} | ${judged.cited} | ${check.supported}/${check.citations} | ${named}/${terms.length} |`,
+			);
+			texts.push(`\n===== ${choice}\n${timed}`);
+			// Out of memory, or the next request would find the lecture read already.
+			await (await post("/api/generate", { model, keep_alive: 0 })).text();
+			await new Promise((r) => setTimeout(r, 3000));
+		} catch (err) {
+			note(`| \`${choice.replaceAll("|", " ")}\` | failed: ${(err as Error).message.replaceAll("|", "/")} |`);
+		}
+	}
+	console.log(texts.join("\n"));
+}
+
+void main();

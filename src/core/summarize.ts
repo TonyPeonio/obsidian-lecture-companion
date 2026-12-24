@@ -638,7 +638,7 @@ export async function summarizeLectureDetailed(
 }
 
 /** The model's timestamps in the form the plugin reads, and a time for the points it gave none or a wrong one. */
-function withTimes(text: string, transcript: string): string {
+export function withTimes(text: string, transcript: string): string {
 	return citeFromTranscript(normalizeCitations(text, transcript), transcript).text;
 }
 
