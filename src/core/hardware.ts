@@ -32,6 +32,30 @@ export function chatMemoryGb(hw: HardwareInfo): number {
 	return hw.ramGb * 0.5;
 }
 
+/** No graphics card the setup knows of: the chat model runs on the processor (or on an AMD or Intel card, if Ollama can use it). */
+function onProcessor(hw: HardwareInfo): boolean {
+	return hw.gpu.vendor === "none";
+}
+
+/**
+ * On the processor alone what counts is the time, not only whether the model fits. Measured in CI on
+ * four processors (docs/measured.md): qwen3.5:9b, suggested for 20 GB and more until 0.11.0, takes twice
+ * as long as qwen3.5:4b, ten minutes for a ten-minute lecture. ARM processors take most of the time to
+ * read, and gemma4:e4b reads two and a half times as fast there; elsewhere it saves little and leaves
+ * out a little more. gemma4:e2b is quicker still, but got definitions wrong.
+ */
+function processorModel(hw: HardwareInfo, mem: number): string {
+	if (mem < 6) return "qwen3.5:2b";
+	return hw.arch === "arm64" && mem >= 7 ? "gemma4:e4b-it-qat" : "qwen3.5:4b";
+}
+
+/** Whether the suggested chat model takes about half the time of the one that is set. */
+export function suggestedIsQuicker(hw: HardwareInfo, current: string): boolean {
+	if (!onProcessor(hw)) return false;
+	const suggested = recommendModels(hw).chatModel;
+	return ["qwen3.5:9b", "qwen3.5:27b", ...(hw.arch === "arm64" ? ["qwen3.5:4b"] : [])].includes(current) && suggested !== current;
+}
+
 export function recommendModels(hw: HardwareInfo): Recommendation {
 	const appleSilicon = hw.platform === "darwin" && hw.arch === "arm64";
 	const nvidia = hw.gpu.vendor === "nvidia" && (hw.gpu.vramGb ?? 0) >= 4;
@@ -66,12 +90,11 @@ export function recommendModels(hw: HardwareInfo): Recommendation {
 		}
 	}
 	const mem = chatMemoryGb(hw);
-	let chatModel: string;
-	if (mem >= 28) chatModel = "qwen3.5:27b";
-	else if (mem >= 10) chatModel = "qwen3.5:9b";
-	else if (mem >= 6) chatModel = "qwen3.5:4b";
-	else chatModel = "qwen3.5:2b";
+	const chatModel = onProcessor(hw) ? processorModel(hw, mem) : mem >= 28 ? "qwen3.5:27b" : mem >= 10 ? "qwen3.5:9b" : mem >= 6 ? "qwen3.5:4b" : "qwen3.5:2b";
 	const where = hw.gpu.vendor === "nvidia" && hw.gpu.vramGb ? `${Math.round(hw.gpu.vramGb)} GB of VRAM` : hw.gpu.vendor === "apple" ? `${Math.round(hw.ramGb)} GB of unified memory` : `${Math.round(hw.ramGb)} GB of RAM`;
-	const chatWhy = `${where}: ${chatModel} with a 32k context fits${mem < 10 ? "; summaries are shorter and less precise than with a 9b model" : ""}.`;
+	const chatWhy =
+		onProcessor(hw) && mem >= 10
+			? `${where} and no NVIDIA card: on the processor qwen3.5:9b is a little more thorough and takes about twice as long. If Ollama uses an AMD or Intel graphics card here, qwen3.5:9b is the better choice.`
+			: `${where}: ${chatModel} with a 32k context fits${mem < 10 ? "; summaries are shorter and less precise than with a 9b model" : ""}.`;
 	return { whisperModel, whisperWhy, chatModel, chatWhy, build };
 }

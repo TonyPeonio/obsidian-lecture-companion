@@ -11,6 +11,7 @@ on:
       - ".github/workflows/summary.yml"
       - "e2e/slow/**"
       - "src/core/cite.ts"
+      - "src/core/hardware.ts"
       - "src/core/local-setup.ts"
       - "src/core/ollama.ts"
   workflow_dispatch:
@@ -25,6 +26,10 @@ jobs:
       matrix:
         os: [windows-latest, windows-11-arm, macos-latest, ubuntu-latest, ubuntu-24.04-arm]
         minutes: [10, 50]
+        # Too long for one request: read in parts.
+        include:
+          - { os: ubuntu-latest, minutes: 80 }
+          - { os: ubuntu-24.04-arm, minutes: 80 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     defaults:

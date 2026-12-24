@@ -7,6 +7,7 @@ import { findModel, formatBytes, isModelInstalled } from "./core/whisper/models"
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { LMS_LABELS } from "./core/lms";
+import { suggestedIsQuicker } from "./core/hardware";
 import { isThisComputer } from "./core/providers";
 import { hostOf } from "./core/whisper/speech-api";
 import { fasterModel, keepsUp, offeredModel, processorOf } from "./core/whisper/speed";
@@ -334,14 +335,17 @@ export class SetupModal extends Modal {
 		this.set("chat", "ok", t("setup.chatReachable", { name: ollama ? "Ollama" : "The server", url: client.baseUrl }));
 		const model = this.plugin.chatModel();
 		const models = await client.listModels().catch(() => []);
-		const { rec } = await machineRecommendation();
+		const { hw, rec } = await machineRecommendation();
 		const useRec = ollama && rec.chatModel !== model ? [{ label: t("setup.use", { model: rec.chatModel }), run: async () => {
 			s.ollamaModel = rec.chatModel;
 			await this.plugin.saveSettings();
 			await this.checkChat();
 		} }] : [];
 		if (!model) return this.set("chatModel", "missing", t("setup.chatModelNone"), [{ label: t("setup.openSettings"), run: () => this.plugin.openSettings() }]);
-		if (models.some((m) => m.name === model || m.name === `${model}:latest`)) return this.set("chatModel", "ok", t("setup.chatModelOk", { model }), useRec);
+		if (models.some((m) => m.name === model || m.name === `${model}:latest`)) {
+			const quicker = ollama && isThisComputer(client.baseUrl) && suggestedIsQuicker(hw, model);
+			return this.set("chatModel", "ok", t(quicker ? "setup.chatModelSlow" : "setup.chatModelOk", { model, better: rec.chatModel }), useRec);
+		}
 		this.set("chatModel", "missing", t("setup.chatModelMissing", { model }), [
 			...(ollama
 				? [{

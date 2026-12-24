@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatMemoryGb, recommendModels, type HardwareInfo } from "../src/core/hardware";
+import { chatMemoryGb, recommendModels, suggestedIsQuicker, type HardwareInfo } from "../src/core/hardware";
 import { SAMPLE_COURSE, sampleLectureNote, samplePages, samplePdf, SAMPLE_DECK } from "../src/core/sample";
 import { backupPlan, backupStamp, backupsToPrune } from "../src/core/backup";
 import { buildTranslateMessages, cleanTranslation, translatedHeading, translationChunks } from "../src/core/translate";
@@ -44,6 +44,32 @@ describe("model recommendations", () => {
 		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 8 }).whisperModel).toBe("large-v3-turbo-q8_0");
 		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 4, gpu: { vendor: "nvidia", vramGb: 6 } }).whisperModel).toBe("large-v3-turbo");
 		expect(recommendModels({ ...base, ramGb: 12 }).chatModel).toBe("qwen3.5:4b");
+	});
+
+	it("suggests, without a graphics card, a chat model the processor can run in a few minutes, whatever the memory", () => {
+		for (const gb of [15, 16, 32, 64, 128]) {
+			const r = recommendModels({ ...base, ramGb: gb });
+			expect(r.chatModel).toBe("qwen3.5:4b");
+			// ARM processors read slowly; this one reads two and a half times as fast there.
+			expect(recommendModels({ ...base, arch: "arm64", ramGb: gb }).chatModel).toBe("gemma4:e4b-it-qat");
+		}
+		expect(recommendModels({ ...base, ramGb: 32 }).chatWhy).toContain("AMD");
+		// Too little memory for them.
+		expect(recommendModels({ ...base, ramGb: 8 }).chatModel).toBe("qwen3.5:2b");
+		expect(recommendModels({ ...base, arch: "arm64", ramGb: 8 }).chatModel).toBe("qwen3.5:2b");
+		// With a graphics card, or on Apple silicon, what fits is quick.
+		expect(recommendModels({ ...base, ramGb: 32, gpu: { vendor: "nvidia", vramGb: 8 } }).chatModel).toBe("qwen3.5:4b");
+		expect(recommendModels({ platform: "darwin", arch: "arm64", cpuCores: 10, ramGb: 32, gpu: { vendor: "apple" } }).chatModel).toBe("qwen3.5:9b");
+	});
+
+	it("says that the suggested chat model is quicker only where that was measured", () => {
+		const big = { ...base, ramGb: 32 };
+		expect(suggestedIsQuicker(big, "qwen3.5:9b")).toBe(true);
+		expect(suggestedIsQuicker(big, "qwen3.5:4b")).toBe(false);
+		expect(suggestedIsQuicker({ ...big, arch: "arm64" }, "qwen3.5:4b")).toBe(true);
+		expect(suggestedIsQuicker({ ...base, ramGb: 12, arch: "arm64" }, "qwen3.5:4b")).toBe(false);
+		expect(suggestedIsQuicker(big, "llama3.2:3b")).toBe(false);
+		expect(suggestedIsQuicker({ ...big, gpu: { vendor: "nvidia", vramGb: 8 } }, "qwen3.5:9b")).toBe(false);
 	});
 
 	it("only recommends Whisper models the plugin can download", () => {

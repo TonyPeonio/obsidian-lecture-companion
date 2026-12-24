@@ -192,6 +192,7 @@ export const EN = {
 	"setup.chatStopped": "Ollama is installed but not running. Start it, then press Check again.",
 	"setup.chatModel": "Chat model",
 	"setup.chatModelOk": "{model} is installed.",
+	"setup.chatModelSlow": "{model} is installed. No NVIDIA graphics card was found: if summaries take long here, {better} needs half the time or less and leaves out a little more.",
 	"setup.chatModelMissing": "{model} is not installed.",
 	"setup.chatModelNone": "No model chosen.",
 	"setup.lms": "Course site (optional)",
