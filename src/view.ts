@@ -11,7 +11,8 @@ import { AUDIO_SOURCES, AUDIO_SOURCE_SHORT_LABELS, parseAudioSource } from "./co
 import type LectureCompanionPlugin from "./main";
 import type { ServerState } from "./core/whisper/server";
 import { locateWhisperServer } from "./core/whisper/locate";
-import { nodeLocateDeps } from "./node/deps";
+import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
+import { findModel, isModelInstalled } from "./core/whisper/models";
 import { t } from "./i18n";
 import { CaptionsModal, type CaptionsChoice } from "./captions-modal";
 import { isCaptionFile, parseCaptions } from "./core/captions";
@@ -469,12 +470,16 @@ export class LectureView extends ItemView {
 		this.plugin.askAboutLecture(target.path);
 	}
 
-	/** Shows the setup hint while whisper.cpp is missing (and speech is not sent to a server or a service). */
+	/** Shows the setup hint while whisper.cpp or its model is missing (and speech is not sent to a server or a service). */
 	async checkSetup(): Promise<void> {
 		const s = this.plugin.settings;
 		this.speechUrlSeen = speechUrl(s);
-		const ok = !!speechUrl(s) || !!(await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps()).catch(() => null));
-		this.setupHint.toggleClass("is-hidden", ok);
+		const model = findModel(s.whisperModel);
+		const here = async (): Promise<boolean> =>
+			(await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps())) !== null && model !== undefined && (await isModelInstalled(this.plugin.modelsDir, model, nodeDownloadDeps()));
+		const ok = !!speechUrl(s) || (await here().catch(() => false));
+		// Not there yet in a panel that Obsidian has restored but not shown.
+		this.setupHint?.toggleClass("is-hidden", ok);
 	}
 
 	private showImportMenu(): void {
@@ -840,6 +845,9 @@ export class LectureView extends ItemView {
 						open.addEventListener("click", () => this.openWaitingNote(row.path, open.textContent || row.label));
 						li.createSpan({ cls: "lc-queue-owed" });
 						li.createSpan({ cls: "lc-queue-state" });
+						const remove = li.createEl("button", { cls: "lc-queue-remove clickable-icon", attr: { type: "button" } });
+						setIcon(remove, "x");
+						remove.addEventListener("click", () => this.plugin.waiting?.remove(row));
 						return li;
 					},
 					place: (li, before) => list.insertBefore(li, before),
@@ -866,6 +874,11 @@ export class LectureView extends ItemView {
 				setTextIfChanged(open, row.label);
 				const label = t("panel.queueOpenNote", { lecture: row.label });
 				if (open.getAttribute("aria-label") !== label) open.setAttribute("aria-label", label);
+			}
+			const remove = li.querySelector<HTMLElement>(".lc-queue-remove");
+			if (remove) {
+				const label = t("panel.queueRemove", { lecture: row.label });
+				if (remove.getAttribute("aria-label") !== label) remove.setAttribute("aria-label", label);
 			}
 			if (owed) setTextIfChanged(owed, owedText(row.owed, t));
 			if (state) setTextIfChanged(state, stateText(row.state, t));

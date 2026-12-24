@@ -93,6 +93,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 		}));
 	}
 
+	hide(): void {
+		super.hide();
+		this.plugin.servicesChanged();
+	}
+
 	/** For Obsidian before 1.13 (and as the declarative API's fallback). */
 	display(): void {
 		const { containerEl } = this;

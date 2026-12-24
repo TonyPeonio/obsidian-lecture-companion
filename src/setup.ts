@@ -9,7 +9,8 @@ import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { LMS_LABELS } from "./core/lms";
 import { hostOf } from "./core/whisper/speech-api";
 import { HostedSetupModal } from "./hosted-setup";
-import { downloadWhisperModel, installWhisperWindows, machineRecommendation } from "./whisper-setup";
+import { SETUP_STEPS, type SetupStep } from "./core/local-setup";
+import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
 import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
@@ -26,6 +27,16 @@ export class SetupModal extends Modal {
 	private rows = new Map<string, RowEls>();
 	private abort = new AbortController();
 	private closed = false;
+	private hereBtn!: HTMLButtonElement;
+	/** The steps of "Set it up for me" whose end this dialog has shown. */
+	private shownDone = new Set<SetupStep>();
+	private wasRunning = false;
+	/** The Whisper model's own Download button is at work. */
+	private downloading = false;
+	/** The rows whose part is not there. */
+	private missing = new Set<string>();
+	private stopListening: () => void = () => undefined;
+	private watchTimer?: number;
 
 	constructor(
 		app: App,
@@ -55,10 +66,20 @@ export class SetupModal extends Modal {
 			el.createDiv({ cls: "lc-setup-status", text: desc });
 			return el;
 		};
-		way(t("setup.localTitle"), t("setup.localDesc"));
+		this.hereBtn = way(t("setup.localTitle"), t("setup.localDesc")).createEl("button", { cls: "mod-cta" });
+		this.hereBtn.addEventListener("click", () => {
+			const setup = this.plugin.localSetup;
+			if (setup.running) return setup.cancel();
+			this.shownDone.clear();
+			void setUpHere(this.plugin);
+		});
 		way(t("setup.hostedTitle"), t("setup.hostedDesc"))
 			.createEl("button", { text: t("setup.hostedButton") })
-			.addEventListener("click", () => new HostedSetupModal(this.app, this.plugin, (used) => { if (used) void this.refresh(); }).open());
+			.addEventListener("click", () => new HostedSetupModal(this.app, this.plugin, (used) => {
+				if (!used) return;
+				this.showProgress();
+				void this.refresh();
+			}).open());
 		const rec = c.createDiv({ cls: "lc-setup-rec", attr: { "aria-live": "polite" } });
 		rec.setText(`${t("setup.recommended")}: ${t("setup.checking")}`);
 		void machineRecommendation().then(({ hw, rec: r }) => {
@@ -89,21 +110,94 @@ export class SetupModal extends Modal {
 		});
 		const done = buttons.createEl("button", { text: t("setup.done"), cls: "mod-cta" });
 		done.addEventListener("click", () => this.close());
+		this.stopListening = this.plugin.localSetup.subscribe(() => this.showProgress());
+		this.showProgress();
 		void this.refresh();
 	}
 
 	onClose(): void {
 		this.closed = true;
+		this.stopListening();
+		window.clearInterval(this.watchTimer);
 		this.abort.abort();
 		this.contentEl.empty();
+		this.plugin.servicesChanged();
+	}
+
+	/** What "Set it up for me" is doing, in the rows it works on; the rows it is done with are checked again. */
+	private showProgress(): void {
+		const setup = this.plugin.localSetup;
+		const ended = this.wasRunning && !setup.running;
+		this.wasRunning = setup.running;
+		this.showHereButton();
+		if (!setup.running && !ended) return;
+		for (const step of SETUP_STEPS) {
+			const now = setup.state(step);
+			if (now.kind === "working") this.show(step, "checking", now.text || t("setup.checking"));
+			else if (now.kind === "yours") this.show(step, "missing", now.text);
+			else if (now.kind === "done" && !this.shownDone.has(step)) {
+				this.shownDone.add(step);
+				void this.check(step);
+			} else if (ended && now.kind !== "done") {
+				// Stopped, or it did not work: the row has its own buttons again, and says why.
+				void this.check(step).then(() => {
+					if (now.kind === "failed") this.rows.get(step)?.status.setText(now.reason);
+				});
+			}
+		}
+	}
+
+	/** The button is there while something it can get is missing (or being got). */
+	private showHereButton(): void {
+		const setup = this.plugin.localSetup;
+		const { speechProvider, llmProvider } = this.plugin.settings;
+		const speech = speechProvider !== "api" && (this.missing.has("whisper") || this.missing.has("model"));
+		const chat = llmProvider === "ollama" && (this.missing.has("chat") || this.missing.has("chatModel"));
+		this.hereBtn.setText(t(setup.running ? "setup.hereStop" : "setup.hereStart"));
+		this.hereBtn.toggleClass("mod-cta", !setup.running);
+		this.hereBtn.toggleClass("is-hidden", !setup.running && !speech && !chat);
+		// The same file must not be downloaded twice at once.
+		this.hereBtn.disabled = this.downloading;
+	}
+
+	/** Whether "Set it up for me" has this row at the moment: it is not checked or given buttons then. */
+	private busy(step: string): boolean {
+		const kind = this.plugin.localSetup.state(step as SetupStep).kind;
+		return kind === "working" || kind === "yours";
+	}
+
+	private check(step: SetupStep): Promise<void> {
+		return step === "whisper" ? this.checkWhisper() : step === "model" ? this.checkModel() : this.checkChat();
+	}
+
+	/** The installer runs in a window of its own: looked for until the program is there. */
+	private watchWhisper(): void {
+		window.clearInterval(this.watchTimer);
+		this.watchTimer = window.setInterval(() => {
+			void locateWhisperServer(this.plugin.settings.whisperBinaryPath, nodeLocateDeps()).then((found) => {
+				if (!found || this.closed) return;
+				window.clearInterval(this.watchTimer);
+				void this.checkWhisper();
+				this.plugin.servicesChanged();
+			});
+		}, 4000);
 	}
 
 	private set(id: string, state: State, text: string, actions: { label: string; cta?: boolean; run: (btn: HTMLButtonElement) => unknown }[] = []): void {
+		if (id !== "lms" && this.busy(id)) return;
+		this.show(id, state, text, actions);
+	}
+
+	private show(id: string, state: State, text: string, actions: { label: string; cta?: boolean; run: (btn: HTMLButtonElement) => unknown }[] = []): void {
 		const row = this.rows.get(id);
 		if (!row || this.closed) return;
 		row.icon.empty();
 		setIcon(row.icon, state === "ok" ? "check-circle" : state === "missing" ? "alert-circle" : state === "checking" ? "loader" : "circle-dashed");
 		row.icon.className = `lc-setup-icon lc-setup-${state}`;
+		// A row that is being checked again keeps what it was: the button does not come and go.
+		if (state === "missing") this.missing.add(id);
+		else if (state !== "checking") this.missing.delete(id);
+		this.showHereButton();
 		row.status.setText(text);
 		row.actions.empty();
 		for (const a of actions) {
@@ -126,6 +220,7 @@ export class SetupModal extends Modal {
 				await this.plugin.saveSettings();
 				this.plugin.server.stop();
 				this.plugin.refreshViews();
+				this.showProgress();
 				await this.refresh();
 			} }]);
 		}
@@ -137,7 +232,9 @@ export class SetupModal extends Modal {
 		const actions: { label: string; cta?: boolean; run: () => unknown }[] = [];
 		if (process.platform === "win32") {
 			const nvidia = hw.gpu.vendor === "nvidia";
-			actions.push({ label: nvidia ? t("setup.installGpu") : t("setup.installCpu"), cta: true, run: () => installWhisperWindows(this.plugin, nvidia ? "cuda" : "cpu") });
+			actions.push({ label: nvidia ? t("setup.installGpu") : t("setup.installCpu"), cta: true, run: async () => {
+				if (await installWhisperWindows(this.plugin, nvidia ? "cuda" : "cpu")) this.watchWhisper();
+			} });
 		} else if (hint.command) {
 			const command = hint.command;
 			actions.push({ label: t("setup.copyBrew").replace("brew install whisper-cpp", command), cta: true, run: async () => {
@@ -169,8 +266,12 @@ export class SetupModal extends Modal {
 				cta: true,
 				run: async (btn: HTMLButtonElement) => {
 					btn.disabled = true;
+					this.downloading = true;
+					this.showHereButton();
 					const status = this.rows.get("model")?.status;
 					const ok = await downloadWhisperModel(this.plugin, entry, (_f, text) => status?.setText(text), this.abort.signal, false);
+					this.downloading = false;
+					this.showHereButton();
 					if (ok) await this.checkModel();
 					else btn.disabled = false;
 				},

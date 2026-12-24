@@ -27,9 +27,12 @@ import { MoodleClient } from "./core/moodle";
 import { NoLms, type CourseFilesProvider } from "./core/lms";
 import { ReportModal, setReporter } from "./report-modal";
 import { SetupModal } from "./setup";
+import type { LocalSetup } from "./core/local-setup";
+import { makeLocalSetup } from "./whisper-setup";
 import { ankiFile, flashcardsOfNote, type AnkiNote } from "./core/anki";
 import { VIDEO_PROPERTY } from "./core/video-link";
 import { REPO_URL } from "./core/report";
+import { serviceNotReady } from "./core/service-errors";
 import { t } from "./i18n";
 import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
@@ -75,6 +78,8 @@ export default class LectureCompanionPlugin extends Plugin {
 	session!: LectureSession;
 	matcher!: SlideMatcher;
 	modelsDir = "";
+	/** "Set it up for me". It goes on when its dialog is closed. */
+	localSetup!: LocalSetup;
 	private converterPromise?: Promise<PptxConverter | null>;
 	/** Active Canvas courses minus the hidden ones, loaded on demand (`refreshCourses`). Everything else works from this list. */
 	courses: CanvasCourse[] = [];
@@ -152,6 +157,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		await this.loadSettings();
 		this.vault = new VaultIO(this.app, () => this.settings.attachmentFolder);
 		this.modelsDir = `${this.vault.pluginDir(this.manifest.id, this.manifest.dir)}/models`;
+		this.localSetup = makeLocalSetup(this);
 
 		this.http = async (opts) => {
 			const res = await requestUrl({
@@ -604,6 +610,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		void this.session.dispose();
 		this.waiting?.dispose();
 		this.batteryMonitor?.stop();
+		this.localSetup?.cancel();
 		// For good: a start that is still under way spawns nothing afterwards.
 		this.server.dispose();
 	}
@@ -654,6 +661,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (outcome === "too-short") await this.clearSummaryPlaceholder(target, ctx);
 				return outcome === "written";
 			},
+			notReady: serviceNotReady,
 			givenUp: (entry) => this.clearSummaryPlaceholder(waitingTarget(entry), { signal: new AbortController().signal, canWrite: () => !this.unloaded && this.vault.file(entry.path) !== null }),
 			notify: (message) => new Notice(message, 12_000),
 			log: (message) => logError(message),
@@ -766,6 +774,13 @@ export default class LectureCompanionPlugin extends Plugin {
 		const first = window.setTimeout(() => void this.waiting?.run(), 15_000);
 		this.register(() => window.clearTimeout(first));
 		this.registerInterval(window.setInterval(() => void this.waiting?.run(), 5 * 60_000));
+		this.registerDomEvent(window, "online", () => this.servicesChanged());
+	}
+
+	/** Whisper, a model or a service was set up, or the network came back: lectures that waited for it have their turn. */
+	servicesChanged(): void {
+		this.setupChanged();
+		if (this.waitingStarted && !this.unloaded) this.waiting?.servicesChanged();
 	}
 
 	refreshViews(): void {
@@ -789,7 +804,10 @@ export default class LectureCompanionPlugin extends Plugin {
 		// that it goes on by itself, and "nothing more could be done" would say the opposite.
 		void waiting.run(true).then((finished) => {
 			const left = waiting.count;
-			if (finished === 0 && left > 0 && !waiting.isRunning && !this.waitingMustWait() && !waiting.lastRunCancelled && !waiting.owesNow) new Notice(t("notice.stillWaiting", { lectures: lectureCount(left) }), 10_000);
+			if (finished === 0 && left > 0 && !waiting.isRunning && !this.waitingMustWait() && !waiting.lastRunCancelled && !waiting.owesNow) {
+				const missing = waiting.missingService;
+				new Notice(t(missing === "speech" ? "notice.waitsForSpeech" : missing === "chat" ? "notice.waitsForChat" : "notice.stillWaiting", { lectures: lectureCount(left) }), 10_000);
+			}
 		});
 	}
 
@@ -1700,6 +1718,11 @@ export default class LectureCompanionPlugin extends Plugin {
 		return this.settings.lms === "moodle" ? "Moodle" : this.settings.lms === "canvas" ? "Canvas" : "the course site";
 	}
 
+	/** A part of the setup changed: the panel's hint is looked at again. */
+	setupChanged(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) void leaf.view.checkSetup();
+	}
+
 	openSetup(): void {
 		new SetupModal(this.app, this).open();
 	}
@@ -1974,6 +1997,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			// For the panel's list of waiting lectures: how far the stretch in progress is.
 			onStretchProgress: (index, total, doneSec, lengthSec) => background?.progress?.({ part: index + 1, parts: total, doneSec, totalSec: lengthSec }),
 			signal,
+			notReady: (err) => serviceNotReady(err) !== null,
 			// Each stretch goes into the note as soon as it is done: a lecture recorded on a low battery
 			// has many of them (or one very long one), and work that is interrupted keeps what was finished.
 			onFill: async (fill) => {

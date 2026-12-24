@@ -9,6 +9,8 @@ export class OpenAiError extends Error {
 	constructor(
 		message: string,
 		public readonly status?: number,
+		/** No answer at all: the server is not running, not installed, or there is no connection. */
+		public readonly unreachable = false,
 	) {
 		super(message);
 		this.name = "OpenAiError";
@@ -124,7 +126,7 @@ export class OpenAiClient implements ChatClient {
 	}
 
 	private unreachable(err: unknown): OpenAiError {
-		return new OpenAiError(`Cannot reach the OpenAI-compatible server at ${this.baseUrl}. Is it running, with its local server started? (${(err as Error).message})`);
+		return new OpenAiError(`Cannot reach the OpenAI-compatible server at ${this.baseUrl}. Is it running, with its local server started? (${(err as Error).message})`, undefined, true);
 	}
 }
 

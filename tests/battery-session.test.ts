@@ -19,7 +19,10 @@ import { parseWaitingList, type WaitingEntry } from "../src/core/waiting";
 import { waitingGates } from "../src/core/waiting-gates";
 import { LIVE_DECODE_MAX_BYTES, RETRY_PAUSE_MS, WaitingRunner, type StepContext, type WaitingRunnerDeps } from "../src/core/waiting-runner";
 import { queueLine, queueLiveText, type Translate } from "../src/core/waiting-view";
-import { transcribeWav } from "../src/core/whisper/client";
+import { serviceNotReady } from "../src/core/service-errors";
+import { OllamaError } from "../src/core/ollama";
+import { SpeechUnavailableError, transcribeWav } from "../src/core/whisper/client";
+import { WhisperServerError } from "../src/core/whisper/server";
 import { translate } from "../src/i18n";
 import type LectureCompanionPlugin from "../src/main";
 import type { LectureRecorder, RecorderCallbacks, RecorderOptions } from "../src/recorder";
@@ -143,6 +146,12 @@ class World {
 	sessionNote = NOTE;
 	/** A test holds this open: a session that starts waits here, before its note is known (as on a slow course list). */
 	aliasGate: Promise<void> = Promise.resolve();
+	/** No chat model is installed, or its server is off. */
+	chatMissing = false;
+	/** Whisper answers the list's requests with an error: a failure of the lecture's own, which is counted. */
+	whisperFails = false;
+	/** The speech service cannot be reached. */
+	offline = false;
 	/** The chat model does not answer this many times. */
 	chatFailures = 0;
 	/** A write the test makes fail (a file that is locked, a disk that is full). */
@@ -247,6 +256,7 @@ class World {
 				if (!this.session) throw new Error("no session");
 				return (await this.session.summarizeInBackground({ path: entry.path }, { course: entry.course, date: entry.date }, ctx)) === "written";
 			},
+			notReady: serviceNotReady,
 			notify: (message) => this.notices.push(message),
 			commands: { transcript: "Transcribe the missing parts", summary: "Summarize this lecture note" },
 			now: () => this.clock,
@@ -277,6 +287,7 @@ class World {
 			this.chats++;
 			this.chatAsked.push((req.messages ?? []).map((m) => m.content).join("\n"));
 			const n = this.chats;
+			if (this.chatMissing) throw new OllamaError("Cannot reach Ollama at http://127.0.0.1:2.", undefined, true);
 			if (this.chatFailures > 0) {
 				this.chatFailures--;
 				throw new Error("the chat model is not reachable");
@@ -312,6 +323,8 @@ class World {
 		const target = { path: entry.path };
 		const section = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
 		if (!hasGaps(section)) return null;
+		// As in main.ts: the server first, before anything is read.
+		if (this.serverFails) throw new WhisperServerError("whisper-server is not installed");
 		let unwritten = 0;
 		const result = await fillGaps(section, {
 			sampleRate: RATE,
@@ -328,7 +341,8 @@ class World {
 			transcribe: async (wav) => {
 				// As in main.ts: the live recording goes first.
 				await ctx.turn?.();
-				if (this.serverFails) throw new Error("whisper-server is not installed");
+				if (this.offline) throw new SpeechUnavailableError("Cannot reach api.test");
+				if (this.whisperFails) throw new Error("whisper-server returned HTTP 500");
 				const live = this.session?.isLive ? this.session.progress : undefined;
 				if (live && (live.queued > 0 || live.busy)) this.backgroundBesideLive++;
 				this.backgroundCalls++;
@@ -338,6 +352,7 @@ class World {
 			},
 			onStretchProgress: (index, total, doneSec, lengthSec) => ctx.progress?.({ part: index + 1, parts: total, doneSec, totalSec: lengthSec }),
 			signal: ctx.signal,
+			notReady: (err) => serviceNotReady(err) !== null,
 			onFill: async (fill) => {
 				// As in main.ts: a session that is starting says first which note it goes into.
 				await this.session?.targetSettled();
@@ -371,7 +386,7 @@ class World {
 			waiting: this.runner,
 			startServer: async () => {
 				this.serverStarts++;
-				if (this.serverFails) throw new Error("whisper-server is not installed");
+				if (this.serverFails) throw new WhisperServerError("whisper-server is not installed");
 				return "http://127.0.0.1:1";
 			},
 			learnCourseAlias: async () => this.aliasGate,
@@ -1307,7 +1322,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		world.start(new FakeRecorder());
 		world.battery.set(90);
 		world.waitingLecture();
-		world.serverFails = true;
+		world.whisperFails = true;
 		await world.runner.run();
 		expect(world.waiting()).toMatchObject([{ attempts: 1 }]);
 		// Not again at once: every change of the battery would otherwise use up a try.
@@ -1447,7 +1462,7 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 			world.runner.rename(away, NOTE);
 			return world.recording;
 		};
-		world.serverFails = true;
+		world.whisperFails = true;
 		await world.runner.run();
 		expect(counted).toMatchObject([{ path: NOTE, attempts: 1 }]);
 		expect(movedAway).toMatchObject([{ path: away, attempts: 0 }]); // the move takes the count off
@@ -1461,11 +1476,11 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		world.start(new FakeRecorder());
 		world.battery.set(90);
 		world.waitingLecture();
-		world.serverFails = true;
+		world.whisperFails = true;
 		await world.runner.run();
 		expect(world.waiting()).toMatchObject([{ attempts: 1 }]); // failed: one run, not two
 
-		world.serverFails = false;
+		world.whisperFails = false;
 		world.clock += RETRY_PAUSE_MS + 1;
 		let answer!: (r: { status: number; text: string }) => void;
 		const ok = world.whisper;
@@ -2421,6 +2436,91 @@ describe("a transcript that exists already", () => {
 		locked.writeFails = () => true;
 		await expect(second.stop()).rejects.toThrow("EBUSY");
 		expect(second.onlySummaryMissing).toBe(false);
+	});
+
+	it("a lecture recorded before anything is installed waits as long as it takes, and is finished once Whisper and the chat model are there", async () => {
+		const world = new World();
+		world.serverFails = true;
+		world.chatMissing = true;
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		await session.start("Bio", "2026-11-18");
+		recorder.slice(5);
+		recorder.speak(60);
+		await idle(session);
+		await session.stop();
+		await world.runner.idle();
+		// A day of tries, where three used to be the end of it.
+		for (let i = 0; i < 20; i++) {
+			world.clock += RETRY_PAUSE_MS + 1;
+			await world.runner.run();
+		}
+		expect(world.waiting()).toMatchObject([{ owed: { transcript: true, summary: true }, attempts: 0 }]);
+		expect(world.notices).toEqual([]);
+		expect(world.runner.missingService).toBe("speech");
+		expect(queueLine(world.runner.snapshot(), tr)).toContain("waiting for speech-to-text, which is not set up");
+
+		// Whisper is installed: tried at once, not after the pause. The summary then waits for its model.
+		world.serverFails = false;
+		world.runner.servicesChanged();
+		await world.runner.idle();
+		expect(world.transcript()).toContain("Part 1 ");
+		expect(hasGaps(world.transcript())).toBe(false);
+		expect(world.waiting()).toMatchObject([{ owed: { transcript: false, summary: true }, attempts: 0 }]);
+		expect(queueLine(world.runner.snapshot(), tr)).toContain("waiting for the chat model, which is not set up");
+
+		world.chatMissing = false;
+		world.runner.servicesChanged();
+		await world.runner.idle();
+		expect(world.summary()).toContain("A lecture about cells.");
+		expect(world.waiting()).toEqual([]);
+		expect(world.runner.missingService).toBeNull();
+	});
+
+	it("Stop without a chat model writes the lecture and leaves only the summary to the list; it does not say that Stop failed", async () => {
+		const world = new World();
+		world.chatMissing = true;
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(60);
+		await idle(session);
+		expect(await session.stop()).toEqual({ path: NOTE });
+		expect(session.status).toBe("done");
+		expect(session.error).toBeUndefined();
+		expect(world.waiting()).toMatchObject([{ owed: { transcript: false, slides: false, summary: true } }]);
+		// The battery is not what it waits for.
+		expect(world.summary()).toBe("_The summary will be written later._");
+		expect(said().some((m) => m.startsWith("The lecture note is written. Its summary waits for a chat model: Cannot reach Ollama"))).toBe(true);
+		await world.runner.idle();
+		// Taken off by hand: nothing is owed any more, and the note stops promising a summary.
+		world.runner.remove({ path: NOTE });
+		expect(world.waiting()).toEqual([]);
+	});
+
+	it("a speech service that goes away in the middle of a fill leaves one line for the rest, and the lecture waits", async () => {
+		const world = new World();
+		world.start(new FakeRecorder()); // the summary is the session's
+		world.waitingLecture();
+		const answer = world.whisper;
+		world.whisper = async (n) => {
+			if (n === 4) world.offline = true;
+			return answer(n);
+		};
+		await world.runner.run();
+		expect(world.backgroundCalls).toBe(4);
+		expect(world.transcript()).toContain("Part 4 ");
+		expect(world.transcript().match(/not transcribed/gi)).toHaveLength(1);
+		expect(world.waiting()).toMatchObject([{ owed: { transcript: true }, attempts: 0 }]);
+		const before = world.transcript();
+		world.clock += RETRY_PAUSE_MS + 1;
+		await world.runner.run(); // still offline: the note is not touched
+		expect(world.transcript()).toBe(before);
+		world.offline = false;
+		world.runner.servicesChanged();
+		await world.runner.idle();
+		expect(hasGaps(world.transcript())).toBe(false);
+		expect(world.waiting()).toEqual([]);
 	});
 
 	it("refuses captions without text and a missing course, and leaves the note alone", async () => {

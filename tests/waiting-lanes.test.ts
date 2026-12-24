@@ -568,6 +568,25 @@ describe("WaitingRunner: what happens to a lecture while a lane works on it", ()
 		expect(rig.logs[0]).toContain("run 1 of 3");
 	});
 
+	it("a lecture taken off the list by hand while it is worked on is cancelled, tidied up and not put back", async () => {
+		const tidied: string[] = [];
+		const rig = new Rig({ givenUp: (e) => void tidied.push(e.course) });
+		rig.lecture("A", TS, 1);
+		rig.lecture("B", S, 2);
+		const gate = deferred<GapFillResult | null>();
+		rig.fill = (_entry, ctx) => untilAborted(gate.promise, ctx.signal);
+		const running = rig.runner.run();
+		await settle();
+		expect(rig.working()).toContain("whisper:A:transcript");
+		rig.runner.remove({ path: "A.md" });
+		await running;
+		expect(rig.stored).toEqual([]); // B was finished, A is gone
+		expect(tidied).toEqual(["A"]);
+		expect(rig.notices).toEqual([`B ${DATE} is finished: the summary was written.`]);
+		rig.runner.remove({ path: "A.md" }); // a second click does nothing
+		expect(tidied).toEqual(["A"]);
+	});
+
 	it("a slides step during which a write was refused is not counted as done", async () => {
 		const rig = new Rig();
 		rig.lecture("A", { transcript: false, slides: true, summary: true }, 1);

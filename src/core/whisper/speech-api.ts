@@ -5,24 +5,13 @@
 import { buildMultipart, header, type HttpRequest, type HttpResponse } from "../http";
 import { openAiBase } from "../openai";
 import type { TranscribeResult } from "../audio/pipeline";
-import { parseWhisperResponse, WhisperError, type WhisperRequestOptions } from "./client";
+import { parseWhisperResponse, SpeechUnavailableError, WhisperError, type WhisperRequestOptions } from "./client";
 
 export interface SpeechApiConfig {
 	/** With or without `/v1`, like the chat server's URL. */
 	url: string;
 	model: string;
 	apiKey: string;
-}
-
-/**
- * The service cannot take audio right now: no connection, an hourly or daily limit, or a fault on
- * its side. The recording is not at fault, so what was not transcribed can be transcribed later.
- */
-export class SpeechUnavailableError extends WhisperError {
-	constructor(message: string, status?: number) {
-		super(message, status);
-		this.name = "SpeechUnavailableError";
-	}
 }
 
 /** Services refuse a longer prompt (Groq) or read only its end (OpenAI): 224 tokens, about 4 characters each. */
@@ -86,7 +75,7 @@ export async function transcribeWavApi(
 ): Promise<TranscribeResult> {
 	const host = hostOf(cfg.url);
 	const model = cfg.model.trim();
-	if (!model) throw new WhisperError("No speech model is set. Choose one under Settings → Transcription.");
+	if (!model) throw new SpeechUnavailableError("No speech model is set. Choose one under Settings → Transcription.");
 	const fields: Record<string, string> = {
 		model,
 		temperature: String(opts.temperature ?? 0),
@@ -114,7 +103,8 @@ export async function transcribeWavApi(
 			}
 			throw new SpeechUnavailableError(`${host} has reached the limit of your account: ${apiMessage(res.text)}`, 429);
 		}
-		if (res.status === 401 || res.status === 403) throw new WhisperError(`${host} did not accept the API key (HTTP ${res.status}). Check it under Settings → Transcription.`, res.status);
+		if (res.status === 401 || res.status === 403) throw new SpeechUnavailableError(`${host} did not accept the API key (HTTP ${res.status}). Check it under Settings → Transcription.`, res.status);
+		if (res.status === 402 || res.status === 404) throw new SpeechUnavailableError(`${host} refused the request (HTTP ${res.status}): ${apiMessage(res.text)}`, res.status);
 		if (res.status >= 500) throw new SpeechUnavailableError(`${host} answered with an error (HTTP ${res.status}): ${apiMessage(res.text)}`, res.status);
 		throw new WhisperError(`${host} refused the audio (HTTP ${res.status}): ${apiMessage(res.text)}`, res.status);
 	}

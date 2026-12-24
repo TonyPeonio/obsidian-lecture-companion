@@ -11,6 +11,18 @@ export class WhisperError extends Error {
 	}
 }
 
+/**
+ * The speech service cannot take audio right now: no connection, no model or key it accepts, an
+ * hourly or daily limit, or a fault on its side. The recording is not at fault, so what was not
+ * transcribed can be transcribed later.
+ */
+export class SpeechUnavailableError extends WhisperError {
+	constructor(message: string, status?: number) {
+		super(message, status);
+		this.name = "SpeechUnavailableError";
+	}
+}
+
 export interface WhisperRequestOptions {
 	prompt?: string;
 	language?: string;
@@ -19,13 +31,16 @@ export interface WhisperRequestOptions {
 
 /**
  * One request to whisper.cpp's `whisper-server` (`POST /inference`). The server accepts WAV
- * only unless built with ffmpeg, so callers always send 16 kHz mono PCM WAV.
+ * only unless built with ffmpeg, so callers always send 16 kHz mono PCM WAV. `remote`: the server
+ * is on another computer, and not reaching it says nothing about the audio (a server started here
+ * that stops answering may have been stopped by the audio it was given).
  */
 export async function transcribeWav(
 	http: HttpRequest,
 	baseUrl: string,
 	wav: ArrayBuffer,
 	opts: WhisperRequestOptions = {},
+	remote = false,
 ): Promise<TranscribeResult> {
 	const fields: Record<string, string> = {
 		temperature: String(opts.temperature ?? 0),
@@ -44,7 +59,8 @@ export async function transcribeWav(
 	try {
 		res = await http({ url: `${baseUrl.replace(/\/+$/, "")}/inference`, method: "POST", body, contentType });
 	} catch (err) {
-		throw new WhisperError(`Cannot reach whisper-server at ${baseUrl}: ${(err as Error).message}`);
+		const message = `Cannot reach whisper-server at ${baseUrl}: ${(err as Error).message}`;
+		throw remote ? new SpeechUnavailableError(message) : new WhisperError(message);
 	}
 	if (res.status !== 200) {
 		throw new WhisperError(`whisper-server returned HTTP ${res.status}: ${res.text.slice(0, 300)}`, res.status);

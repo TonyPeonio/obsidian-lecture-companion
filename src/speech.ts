@@ -10,7 +10,7 @@ import type { LectureCompanionSettings } from "./settings";
 /** `baseUrl` is what `startServer()` answered. */
 export function sendWav(plugin: { http: HttpRequest; settings: LectureCompanionSettings }, baseUrl: string, wav: ArrayBuffer, opts: WhisperRequestOptions): Promise<TranscribeResult> {
 	const s = plugin.settings;
-	if (s.speechProvider !== "api") return transcribeWav(plugin.http, baseUrl, wav, opts);
+	if (s.speechProvider !== "api") return transcribeWav(plugin.http, baseUrl, wav, opts, s.remoteWhisperUrl.trim() !== "");
 	return transcribeWavApi(plugin.http, { url: baseUrl, model: s.speechApiModel, apiKey: s.speechApiKey }, wav, opts);
 }
 

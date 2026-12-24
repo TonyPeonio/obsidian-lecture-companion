@@ -167,7 +167,11 @@ to set it up, [Installing](install.md).
 ## First run
 
 Open the panel (microphone in the ribbon). The **setup checklist** opens once and shows, live,
-what is installed and what is missing, each with a button that fixes it: whisper.cpp (Install /
+what is installed and what is missing. **Set it up for me** gets all of it after one question that
+names every download: it opens the whisper.cpp installer (Windows) or copies the command for
+Terminal (macOS), downloads the Whisper model, and has Ollama download the chat model. It sees by
+itself when a program has been installed, and goes on when you close the checklist; **Stop** ends it.
+Each part also has a button of its own: whisper.cpp (Install /
 Detect), the Whisper model (Download), the chat model server (Ollama or an OpenAI-compatible one)
 and the chat model (Download through Ollama, with progress), and the optional course site. It
 recommends models for your computer (NVIDIA GPU and its memory, Apple silicon, CPU cores, RAM).
@@ -599,6 +603,11 @@ another computer, costs this battery next to nothing, so what they do is never h
   Obsidian dies while the recording is being read and decoded (a very long recording may need
   more memory than there is) is counted too, so the same recording is not decoded again at
   every start. Closing Obsidian while the transcript is being written is not counted.
+- **If Whisper, the speech service or the chat model is not there.** Not set up yet, switched off,
+  no connection, a used-up limit: that is not counted, and the lecture stays on the list for as long
+  as it takes. It is tried every ten minutes, and at once when the setup finishes a part, when you
+  close the checklist or the settings, and when the network comes back. So you can record first and
+  set the rest up in the evening. The × next to a lecture in the panel's list takes it off.
 - **Whisper is missing or does not start.** That used to stop Record. Now the audio is recorded
   all the same (when an audio copy can be made), the panel says so, and the lecture waits on the
   same list for its transcript. On a computer without a battery the note and the panel then name

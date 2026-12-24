@@ -22,7 +22,7 @@ describe("Lecture Companion in Obsidian", function () {
 	beforeEach(async function () {
 		await browser.reloadObsidian({ vault: "./e2e/vault" });
 		// Close anything Obsidian shows on a fresh start, so clicks reach the note.
-		await browser.execute(() => document.querySelectorAll<HTMLElement>(".modal-close-button").forEach((b) => b.click()));
+		await browser.execute(() => document.querySelectorAll<HTMLElement>(".modal-close-button, .modal-container .modal-header-button").forEach((b) => b.click()));
 	});
 
 	it("moves a course note from before 0.1.19 into its folder on first start, keeping links, after a backup", async function () {
@@ -276,7 +276,7 @@ describe("Lecture Companion in Obsidian", function () {
 		await browser.executeObsidianCommand("lecture-companion:open-panel");
 		await (await browser.$(".lc-root input.lc-note-input")).waitForExist({ timeout: 10_000 });
 		await browser.execute(() => {
-			for (const button of Array.from(document.querySelectorAll<HTMLElement>(".modal-container .modal-close-button"))) button.click();
+			for (const button of Array.from(document.querySelectorAll<HTMLElement>(".modal-container .modal-close-button, .modal-container .modal-header-button"))) button.click();
 		});
 		await browser.waitUntil(() => browser.execute(() => document.querySelector(".modal-container") === null), { timeout: 10_000, timeoutMsg: "a modal stayed open over the panel" });
 		await browser.executeObsidian(({ app }, path) => {

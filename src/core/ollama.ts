@@ -38,6 +38,8 @@ export class OllamaError extends Error {
 	constructor(
 		message: string,
 		public readonly status?: number,
+		/** No answer at all: the server is not running, not installed, or there is no connection. */
+		public readonly unreachable = false,
 	) {
 		super(message);
 		this.name = "OllamaError";
@@ -168,7 +170,7 @@ export class OllamaClient implements ChatClient {
 	}
 
 	private unreachable(err: unknown): OllamaError {
-		return new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? Start it with \`ollama serve\`. (${(err as Error).message})`);
+		return new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? Start it with \`ollama serve\`. (${(err as Error).message})`, undefined, true);
 	}
 
 	/** Adds the fixing command to the errors a user can act on. */

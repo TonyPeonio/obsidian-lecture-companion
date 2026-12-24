@@ -45,7 +45,7 @@ $exe = Join-Path $dest "whisper-server.exe"
 if (-not (Test-Path $exe)) { throw "whisper-server.exe not found in $dest" }
 Write-Host ""
 Write-Host "Installed: $exe"
-Write-Host "Back in Obsidian, click Detect, then Start. You can close this window."
+Write-Host "Back in Obsidian, setup goes on by itself (in the settings, click Detect). You can close this window."
 # Show the first lines whisper-server prints (on a GPU build this includes the CUDA device it found).
 # Native programs write to stderr, which PowerShell would otherwise report as an error.
 $ErrorActionPreference = "Continue"

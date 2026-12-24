@@ -27,6 +27,13 @@ export interface GapFillDeps {
 	 */
 	signal?: AbortSignal;
 	/**
+	 * Whether a failed request says only that the service is not there (no connection, a used-up
+	 * limit). Twice in a row, and the work stops: what was transcribed is kept (`onFill`), and
+	 * `fillGaps` rejects with that error. Asking on for the rest of a lecture would only turn one
+	 * line into one for every chunk. Left out: every failure is the chunk's own.
+	 */
+	notReady?(err: unknown): boolean;
+	/**
 	 * Called with each fill as soon as its stretch is done, and waited for: the caller writes it into
 	 * the note then, so work that is interrupted later keeps what was finished.
 	 */
@@ -76,6 +83,40 @@ export interface GapFillResult {
 
 /** Transcribes the stretches a Transcript section marks as not transcribed. Does not change the section: see `applyGapFills`. */
 export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapFillResult> {
+	const { signal } = deps;
+	if (!deps.notReady) return fillEach(section, deps);
+	const stop = new AbortController();
+	const follow = (): void => stop.abort();
+	signal?.addEventListener("abort", follow);
+	if (signal?.aborted) stop.abort();
+	const service: { misses: number; error?: Error } = { misses: 0 };
+	try {
+		const result = await fillEach(section, {
+			...deps,
+			signal: stop.signal,
+			transcribe: async (wav, opts) => {
+				try {
+					const answer = await deps.transcribe(wav, opts);
+					service.misses = 0;
+					return answer;
+				} catch (err) {
+					if (!deps.notReady?.(err)) service.misses = 0;
+					else if (++service.misses >= 2) {
+						service.error = err instanceof Error ? err : new Error(String(err));
+						stop.abort();
+					}
+					throw err;
+				}
+			},
+		});
+		if (service.error && !signal?.aborted) throw service.error;
+		return result;
+	} finally {
+		signal?.removeEventListener("abort", follow);
+	}
+}
+
+async function fillEach(section: string, deps: GapFillDeps): Promise<GapFillResult> {
 	const gaps = findGaps(section);
 	const result: GapFillResult = { found: gaps.length, filled: 0, failedAgain: 0, noAudio: 0, shortAudio: 0, unsent: 0, aborted: false, fills: [] };
 	const audio = new Map<string, Float32Array | null>();
@@ -170,7 +211,9 @@ export async function fillGaps(section: string, deps: GapFillDeps): Promise<GapF
 		// never removes any part of a line.
 		if (signal?.aborted && run.doneSec < (to - from) / rate - 0.05) {
 			result.aborted = true;
-			if (run.asked > 0 && run.doneSec > 0) {
+			// Nothing came back (the service went away with the first request): the line already says all of it.
+			const nothingNew = run.segments.length === 0 && run.failed.length > 0;
+			if (run.asked > 0 && run.doneSec > 0 && !nothingNew) {
 				const fill: GapFill = { line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: [...run.failed, { start: offset + run.doneSec, end: gap.end }], markQuestions: deps.markQuestions }) };
 				result.fills.push(fill);
 				await deps.onFill?.(fill);

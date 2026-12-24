@@ -155,6 +155,12 @@ export interface WaitingRunnerDeps {
 	 * written and none is owed (the transcript is too short to summarize).
 	 */
 	summarize(entry: WaitingEntry, ctx: StepContext): Promise<boolean | void>;
+	/**
+	 * Which service a failed step found missing (not installed yet, no connection, a used-up quota),
+	 * or null when the failure is about the lecture itself. Such a run is not counted: the lecture
+	 * waits, for as long as it takes. Left out: every failure counts.
+	 */
+	notReady?(err: unknown): "speech" | "chat" | null;
 	/** A lecture was taken off the list unfinished (its note is still there): tidy up what the note promises. */
 	givenUp?(entry: WaitingEntry): void | Promise<void>;
 	/** One notice to the user. */
@@ -285,6 +291,8 @@ export type WaitingRowState =
 	| { kind: "battery"; step: "transcript" | "summary"; percent: number }
 	/** A run failed: not tried again before this much time has passed. */
 	| { kind: "retry"; inMs: number }
+	/** Speech-to-text or the chat model is not set up, or was not reached the last time it was asked. */
+	| { kind: "service"; service: "speech" | "chat" }
 	/** A recording (or file transcription) is running and this lecture waits for its end. */
 	| { kind: "recording"; audioOnly: boolean }
 	/** Something else the user started uses the note, Whisper or the chat model. */
@@ -345,6 +353,8 @@ export class WaitingRunner {
 	private summaryInNote = new Set<string>();
 	/** When each lecture that failed may be tried again (the clock). Not kept across restarts. */
 	private notBefore = new Map<string, number>();
+	/** The lectures that wait for a service that was not there (see `notReady`), until `servicesChanged` or the next try. */
+	private unserved = new Map<string, "speech" | "chat">();
 	/** The lectures that failed in the run in progress or, after it, in the run that ended last (and those it was told to pass over). */
 	private failedInRun = new Set<string>();
 	/**
@@ -438,6 +448,45 @@ export class WaitingRunner {
 		const list = this.list();
 		const entry = list.find((e) => sameLecture(e, target));
 		if (entry && entry.owed.transcript) this.save(replaceWaiting(list, { ...entry, owed: { ...entry.owed, transcript: false }, attempts: 0 }));
+	}
+
+	/** The user takes a lecture off the list: it is not finished in the background any more. */
+	remove(target: { path: string; parentHeading?: string }): void {
+		if (this.disposed) return;
+		const entry = this.list().find((e) => sameLecture(e, target));
+		if (!entry) return;
+		// Off the list first: the work that is cancelled then finds nothing to put back.
+		this.save(removeWaiting(this.list(), entry));
+		this.forget(entry);
+		for (const lane of LANES) {
+			const job = this.jobs[lane];
+			if (job && sameLecture(job.entry, entry)) this.cancel(job, "user");
+		}
+		this.tidy(entry);
+	}
+
+	/**
+	 * Something was installed, downloaded, switched or connected: the lectures that waited for a
+	 * service are tried again now, not after their pause.
+	 */
+	servicesChanged(): void {
+		if (this.disposed || this.unserved.size === 0) return;
+		for (const key of this.unserved.keys()) {
+			this.notBefore.delete(key);
+			this.failedInRun.delete(key);
+			const state = this.state;
+			if (state) for (const lane of LANES) state.tried[lane].delete(key);
+		}
+		this.unserved.clear();
+		this.emit();
+		this.nudge();
+	}
+
+	/** The service that lectures on the list were last found to wait for, or null. */
+	get missingService(): "speech" | "chat" | null {
+		const waiting = new Set(this.list().map(keyOf));
+		for (const [key, service] of this.unserved) if (waiting.has(key)) return service;
+		return null;
 	}
 
 	/** Whether this lecture is on the list with its transcript still to come. */
@@ -671,7 +720,8 @@ export class WaitingRunner {
 		if (next === "transcript" && !allowed.transcribe) return { kind: "battery", step: "transcript", percent: policy.transcribeAbove };
 		if (next === "summary" && !allowed.summarize) return { kind: "battery", step: "summary", percent: policy.summaryAtLeast };
 		const wait = (this.notBefore.get(keyOf(entry)) ?? 0) - this.now();
-		if (wait > 0 && !forced) return { kind: "retry", inMs: wait };
+		const service = this.unserved.get(keyOf(entry));
+		if (wait > 0 && !forced) return service ? { kind: "service", service } : { kind: "retry", inMs: wait };
 		if (next === "summary" && this.chat.heldByUser) return { kind: "yours" };
 		if (next === "transcript" && live?.exclusive === "by-hand") return { kind: "yours" };
 		if (next === "transcript" && live?.exclusive === "audio-only") return { kind: "recording", audioOnly: true };
@@ -926,6 +976,7 @@ export class WaitingRunner {
 			if (!this.deps.noteExists(e.path)) return this.gone(e);
 			// Cancelled (the user's work, the battery, the wait for the live recording): not a failure, the lecture simply waits on.
 			if (signal.aborted || isAbortError(err)) return;
+			if (this.unavailable(e, err)) return;
 			// Counted from what this run was given, and nothing is held in `counted` any more (the
 			// decode took its own count off when it came back): one failed run is one count, also
 			// when the note was renamed away and back meanwhile.
@@ -979,6 +1030,7 @@ export class WaitingRunner {
 			if (!this.deps.noteExists(e.path)) return this.gone(e);
 			// Cancelled (the user asked the chat model for something, the battery fell): not a failure.
 			if (signal.aborted || isAbortError(err)) return;
+			if (this.unavailable(e, err)) return;
 			this.failed(e, messageOf(err));
 		}
 	}
@@ -1223,7 +1275,24 @@ export class WaitingRunner {
 		this.deps.log?.(`Finishing ${lectureLabel(entry)} in the background did not work (run ${attempts} of ${MAX_ATTEMPTS}): ${why}`);
 		if (attempts >= MAX_ATTEMPTS) return this.giveUp(entry);
 		this.patch(entry, (s) => ({ ...s, attempts }));
+		this.unserved.delete(keyOf(entry));
 		this.notBefore.set(keyOf(entry), this.now() + RETRY_PAUSE_MS);
+	}
+
+	/**
+	 * Whether a step ended because its service was not there. The lecture is then tried again after
+	 * the usual pause, without a count and without an end: nothing is wrong with it, and a student
+	 * who records first and installs Whisper that evening must find it on the list.
+	 */
+	private unavailable(entry: WaitingEntry, err: unknown): boolean {
+		const service = this.deps.notReady?.(err) ?? null;
+		if (!service) return false;
+		const key = keyOf(entry);
+		if (this.unserved.get(key) !== service) this.deps.log?.(`${lectureLabel(entry)} waits: ${messageOf(err)}`);
+		this.unserved.set(key, service);
+		this.failedInRun.add(key);
+		this.notBefore.set(key, this.now() + RETRY_PAUSE_MS);
+		return true;
 	}
 
 	/** The lecture leaves the list unfinished, with the one notice that names the note and what to run by hand. */
@@ -1232,6 +1301,10 @@ export class WaitingRunner {
 		this.save(removeWaiting(this.list(), entry));
 		this.forget(entry);
 		this.deps.notify(givenUpNotice(entry, this.deps.commands));
+		this.tidy(entry);
+	}
+
+	private tidy(entry: WaitingEntry): void {
 		void Promise.resolve()
 			.then(() => this.deps.givenUp?.(entry))
 			.catch(() => undefined);
@@ -1241,6 +1314,7 @@ export class WaitingRunner {
 	private forget(entry: { path: string; parentHeading?: string }): void {
 		const key = keyOf(entry);
 		this.notBefore.delete(key);
+		this.unserved.delete(key);
 		this.summaryInNote.delete(key);
 		this.heldForLive.delete(key);
 	}

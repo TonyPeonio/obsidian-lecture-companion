@@ -1,13 +1,20 @@
 // Installing whisper.cpp and downloading models, shared by the settings tab and the setup checklist.
 
 import { type App, Modal } from "obsidian";
-import { downloadModel, formatBytes, modelUrl, type ModelEntry } from "./core/whisper/models";
+import { downloadModel, findModel, formatBytes, isModelInstalled, modelUrl, type ModelEntry } from "./core/whisper/models";
+import { installHint, locateWhisperServer } from "./core/whisper/locate";
+import { LocalSetup } from "./core/local-setup";
 import { INSTALL_SCRIPT_WINDOWS, installerArgs, type WhisperBuild } from "./core/whisper/installer";
-import { nodeDownloadDeps, runWindowsInstaller } from "./node/deps";
+import { nodeDownloadDeps, nodeLocateDeps, runWindowsInstaller, which } from "./node/deps";
 import { recommendModels, type HardwareInfo, type Recommendation } from "./core/hardware";
 import { defaultThreads, detectGpu, ramGb } from "./node/deps";
-import { LcNotice as Notice } from "./report-modal";
+import { LcNotice as Notice, logError } from "./report-modal";
+import { DEFAULT_SETTINGS } from "./settings";
+import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
+
+const CPU_BUILD = "whisper-bin-x64.zip (9 MB)";
+const GPU_BUILD = "whisper-bin-win-cuda-12.4.0-x64.zip (650 MB; needs an NVIDIA driver from 2024 or later)";
 
 /**
  * Runs the bundled installer script in a visible PowerShell window. The plugin itself never
@@ -15,31 +22,140 @@ import type LectureCompanionPlugin from "./main";
  * it fetches the official whisper.cpp release and verifies its checksum. Returns true when started.
  */
 export async function installWhisperWindows(plugin: LectureCompanionPlugin, build: WhisperBuild): Promise<boolean> {
-	const asset = build === "cuda" ? "whisper-bin-win-cuda-12.4.0-x64.zip (650 MB; needs an NVIDIA driver from 2024 or later)" : "whisper-bin-x64.zip (9 MB)";
 	const ok = await new ConfirmModal(
 		plugin.app,
 		build === "cuda" ? "Install whisper.cpp (GPU build)" : "Install whisper.cpp (CPU build)",
 		[
 			"A PowerShell window will open and run the installer script that ships with this plugin.",
-			`It downloads ${asset} from github.com/ggml-org/whisper.cpp (release b5454), verifies its SHA-256, and unpacks it to %LOCALAPPDATA%\\whisper.cpp.`,
-			"Nothing is installed system-wide and no administrator rights are needed. Close the window when it prints \"Installed\", then click Detect.",
+			`It downloads ${build === "cuda" ? GPU_BUILD : CPU_BUILD} from github.com/ggml-org/whisper.cpp (release b5454), verifies its SHA-256, and unpacks it to %LOCALAPPDATA%\\whisper.cpp.`,
+			"Nothing is installed system-wide and no administrator rights are needed. Close the window when it prints \"Installed\". The setup checklist sees it by itself; in the settings, click Detect.",
 		].join("\n"),
 		"Open installer",
 	).ask();
 	if (!ok) return false;
 	try {
-		const dir = plugin.vault.pluginDir(plugin.manifest.id, plugin.manifest.dir);
-		await runWindowsInstaller(dir, INSTALL_SCRIPT_WINDOWS, (p) => installerArgs(p, build));
-		if (build === "cuda" && !plugin.settings.extraServerArgs.includes("-fa")) plugin.settings.extraServerArgs = `${plugin.settings.extraServerArgs} -fa`.trim();
-		plugin.settings.whisperBinaryPath = "";
-		await plugin.saveSettings();
-		plugin.server.stop();
-		new Notice("The installer is running in a PowerShell window. Click Detect when it says Installed.", 10_000);
+		await openWindowsInstaller(plugin, build);
+		new Notice("The installer is running in a PowerShell window.", 10_000);
 		return true;
 	} catch (err) {
 		new Notice(`Could not start the installer: ${(err as Error).message}`, 10_000);
 		return false;
 	}
+}
+
+async function openWindowsInstaller(plugin: LectureCompanionPlugin, build: WhisperBuild): Promise<void> {
+	const dir = plugin.vault.pluginDir(plugin.manifest.id, plugin.manifest.dir);
+	await runWindowsInstaller(dir, INSTALL_SCRIPT_WINDOWS, (p) => installerArgs(p, build));
+	if (build === "cuda" && !plugin.settings.extraServerArgs.includes("-fa")) plugin.settings.extraServerArgs = `${plugin.settings.extraServerArgs} -fa`.trim();
+	plugin.settings.whisperBinaryPath = "";
+	await plugin.saveSettings();
+	plugin.server.stop();
+}
+
+/** What "Set it up for me" works on: the parts that are here, and how the missing ones are got. */
+export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
+	const s = plugin.settings;
+	/** Speech or summaries that go to a server of the student's own choosing are not set up here. */
+	const elsewhere = (): boolean => s.speechProvider === "api" || s.remoteWhisperUrl.trim() !== "";
+	const ollama = (): boolean => s.llmProvider === "ollama";
+	const model = (): ModelEntry => {
+		const entry = findModel(s.whisperModel);
+		if (!entry) throw new Error(`Unknown model "${s.whisperModel}"`);
+		return entry;
+	};
+	/** Calls on only when the text is another one: a download reports every few kilobytes. */
+	const changes = (fn: (text: string) => void): ((text: string) => void) => {
+		let last = "";
+		return (text) => {
+			if (text !== last) fn((last = text));
+		};
+	};
+	return new LocalSetup({
+		ready: async (step) => {
+			if (step === "whisper") return elsewhere() || (await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps())) !== null;
+			if (step === "model") return elsewhere() || (await isModelInstalled(plugin.modelsDir, model(), nodeDownloadDeps()));
+			if (!ollama()) return true;
+			if (step === "chat") return Promise.race([plugin.ollama.version().then(() => true), new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 4000))]);
+			return (await plugin.ollama.listModels()).some((m) => m.name === s.ollamaModel || m.name === `${s.ollamaModel}:latest`);
+		},
+		installWhisper: async () => {
+			if (process.platform === "win32") {
+				await openWindowsInstaller(plugin, (await machineRecommendation()).hw.gpu.vendor === "nvidia" ? "cuda" : "cpu");
+				return t("setup.doInstaller");
+			}
+			const hint = installHint(process.platform);
+			if (!hint.command) return hint.text;
+			const copied = await navigator.clipboard.writeText(hint.command).then(
+				() => true,
+				() => false,
+			);
+			return t(copied ? "setup.doPaste" : "setup.doRun", { command: hint.command });
+		},
+		getChatServer: async () => {
+			if (await which("ollama")) return t("setup.doStartOllama");
+			window.open("https://ollama.com/download");
+			return t("setup.doOllama");
+		},
+		downloadModel: async (onProgress, signal) => {
+			const entry = model();
+			const say = changes(onProgress);
+			await downloadModel(plugin.modelsDir, entry, nodeDownloadDeps(), (received, total) => say(t("setup.percentOf", { percent: total > 0 ? Math.floor((received / total) * 100) : 0, size: formatBytes(total || entry.bytes) })), signal);
+		},
+		downloadChatModel: async (onProgress, signal) => {
+			const name = s.ollamaModel;
+			const say = changes(onProgress);
+			await plugin.ollama.pull(name, (status, fraction) => say(t("setup.pulling", { model: name, status: fraction >= 0 ? `${Math.floor(fraction * 100)}%` : status })), signal);
+		},
+		sleep: (ms, signal) =>
+			new Promise((resolve) => {
+				const timer = window.setTimeout(resolve, ms);
+				signal.addEventListener("abort", () => {
+					window.clearTimeout(timer);
+					resolve();
+				}, { once: true });
+			}),
+		partReady: () => {
+			plugin.servicesChanged();
+		},
+		ended: ({ speech, chat }) => new Notice(t(speech && chat ? "notice.setupDone" : speech ? "notice.setupSpeech" : "notice.setupUnfinished"), 15_000),
+		log: (message) => logError(message),
+	});
+}
+
+/** "Set it up for me": names everything that is fetched, once, and then runs. False: the student said no. */
+export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean> {
+	const setup = plugin.localSetup;
+	if (setup.running) return true;
+	const s = plugin.settings;
+	const { hw, rec } = await machineRecommendation();
+	const deps = nodeDownloadDeps();
+	// The models suggested for this computer, unless the student chose others or has the set ones already.
+	const has = async (id: string): Promise<boolean> => {
+		const entry = findModel(id);
+		return entry !== undefined && (await isModelInstalled(plugin.modelsDir, entry, deps));
+	};
+	const whisperModel = s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? rec.whisperModel : s.whisperModel;
+	const installed = s.llmProvider === "ollama" ? await plugin.ollama.listModels().catch(() => []) : [];
+	const hasChat = installed.some((m) => m.name === s.ollamaModel || m.name === `${s.ollamaModel}:latest`);
+	const chatModel = s.ollamaModel === DEFAULT_SETTINGS.ollamaModel && !hasChat ? rec.chatModel : s.ollamaModel;
+	const lines: string[] = [];
+	if ((await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps())) === null) {
+		const command = installHint(process.platform).command;
+		if (process.platform === "win32") lines.push(t("setup.planWindows", { file: hw.gpu.vendor === "nvidia" ? GPU_BUILD : CPU_BUILD }));
+		else lines.push(command ? t("setup.planCommand", { command }) : t("setup.planManual"));
+	}
+	const entry = findModel(whisperModel);
+	if (entry && !(await has(whisperModel))) lines.push(t("setup.planModel", { model: entry.id, size: formatBytes(entry.bytes) }));
+	if (s.llmProvider === "ollama" && !hasChat) lines.push(t("setup.planChat", { model: chatModel }));
+	if (lines.length > 0 && !(await new ConfirmModal(plugin.app, t("setup.planTitle"), [...lines, t("setup.planEnd")].join("\n"), t("setup.planStart")).ask())) return false;
+	if (s.whisperModel !== whisperModel || s.ollamaModel !== chatModel) {
+		s.whisperModel = whisperModel;
+		s.ollamaModel = chatModel;
+		await plugin.saveSettings();
+		plugin.server.stop();
+	}
+	void setup.run();
+	return true;
 }
 
 /** Asks, then downloads and verifies a model; `onProgress` gets 0..1. Resolves true when installed. */

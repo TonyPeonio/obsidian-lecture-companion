@@ -108,6 +108,7 @@ export class HostedSetupModal extends Modal {
 
 	onClose(): void {
 		this.contentEl.empty();
+		if (this.used) this.plugin.servicesChanged();
 		this.onDone(this.used);
 	}
 

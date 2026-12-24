@@ -44,6 +44,21 @@ later (this needs *Keep the audio*, which is on by default).
 The key is saved in the plugin's `data.json` inside your vault, like other plugins' settings. Anyone
 you share the vault folder with can read it. It is never part of a problem report.
 
+## On this computer: one button
+
+Run **Setup checklist** and press **Set it up for me**. It says what it will download, asks once, and
+then gets everything that is missing:
+
+- **whisper.cpp.** On Windows a PowerShell window opens and installs it. On macOS the Homebrew
+  command is copied; paste it into Terminal. On Linux the checklist says what to do. Setup sees by
+  itself when the program is there.
+- **The Whisper model**, the one suggested for your computer.
+- **Ollama and a chat model**, for summaries. If Ollama is not installed, its download page opens;
+  once it runs, the chat model is downloaded.
+
+You can close the checklist meanwhile. A lecture you record before everything is ready is transcribed
+and summarized afterwards, by itself. The rest of this page is the same thing step by step.
+
 ## On this computer: what you need
 
 Desktop Obsidian (Windows, macOS or Linux). The plugin uses the microphone (or the computer's own
@@ -78,7 +93,7 @@ app folder on Windows; `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and
 The plugin checks for an NVIDIA GPU and offers **Install GPU build** (CUDA, 10× faster) or
 **Install CPU build**. Clicking one opens a PowerShell window that runs the same script as
 option B, where you can watch it download the official release, verify the checksum and
-unpack it to `%LOCALAPPDATA%\whisper.cpp`. When it prints *Installed*, click **Detect**. The
+unpack it to `%LOCALAPPDATA%\whisper.cpp`. When it prints *Installed*, click **Detect** (the setup checklist sees it by itself). The
 GPU option also adds `-fa` (flash attention) to the server arguments for you.
 
 **Option B — the install script by hand (no package manager needed).** Download

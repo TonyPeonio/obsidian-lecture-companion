@@ -22,10 +22,10 @@ describe("installer", () => {
 		expect(cpu.command).toBe("powershell.exe");
 		expect(cpu.args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-Command"]);
 		expect(cpu.args[3]).toBe(
-			"Start-Process -FilePath powershell.exe -ArgumentList @('-NoExit','-NoProfile','-ExecutionPolicy','Bypass','-File','C:\\Tony''s Vault\\.obsidian\\plugins\\lecture-companion\\install-whisper-windows.ps1')",
+			"Start-Process -FilePath powershell.exe -ArgumentList @('-NoExit','-NoProfile','-ExecutionPolicy','Bypass','-File',([string][char]34 + 'C:\\Tony''s Vault\\.obsidian\\plugins\\lecture-companion\\install-whisper-windows.ps1' + [string][char]34))",
 		);
 		expect(cpu.args.some((a) => a.includes('"'))).toBe(false);
-		expect(installerArgs("x.ps1", "cuda").args[3]).toContain("'x.ps1','-Cuda')");
+		expect(installerArgs("x.ps1", "cuda").args[3]).toContain("'x.ps1' + [string][char]34),'-Cuda')");
 		expect(INSTALL_SCRIPT_WINDOWS).toContain('WindowTitle = "whisper.cpp installer"');
 	});
 });

@@ -13,13 +13,18 @@ type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
 
 async function shot(name: string): Promise<void> {
 	mkdirSync(SHOTS, { recursive: true });
+	// What Obsidian or the test vault's repairs announce is not part of the picture.
+	await browser.execute(() => {
+		for (const el of Array.from(document.querySelectorAll<HTMLElement>(".notice-container"))) el.style.display = "none";
+	});
 	await browser.pause(400); // fonts and transitions
 	await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
 }
 
 async function closeModals(): Promise<void> {
+	// The close button is .modal-close-button before Obsidian 1.15 and .modal-header-button from then on.
 	await browser.execute(() => {
-		for (const button of Array.from(document.querySelectorAll<HTMLElement>(".modal-container .modal-close-button"))) button.click();
+		for (const button of Array.from(document.querySelectorAll<HTMLElement>(".modal-container .modal-close-button, .modal-container .modal-header-button"))) button.click();
 	});
 	await browser.waitUntil(() => browser.execute(() => document.querySelector(".modal-container") === null), { timeout: 10_000, timeoutMsg: "a modal stayed open" });
 }
@@ -46,9 +51,12 @@ describe("Lecture Companion for the first time", function () {
 		const ways = await browser.$(".lc-setup-modal .lc-setup-ways");
 		await ways.waitForDisplayed({ timeout: 10_000 });
 		expect(await browser.$$(".lc-setup-modal .lc-setup-way").length).toBe(2);
+		// Nothing is installed on this machine: the one button that gets it all is offered (and not pressed).
+		const here = await ways.$("//button[contains(., 'Set it up for me')]");
+		await here.waitForDisplayed({ timeout: 15_000 });
 		await shot("setup");
 
-		await (await ways.$("button")).click();
+		await (await ways.$("//button[contains(., 'Set up with a key')]")).click();
 		const hosted = await browser.$(".lc-hosted-modal");
 		await hosted.waitForDisplayed({ timeout: 10_000 });
 		expect(await (await hosted.$(".modal-button-container .mod-cta")).isEnabled()).toBe(false);
@@ -63,7 +71,7 @@ describe("Lecture Companion for the first time", function () {
 		await openPanel();
 		await (await browser.$(".lc-root .lc-course")).setValue("Algo");
 		await (await browser.$(".lc-root button[aria-haspopup='menu']")).click();
-		const item = await browser.$(".menu .menu-item*=Captions");
+		const item = await browser.$("//div[contains(@class, 'menu-item') and contains(., 'Captions')]");
 		await item.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the Import menu has no entry for captions" });
 		await shot("import-menu");
 		await item.click();
@@ -88,6 +96,8 @@ describe("Lecture Companion for the first time", function () {
 	it("shows the short settings list, and every setting with Show all settings on", async function () {
 		type Settings = { setting: { open(): void; openTabById(id: string): void; close(): void } };
 		await browser.executeObsidian(({ app }) => {
+			// From 1.15 on the settings open in a window of their own, which this page does not see.
+			(app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("settingsPopoutWindow", false);
 			const { setting } = app as unknown as Settings;
 			setting.open();
 			setting.openTabById("lecture-companion");
@@ -124,9 +134,10 @@ describe("Lecture Companion for the first time", function () {
 			for (const listener of plugin.session.segmentListeners) listener(said);
 			plugin.session.emit();
 			plugin.refreshViews();
+			(app.workspace.leftSplit as unknown as { collapse(): void }).collapse();
 		});
 		await (await browser.$(".lc-root .lc-transcript")).waitForDisplayed({ timeout: 10_000 });
-		expect(await (await browser.$(".lc-root .lc-btn-label*=Stop")).isDisplayed()).toBe(true);
+		expect(await (await browser.$("//*[contains(@class, 'lc-btn-label') and contains(., 'Stop')]")).isDisplayed()).toBe(true);
 		await shot("panel");
 	});
 });

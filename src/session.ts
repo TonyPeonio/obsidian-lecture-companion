@@ -17,9 +17,10 @@ import { waitingNotice } from "./core/waiting-runner";
 import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
-import { SpeechUnavailableError } from "./core/whisper/speech-api";
+import { serviceNotReady } from "./core/service-errors";
 import { chunkLengths, sendWav } from "./speech";
 import type { ChatClient } from "./core/ollama";
+import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 import { explainCaptureError, parseAudioSource } from "./core/audio/sources";
 import { desktopPlatform, MicRecorder, TARGET_RATE, type LectureRecorder } from "./recorder";
@@ -349,7 +350,7 @@ export class LectureSession {
 			if (whisperError) {
 				this.whisperDown = true;
 				logError(`whisper-server did not start: ${whisperError.message}`);
-				new Notice(`Whisper did not start (${whisperError.message}). The audio is being recorded; the transcript is written from the recording later.`, 12_000);
+				new Notice(`Whisper did not start (${whisperError.message}). The audio is being recorded. Once Whisper works (see the setup checklist), the transcript is written from the recording by itself.`, 12_000);
 			}
 			this.refreshHold();
 			this.writeJournal();
@@ -549,7 +550,7 @@ export class LectureSession {
 	/** Transcription pipeline shared by live recording and file transcription. */
 	private makePipeline(): TranscriptionPipeline {
 	const settings = this.plugin.settings;
-	/** Set by `onError` for the `onGap` that follows it: the speech service is not available. */
+	/** Set by `onError` for the `onGap` that follows it: Whisper or the speech service is not available. */
 	let unavailable = false;
 	return new TranscriptionPipeline(
 			async (wav, request) => {
@@ -571,7 +572,7 @@ export class LectureSession {
 				},
 				onProgress: () => this.emit(),
 				onError: (err) => {
-					unavailable = err instanceof SpeechUnavailableError;
+					unavailable = serviceNotReady(err) === "speech";
 					this.error = `A chunk could not be transcribed: ${err.message}`;
 					logError(this.error);
 					this.emit();
@@ -611,6 +612,8 @@ export class LectureSession {
 			return;
 		}
 		const owed: Owed = { transcript: owesTranscript, slides: false, summary: false };
+		/** Why the summary waits, when it is the chat model that was not there. */
+		let noChatModel: string | null = null;
 		if (owesTranscript) {
 			// Slides are matched against the transcript and linked into it: both wait for it.
 			owed.slides = true;
@@ -640,8 +643,16 @@ export class LectureSession {
 					try {
 						await this.summarize();
 					} catch (err) {
-						this.onlySummaryMissing = true;
-						throw err;
+						// No chat model yet, or its server is off: the lecture is as good as finished, and the
+						// waiting list writes the summary as soon as there is one.
+						if (this.plugin.waiting && !this.disposed && serviceNotReady(err) === "chat") {
+							owed.summary = true;
+							noChatModel = (err as Error).message;
+							this.error = undefined;
+						} else {
+							this.onlySummaryMissing = true;
+							throw err;
+						}
 					} finally {
 						this.summaryAfterStop = false;
 					}
@@ -650,8 +661,9 @@ export class LectureSession {
 			}
 		}
 		if (owesAnything(owed)) {
-			if (owed.summary && !this.disposed) await this.writeSummaryPlaceholder(owed.transcript).catch(() => undefined);
-			this.putOnWaitingList(owed, !this.disposed);
+			if (owed.summary && !this.disposed) await this.writeSummaryPlaceholder(owed.transcript, noChatModel !== null).catch(() => undefined);
+			this.putOnWaitingList(owed, !this.disposed && noChatModel === null);
+			if (noChatModel !== null && !this.disposed) new Notice(t("notice.summaryWaits", { reason: noChatModel }), 15_000);
 		}
 		this.status = "done";
 		this.emit();
@@ -710,14 +722,14 @@ export class LectureSession {
 	}
 
 	/** Says in the note that the summary is coming, unless the section already holds a summary (of an earlier recording). */
-	private async writeSummaryPlaceholder(afterTranscript: boolean): Promise<void> {
+	private async writeSummaryPlaceholder(afterTranscript: boolean, noChatModel = false): Promise<void> {
 		if (!this.target) return;
 		const now = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_SUMMARY)) ?? "", false);
 		if (now) return;
 		const policy = batteryPolicy(this.plugin.settings);
 		// The battery is named only when it is what the lecture waits for: not on a computer without
 		// one (or full on mains), and not when the transcript waits for a Whisper that did not start.
-		const batteryWaits = batteryRulesApply(policy, this.batteryReading()) && !(this.whisperDown && !this.batteryHold);
+		const batteryWaits = !noChatModel && batteryRulesApply(policy, this.batteryReading()) && !(this.whisperDown && !this.batteryHold);
 		await this.plugin.vault.writeSection(this.target, SECTION_SUMMARY, summaryPlaceholder(policy, afterTranscript, batteryWaits), "replace");
 	}
 

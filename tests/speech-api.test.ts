@@ -3,7 +3,8 @@ import type { HttpRequestOptions, HttpResponse } from "../src/core/http";
 import { OpenAiClient } from "../src/core/openai";
 import { chatModels, HOSTED_SERVICES, isOwnNetwork, isThisComputer, speechModels, suggestChatModel, suggestSpeechModel } from "../src/core/providers";
 import { redact } from "../src/core/report";
-import { fitPrompt, hostOf, MAX_PROMPT_CHARS, SpeechUnavailableError, transcribeWavApi } from "../src/core/whisper/speech-api";
+import { SpeechUnavailableError } from "../src/core/whisper/client";
+import { fitPrompt, hostOf, MAX_PROMPT_CHARS, transcribeWavApi } from "../src/core/whisper/speech-api";
 import { chunkLengths, sendWav, speechUrl } from "../src/speech";
 import { DEFAULT_SETTINGS } from "../src/settings";
 
@@ -46,13 +47,13 @@ describe("speech through an API key", () => {
 		expect(waits).toEqual([]);
 	});
 
-	it("tells a service that is down (the lecture waits) from a key it refuses (the student must act)", async () => {
+	it("makes the lecture wait for a service that is down or refuses the key, and says which", async () => {
 		const down = transcribeWavApi(async () => { throw new Error("net::ERR_INTERNET_DISCONNECTED"); }, CFG, WAV);
 		await expect(down).rejects.toBeInstanceOf(SpeechUnavailableError);
 		await expect(transcribeWavApi(async () => res(503, "busy"), CFG, WAV)).rejects.toBeInstanceOf(SpeechUnavailableError);
 		const key = transcribeWavApi(async () => res(401, "{}"), CFG, WAV);
 		await expect(key).rejects.toThrow("did not accept the API key");
-		await expect(key).rejects.not.toBeInstanceOf(SpeechUnavailableError);
+		await expect(key).rejects.toBeInstanceOf(SpeechUnavailableError);
 	});
 
 	it("keeps the end of a long prompt, from a word on", () => {

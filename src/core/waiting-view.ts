@@ -86,6 +86,8 @@ export function stateText(state: WaitingRowState, tr: Translate, steady = false)
 			return state.step === "transcript" ? tr("panel.rowBatteryTranscript", { percent: state.percent }) : tr("panel.rowBatterySummary", { percent: state.percent });
 		case "retry":
 			return steady ? tr("panel.rowRetryLater") : tr("panel.rowRetry", { minutes: Math.max(1, Math.ceil(state.inMs / 60_000)) });
+		case "service":
+			return tr(state.service === "speech" ? "panel.rowNeedsSpeech" : "panel.rowNeedsChat");
 		case "recording":
 			return state.audioOnly ? tr("panel.rowRecordingAudioOnly") : tr("panel.rowRecording");
 		case "yours":

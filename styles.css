@@ -211,6 +211,18 @@
 	content: " · ";
 }
 
+.lc-setup-way > .is-hidden {
+	display: none;
+}
+
+.lc-queue-remove {
+	display: inline-flex;
+	vertical-align: middle;
+	padding: 2px;
+	margin-inline-start: var(--size-2-1);
+	--icon-size: var(--icon-xs);
+}
+
 /* What a screen reader is told about the list; not shown. */
 .lc-queue-live {
 	position: absolute;
