@@ -8,6 +8,9 @@ It can run entirely on your own computer, free and offline, or through an API ke
 rather install nothing.
 
 <!-- Pictures come from the E2E workflow ("screenshots" artifact) and are kept in docs/images/. -->
+<img src="https://raw.githubusercontent.com/TonyPeonio/obsidian-lecture-companion/main/docs/images/panel.png" alt="A lecture note with a summary whose points have clickable times, beside the panel with the live transcript" width="800">
+
+*The built-in sample lecture, with the panel as it looks while you record.*
 
 ## What a lecture note looks like
 
