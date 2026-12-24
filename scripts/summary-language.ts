@@ -37,7 +37,7 @@ const CASES: Record<string, Case> = {
 	/** Fifty minutes: the instruction is far from the end of what the model reads. */
 	long: { times: 17, cards: true },
 	/** Too long for the window: read in parts. */
-	parts: { times: 10, numCtx: 8192, cards: true },
+	parts: { times: 14, numCtx: 8192, cards: true },
 	quiet: { noEnd: true },
 	meeting: { input: { kind: "meeting" } },
 	english: { input: { extraInstructions: "Write the summary in English." }, english: true },
@@ -73,13 +73,14 @@ const spokenIn = (lines: string[], own: RegExp, other: RegExp): number => lines.
 async function main(): Promise<void> {
 	const [model = "", languages = "de", cases = "plain"] = process.argv.slice(2);
 	let asked = "";
+	let answer = "";
 	let unnamed = false;
 	const client = new OllamaClient(() => URL, patientFetch);
 	const chat = client.chat.bind(client);
 	client.chat = (request) => {
 		const messages: ChatMessage[] = request.messages.map((m) => (unnamed && m.role === "system" ? { ...m, content: m.content.replace(/\nWrite your whole answer in .*$/m, "") } : m));
 		asked += `${messages[0]?.content ?? ""}\n`;
-		return chat({ ...request, messages });
+		return chat({ ...request, messages }).then((text) => (answer = text));
 	};
 	await client.pull(model, () => undefined);
 	note(`${model}, Ollama ${await client.version()}\n`);
@@ -110,11 +111,12 @@ async function main(): Promise<void> {
 				const deadlines = deadlineBullets(text);
 				const found = lecture.announced.filter((n) => deadlines.some((d) => new RegExp(`(?<!\\d)${n}(?!\\d)`).test(d.replace(/\[[\d:]+\]/g, "")))).length;
 				const terms = lecture.terms.filter((t) => text.toLowerCase().includes(t.toLowerCase())).length;
+				const written = answer;
 				const cards = it.cards ? await generateFlashcards(client, cfg, { course: input.course, date: input.date, summary: text, transcript, conversation }) : [];
 				note(
 					`| ${code} | ${name} | **${spokenIn(said, own, other)}/${said.length}** | ${it.english ? "–" : spokenIn(said, ENGLISH, lecture.common)} | ${headings.filter((h) => headingsAsked.has(h)).length} | ${headings.filter((h) => !headingsAsked.has(h)).join("; ") || "none"} | ${points.cited}/${points.items} | ${deadlines.length} | ${found}/${lecture.announced.length} | ${terms}/${lecture.terms.length} | ${it.cards ? `${spokenIn(cards.map((c) => c.answer), own, other)}/${cards.length}` : "–"} | ${calls} | ${sec.toFixed(0)} |`,
 				);
-				texts.push(`\n===== ${code}, ${name}\n${text}${cards.length ? `\n--- cards\n${cards.map((c) => `${c.question}::${c.answer}`).join("\n")}` : ""}`);
+				texts.push(`\n===== ${code}, ${name}\n${text}${cards.length ? `\n--- cards\n${cards.map((c) => `${c.question}::${c.answer}`).join("\n")}` : ""}${answer === written ? "" : `\n--- the answer they were read from\n${answer}`}`);
 			} catch (err) {
 				note(`| ${code} | ${name} | failed: ${(err as Error).message.replaceAll("|", "/").slice(0, 200)} |`);
 			}

@@ -9,7 +9,7 @@ import { EN } from "../src/i18n-en";
 import { alignTranscriptToSlides } from "../src/core/align";
 import { sectionBody } from "../src/core/notes";
 import { parseTranscript } from "../src/core/transcript";
-import { buildSummaryMessages, languageInstruction } from "../src/core/summarize";
+import { buildMergeMessages, buildPartMessages, buildSummaryMessages, languageInstruction, type SummaryInput } from "../src/core/summarize";
 import { WHISPER_MODELS } from "../src/core/whisper/models";
 
 const base: HardwareInfo = { platform: "win32", arch: "x64", cpuCores: 8, ramGb: 16, gpu: { vendor: "none" } };
@@ -171,5 +171,35 @@ describe("summary language", () => {
 		expect(languageInstruction("Deutsch")).toMatch(/^Write your whole answer in Deutsch/);
 		const [sys] = buildSummaryMessages({ course: "C", date: "d", transcript: "**[0:00]** hi", language: "Español" }, 8192);
 		expect(sys?.content).toContain("Write your whole answer in Español");
+	});
+
+	const german = "**[0:00]** Guten Morgen. Heute geht es darum, wie eine Zelle ihr Genom abliest, und danach darum, wie wir es verändern können. Die Translation findet am Ribosom statt, und das ist ein Schritt, der nicht im Zellkern abläuft. Wenn der Code redundant ist, dann spielt eine Mutation oft keine Rolle.";
+	const base: SummaryInput = { course: "Biology", date: "d", transcript: german };
+	const system = (input: SummaryInput): string => buildSummaryMessages(input, 8192)[0]?.content ?? "";
+
+	it("names the language of a lecture that is not in English, and keeps the section headings", () => {
+		expect(system(base)).toContain("Write your whole answer in German");
+		expect(system(base)).toMatch(/Copy the section headings \(###\) exactly/);
+		expect(system({ ...base, kind: "meeting" })).toContain("Write your whole answer in German");
+		// What is on the slides is not what was spoken.
+		expect(system({ ...base, slideText: "The cell and the genome. This is what we have to know. ".repeat(20) })).toContain("Write your whole answer in German");
+	});
+
+	it("says so in every request about a lecture read in parts, also where the part itself does not tell", () => {
+		const part = { text: "**[9:00]** ATP, NADH, FADH2.", fromSec: 540, toSec: 540, slideText: "" };
+		expect(buildPartMessages(base, part, 1, 2)[0]?.content).toContain("Write your whole answer in German");
+		expect(buildMergeMessages(base, [part, part], ["- a", "- b"])[0]?.content).toContain("Write your whole answer in German");
+	});
+
+	it("leaves the request alone for a lecture in English, and where the language is not clear", () => {
+		const english = "**[0:00]** Good morning. Today we look at how a cell reads its genome, and then at how we can change it. Translation happens at the ribosome, and that is a step which is not in the nucleus. If the code is redundant, then a mutation often does not matter.";
+		for (const transcript of [english, "**[0:00]** ATP, NADH, FADH2."]) expect(system({ ...base, transcript })).not.toMatch(/Write your whole answer|Copy the section headings/);
+	});
+
+	it("lets the setting win, and the student's own instructions", () => {
+		expect(system({ ...base, language: "English" })).toContain("Write your whole answer in English");
+		expect(system({ ...base, language: "English" })).not.toContain("German");
+		expect(system({ ...base, extraInstructions: "Write in English." })).toContain("Only if the additional instructions ask for another language");
+		expect(system(base)).not.toContain("additional instructions ask");
 	});
 });
