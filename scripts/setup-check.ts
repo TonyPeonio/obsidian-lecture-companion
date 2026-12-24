@@ -1,0 +1,123 @@
+// Sets whisper.cpp up on a clean computer the way the plugin does, with the plugin's own code and
+// real downloads, and measures whether the models it recommends keep up. Runs in CI only
+// (.github/workflows/setup.yml): it installs programs. scripts/e2e.ts then transcribes with the result.
+//
+//   setup-check install             installs whisper.cpp as the setup does on this system, finds it, runs it
+//   setup-check model <id>          downloads a model
+//   setup-check speed <id> [...]    downloads each model and times the fixture with it
+//
+import { spawnSync } from "child_process";
+import { appendFileSync, mkdirSync, readFileSync } from "fs";
+import * as os from "os";
+import * as path from "path";
+import { recommendModels } from "../src/core/hardware";
+import { installerArgs, INSTALL_SCRIPT_WINDOWS } from "../src/core/whisper/installer";
+import { installHint, locateWhisperServer } from "../src/core/whisper/locate";
+import { downloadModel, findModel } from "../src/core/whisper/models";
+import { WhisperServerManager } from "../src/core/whisper/server";
+import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps, nodeServerDeps, ramGb, runWindowsInstaller } from "../src/node/deps";
+
+// A path like a student's: with spaces and an apostrophe.
+const PLUGIN_DIR = path.join(os.tmpdir(), "Jane's Obsidian Vault", ".obsidian", "plugins", "lecture-companion");
+const MODELS = path.join(PLUGIN_DIR, "models");
+const FIXTURE = path.join(__dirname, "..", "tests", "fixtures", "lecture.wav");
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+function fail(msg: string): never {
+	console.error(`FAIL: ${msg}`);
+	process.exit(1);
+}
+
+function setEnv(name: string, value: string): void {
+	console.log(`${name}=${value}`);
+	if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `${name}=${value}\n`);
+}
+
+function note(line: string): void {
+	console.log(line);
+	if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+}
+
+async function install(): Promise<void> {
+	if ((await locateWhisperServer("", nodeLocateDeps())) !== null) fail("whisper.cpp is on this computer already: nothing would be tested");
+	const began = Date.now();
+	mkdirSync(PLUGIN_DIR, { recursive: true });
+	if (process.platform === "win32") {
+		await runWindowsInstaller(PLUGIN_DIR, INSTALL_SCRIPT_WINDOWS, (p) => installerArgs(p, "cpu"));
+	} else {
+		// Linux: what docs/install.md says to do by hand.
+		const manual = [
+			"set -e; cd \"$(mktemp -d)\"",
+			"curl -fsSLO https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-ubuntu-x64.tar.gz",
+			"tar -xzf whisper-bin-ubuntu-x64.tar.gz; find . | head -60",
+			"mkdir -p ~/.local/bin; cp \"$(find . -name whisper-server | head -1)\" ~/.local/bin/",
+		].join("; ");
+		const command = installHint(process.platform).command ?? manual;
+		console.log(`$ ${command}`);
+		const run = spawnSync("bash", ["-c", command], { stdio: "inherit" });
+		if (run.status !== 0) fail(`the install command ended with ${String(run.status)}`);
+	}
+	// As LocalSetup looks: every few seconds, found twice in a row.
+	let binary: string | null = null;
+	for (let found = 0; found < 2; ) {
+		if (Date.now() - began > 5 * 60_000) fail("whisper-server was not found within five minutes");
+		await sleep(2000);
+		binary = await locateWhisperServer("", nodeLocateDeps());
+		found = binary ? found + 1 : 0;
+	}
+	note(`- Installed in ${((Date.now() - began) / 1000).toFixed(0)} s: \`${String(binary)}\``);
+	const help = spawnSync(String(binary), ["--help"], { encoding: "utf8" });
+	console.log(`--help ended with ${String(help.status)}\n${`${help.stdout}${help.stderr}`.slice(0, 600)}`);
+	if (help.status !== 0) fail(`whisper-server does not run (${String(help.status)} ${help.error?.message ?? ""})`);
+	setEnv("WHISPER_SERVER", String(binary));
+}
+
+async function model(id: string): Promise<string> {
+	const entry = findModel(id) ?? fail(`no model "${id}"`);
+	const began = Date.now();
+	const file = await downloadModel(MODELS, entry, nodeDownloadDeps());
+	console.log(`${id}: downloaded and verified in ${((Date.now() - began) / 1000).toFixed(0)} s`);
+	return file;
+}
+
+async function speed(ids: string[]): Promise<void> {
+	const binary = process.env.WHISPER_SERVER || fail("set WHISPER_SERVER");
+	const wav = readFileSync(FIXTURE);
+	const seconds = (wav.length - 44) / 32000;
+	const gpu = await detectGpu();
+	const rec = recommendModels({ platform: process.platform, arch: process.arch, cpuCores: defaultThreads(), ramGb: ramGb(), gpu });
+	note(`- ${process.platform} ${process.arch}, ${cpuCount()} logical CPUs (${os.cpus()[0]?.model.trim() ?? "?"}), ${ramGb().toFixed(0)} GB, ${defaultThreads()} threads; recommended: ${rec.whisperModel}`);
+	for (const id of ids) {
+		const modelPath = await model(id);
+		const server = new WhisperServerManager(
+			{ ...nodeServerDeps(), timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) } },
+			() => ({ binary, modelPath, threads: defaultThreads(), language: "en", idleUnloadMs: 0, startupTimeoutMs: 180_000 }),
+		);
+		const url = await server.ensureRunning();
+		const times: number[] = [];
+		for (let i = 0; i < 2; i++) {
+			const form = new FormData();
+			form.append("file", new Blob([wav], { type: "audio/wav" }), "lecture.wav");
+			form.append("response_format", "json");
+			const began = Date.now();
+			const res = await fetch(`${url}/inference`, { method: "POST", body: form });
+			if (!res.ok) fail(`${id}: HTTP ${String(res.status)}`);
+			await res.text();
+			times.push((Date.now() - began) / 1000);
+		}
+		server.stop();
+		const best = Math.min(...times);
+		note(`- ${id}: ${seconds.toFixed(0)} s of speech in ${times.map((t) => t.toFixed(1)).join(" / ")} s, ${(seconds / best).toFixed(2)}x real time`);
+	}
+}
+
+async function main(): Promise<void> {
+	const [what, ...rest] = process.argv.slice(2);
+	if (what === "install") await install();
+	else if (what === "model" && rest[0]) setEnv("WHISPER_MODEL", await model(rest[0]));
+	else if (what === "speed" && rest.length > 0) await speed(rest);
+	else fail("say what to do: install, model <id> or speed <id> ...");
+	process.exit(0);
+}
+
+main().catch((err: Error) => fail(err.stack ?? err.message));

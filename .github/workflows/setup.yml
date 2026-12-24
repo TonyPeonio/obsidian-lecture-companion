@@ -1,0 +1,56 @@
+name: Setup (real downloads)
+
+# Installs whisper.cpp on clean computers with the plugin's own setup code, downloads a model,
+# transcribes the fixture lecture with it, and times the models the setup recommends. Runs when
+# something it depends on changes, or by hand; it does not gate a release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/setup.yml"
+      - "scripts/setup-check.ts"
+      - "scripts/install-whisper-windows.ps1"
+      - "src/core/whisper/**"
+      - "src/core/hardware.ts"
+      - "src/node/deps.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # Only the bundler: the script uses Node and the plugin's core, and no other package.
+      - run: npm install --no-save --no-package-lock --ignore-scripts=false --prefix "$RUNNER_TEMP/tools" esbuild@$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+      - run: |
+          for script in setup-check e2e; do
+            "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" "scripts/$script.ts" --bundle --platform=node --format=cjs --outfile=".e2e/$script.cjs" --log-level=warning
+          done
+      - name: Install whisper.cpp as the setup does
+        run: node .e2e/setup-check.cjs install
+      - name: Which Microsoft runtime files the Windows build asks for
+        if: always() && runner.os == 'Windows'
+        run: |
+          cd "$LOCALAPPDATA/whisper.cpp" && ls -la
+          for f in whisper-server.exe *.dll; do echo "$f: $(grep -a -o -i -E '(vcruntime|msvcp|vcomp|concrt)[0-9_]+\.dll|api-ms-win-crt-[a-z]+' "$f" | sort -u | tr '\n' ' ')"; done
+      - name: Download a model
+        run: node .e2e/setup-check.cjs model base
+      - name: Transcribe a lecture with it
+        run: node .e2e/e2e.cjs
+      - name: Time the models the setup recommends
+        run: node .e2e/setup-check.cjs speed large-v3-turbo-q5_0 small-q8_0
