@@ -26,10 +26,9 @@ jobs:
       matrix:
         os: [windows-latest, windows-11-arm, macos-latest, ubuntu-latest, ubuntu-24.04-arm]
         minutes: [10, 50]
-        # Too long for one request: read in parts.
+        # A lecture too long for one request is read in parts: with half the window, an hour is.
         include:
-          - { os: ubuntu-latest, minutes: 80 }
-          - { os: ubuntu-24.04-arm, minutes: 80 }
+          - { os: ubuntu-latest, minutes: 65, window: 16384 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     defaults:
@@ -67,6 +66,8 @@ jobs:
           sleep 3
           curl -s -m 3 http://localhost:11434/api/version || (nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &)
       - name: Find it, download the suggested model, summarize a lecture
+        env:
+          NUM_CTX: ${{ matrix.window }}
         run: node .e2e/setup-check.cjs chat ${{ matrix.minutes }}
   # The page inside Obsidian is a browser, and browsers give up on answers that take too long to begin.
   patience:

@@ -41,8 +41,8 @@ function onProcessor(hw: HardwareInfo): boolean {
  * On the processor alone what counts is the time, not only whether the model fits. Measured in CI on
  * four processors (docs/measured.md), fifty minutes of lecture: qwen3.5:9b, suggested from 20 GB up until
  * 0.11.0, takes about 15 minutes, gemma4:e4b 6 to 10. Against qwen3.5:4b, suggested for 16 GB until then,
- * it saves 10 to 24% on x64 and 43% on ARM, where reading takes most of the time, and it left out none of
- * the deadlines. It takes 5.6 GB, a gigabyte more. gemma4:e2b is quicker still, but got definitions wrong.
+ * it saves 10 to 24% on x64 and 43% on Windows on ARM, where reading takes most of the time, and it left
+ * out none of the deadlines. It takes 5.6 GB, a gigabyte more. gemma4:e2b is quicker still, but got definitions wrong.
  */
 function processorModel(mem: number): string {
 	return mem >= PROCESSOR_MODEL_GB ? "gemma4:e4b-it-qat" : mem >= 6 ? "qwen3.5:4b" : "qwen3.5:2b";

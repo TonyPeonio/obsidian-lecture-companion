@@ -7,7 +7,7 @@
 //   setup-check model <id>          downloads a model
 //   setup-check doubt <id> [...]    whether Whisper's doubt about faint sound is about that sound
 //   setup-check no-chat             before Ollama is installed: the plugin must not find it
-//   setup-check chat [minutes ...]  finds Ollama, downloads the chat model the setup suggests, and summarizes lectures
+//   setup-check chat [minutes ...]  finds Ollama, downloads the chat model the setup suggests, and summarizes lectures (NUM_CTX: with another window)
 //   setup-check speed <id> [...]    downloads each model and times the fixture with it
 //
 import { spawnSync } from "child_process";
@@ -259,7 +259,7 @@ async function chat(lengths: number[]): Promise<void> {
 		const transcript = lecture(minutes);
 		const start = Date.now();
 		let first = 0;
-		const result = await summarizeLectureDetailed(client, { model: rec.chatModel, numCtx: DEFAULT_SETTINGS.numCtx, temperature: 0.2, think: false }, { course: "Algorithms", date: "2026-12-24", transcript, kind: "lecture" }, () => (first ||= Date.now()));
+		const result = await summarizeLectureDetailed(client, { model: rec.chatModel, numCtx: Number(process.env.NUM_CTX) || DEFAULT_SETTINGS.numCtx, temperature: 0.2, think: false }, { course: "Algorithms", date: "2026-12-24", transcript, kind: "lecture" }, () => (first ||= Date.now()));
 		const check = checkSummary(result.text, transcript);
 		// The review questions have none.
 		const judged = judgeNotes(result.text.split("### Questions to review")[0] ?? "");
