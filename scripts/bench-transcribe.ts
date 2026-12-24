@@ -429,7 +429,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 	let retries = 0;
 
 	const pipeline = new TranscriptionPipeline(
-		async (wav, { prompt, plain }) => {
+		async (wav, { prompt, plain, quiet }) => {
 			if (wav !== lastWav) {
 				current++;
 				lastWav = wav;
@@ -448,6 +448,7 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 				const answer = await transcribeWav(nodeHttp, baseUrl, wav, {
 					prompt: requestPrompt(cfg.glossary ? firstWords(rec.vocabulary, cfg.glossaryWords) : [], { prompt, plain }),
 					language: cfg.language === "auto" ? undefined : cfg.language,
+					quiet,
 				});
 				raw[index] = answer.segments.map((seg) => seg.text);
 				return answer;

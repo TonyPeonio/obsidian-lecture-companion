@@ -1,11 +1,31 @@
 import { describe, expect, it } from "vitest";
 import type { HttpRequest, HttpRequestOptions } from "../src/core/http";
+import { encodeWav } from "../src/core/audio/wav";
 import { parseWhisperResponse, transcribeWav, WhisperError } from "../src/core/whisper/client";
 import { candidatePaths, installHint, locateWhisperServer } from "../src/core/whisper/locate";
 import { downloadModel, findModel, isModelInstalled, modelUrl, WHISPER_MODELS, type DownloadDeps } from "../src/core/whisper/models";
 import { buildServerArgs, parseExtraArgs, WhisperServerManager, type ProcessHandle, type ServerConfig, type ServerState } from "../src/core/whisper/server";
 
 describe("whisper client", () => {
+	it("asks for the language first where Whisper's own doubt decides, so that the doubt is about this sound", async () => {
+		const bodies: string[] = [];
+		const http = async (req: { body?: string | ArrayBuffer }) => {
+			const body = new TextDecoder("latin1").decode(req.body as ArrayBuffer);
+			bodies.push(body);
+			// The first answer is of no use, and neither is its failure.
+			if (body.includes("detect_language")) throw new Error("not known to this server");
+			return { status: 200, headers: {}, arrayBuffer: new ArrayBuffer(0), text: JSON.stringify({ text: " Hi.", segments: [{ start: 0, end: 1, text: " Hi.", no_speech_prob: 0.7 }] }) };
+		};
+		const wav = encodeWav(new Float32Array(160), 16000);
+		const result = await transcribeWav(http, "http://x", wav, { prompt: "before", language: "en", quiet: true });
+		expect(result.segments[0]?.noSpeech).toBe(0.7);
+		expect(bodies.map((b) => [b.includes('name="detect_language"'), b.includes('name="language"'), b.includes("before")])).toEqual([[true, false, false], [false, true, true]]);
+		// Whisper that finds the language out by itself has the right number, and ordinary sound does not need it.
+		await transcribeWav(http, "http://x", wav, { quiet: true });
+		await transcribeWav(http, "http://x", wav, { language: "en" });
+		expect(bodies).toHaveLength(4);
+	});
+
 	it("posts multipart WAV to /inference and parses verbose_json", async () => {
 		const seen: HttpRequestOptions[] = [];
 		const http: HttpRequest = async (opts) => {

@@ -52,11 +52,14 @@ jobs:
         run: node .e2e/setup-check.cjs model base
       - name: Transcribe a lecture with it
         run: node .e2e/e2e.cjs
+      - name: Ask Whisper how sure it is that somebody speaks
+        run: node .e2e/setup-check.cjs doubt base small-q8_0
       - name: Time the models the setup recommends
+        if: ${{ !cancelled() }}
         run: node .e2e/setup-check.cjs speed large-v3-turbo-q5_0 large-v3-turbo-q8_0 small-q8_0
       # Last: Windows without Microsoft's Visual C++ runtime, as where no other program has brought it.
       - name: Say what is missing without Microsoft's runtime
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
           node="$(which node)"
           for f in msvcp140 vcruntime140 vcomp140; do mv "/c/Windows/System32/$f.dll" "/c/Windows/System32/$f.dll.away"; done

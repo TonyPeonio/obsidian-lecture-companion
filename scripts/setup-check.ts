@@ -5,6 +5,7 @@
 //   setup-check install             installs whisper.cpp as the setup does on this system, finds it, runs it
 //   setup-check runtime             after Microsoft's runtime was taken away: the plugin must say so
 //   setup-check model <id>          downloads a model
+//   setup-check doubt <id> [...]    whether Whisper's doubt about faint sound is about that sound
 //   setup-check speed <id> [...]    downloads each model and times the fixture with it
 //
 import { spawnSync } from "child_process";
@@ -16,6 +17,7 @@ import { installerArgs, INSTALL_SCRIPT_WINDOWS } from "../src/core/whisper/insta
 import { installHint, locateWhisperServer } from "../src/core/whisper/locate";
 import { downloadModel, findModel } from "../src/core/whisper/models";
 import type { HttpRequest } from "../src/core/http";
+import { encodeWav } from "../src/core/audio/wav";
 import { transcribeWav } from "../src/core/whisper/client";
 import { runProblem } from "../src/core/whisper/run-check";
 import { keepsUp, testClip } from "../src/core/whisper/speed";
@@ -103,22 +105,11 @@ async function speed(ids: string[]): Promise<void> {
 			() => ({ binary, modelPath, threads: defaultThreads(), language: "en", idleUnloadMs: 0, startupTimeoutMs: 180_000 }),
 		);
 		const url = await server.ensureRunning();
-		/** One request with the plugin's own code: its seconds and what came back. `plain`: as sent up to 0.9.1. */
-		const time = async (audio: ArrayBuffer, plain = false): Promise<{ sec: number; said: string }> => {
-			const http: HttpRequest = async (req) => {
-				let body = req.body as ArrayBuffer;
-				if (plain) {
-					const text = Buffer.from(body).toString("latin1");
-					const without = text.replace("no_language_probabilities", "unknown_field_of_0_9_1___");
-					if (without === text) fail("the plugin no longer sends the field that is compared here");
-					body = new Uint8Array(Buffer.from(without, "latin1")).buffer;
-				}
-				const res = await fetch(req.url, { method: req.method, body, headers: { "Content-Type": req.contentType ?? "" } });
-				return { status: res.status, headers: {}, text: await res.text(), arrayBuffer: new ArrayBuffer(0) };
-			};
+		/** One request with the plugin's own code: its seconds and what came back. `old`: as sent up to 0.9.1. */
+		const time = async (audio: ArrayBuffer, old = false): Promise<{ sec: number; said: string }> => {
 			const began = Date.now();
-			const result = await transcribeWav(http, url, audio, { language: "en" });
-			return { sec: (Date.now() - began) / 1000, said: JSON.stringify(result.segments) };
+			const result = await transcribeWav(sender(old), url, audio, { language: "en" });
+			return { sec: (Date.now() - began) / 1000, said: JSON.stringify(result.segments.map((s) => [s.start, s.end, s.text])) };
 		};
 		// The setup's own test is a few seconds of noise; the lecture shows whether it tells the truth.
 		const first = await time(testClip());
@@ -133,11 +124,70 @@ async function speed(ids: string[]): Promise<void> {
 	}
 }
 
+/**
+ * Whisper's own doubt whether somebody speaks (`noSpeech`), which decides about faint sound. The same
+ * sound has to get the same number whatever was sent before it; as asked up to 0.9.1 it does not.
+ */
+async function doubt(ids: string[]): Promise<void> {
+	const binary = process.env.WHISPER_SERVER || fail("set WHISPER_SERVER");
+	const wav = readFileSync(FIXTURE);
+	const rate = 16000;
+	const voice = new Float32Array(6 * rate).map((_, i) => (wav.readInt16LE(44 + i * 2) / 32768) * 0.03);
+	let seed = 7;
+	let low = 0;
+	const fan = new Float32Array(6 * rate).map(() => {
+		seed = (seed * 16807) % 2147483647;
+		low = low * 0.95 + (seed / 2147483647 - 0.5) * 0.002;
+		return low;
+	});
+	const sounds = { voice: encodeWav(voice, rate), fan: encodeWav(fan, rate) };
+	const order = ["voice", "fan", "voice", "fan", "fan", "voice"] as const;
+	for (const id of ids) {
+		const modelPath = await model(id);
+		const server = new WhisperServerManager(
+			{ ...nodeServerDeps(), timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) } },
+			() => ({ binary, modelPath, threads: defaultThreads(), language: "en", idleUnloadMs: 0, startupTimeoutMs: 180_000 }),
+		);
+		const url = await server.ensureRunning();
+		for (const how of ["as in 0.9.1", "without the language list", "as the plugin asks now"] as const) {
+			const seen: Record<string, number[]> = { voice: [], fan: [] };
+			const said: string[] = [];
+			for (const name of order) {
+				const result = await transcribeWav(sender(how === "as in 0.9.1"), url, sounds[name], { language: "en", quiet: how === "as the plugin asks now" });
+				const no = Math.max(0, ...result.segments.map((s) => s.noSpeech ?? 0));
+				if (result.segments.length > 0) seen[name]?.push(no);
+				said.push(`${name} ${result.segments.length > 0 ? no.toFixed(3) : "-"} "${result.text.trim().slice(0, 40)}"`);
+			}
+			note(`- ${id}, ${how}: ${said.join(" | ")}`);
+			if (how !== "as the plugin asks now") continue;
+			for (const [name, numbers] of Object.entries(seen)) if (numbers.length > 1 && Math.max(...numbers) - Math.min(...numbers) > 0.02) fail(`${id}: the same ${name} gets different numbers: ${numbers.join(", ")}`);
+			if ((seen.voice ?? []).some((n) => n > 0.6)) fail(`${id}: a quiet voice is taken for silence`);
+		}
+		server.stop();
+	}
+}
+
+/** Sends as the plugin does; `old`: as up to 0.9.1, when the server also listed the languages' probabilities. */
+function sender(old: boolean): HttpRequest {
+	return async (req) => {
+		let body = req.body as ArrayBuffer;
+		if (old) {
+			const text = Buffer.from(body).toString("latin1");
+			const without = text.replace("no_language_probabilities", "unknown_field_of_0_9_1___");
+			if (without === text) fail("the plugin no longer sends the field that is compared here");
+			body = new Uint8Array(Buffer.from(without, "latin1")).buffer;
+		}
+		const res = await fetch(req.url, { method: req.method, body, headers: { "Content-Type": req.contentType ?? "" } });
+		return { status: res.status, headers: {}, text: await res.text(), arrayBuffer: new ArrayBuffer(0) };
+	};
+}
+
 async function main(): Promise<void> {
 	const [what, ...rest] = process.argv.slice(2);
 	if (what === "install") await install();
 	else if (what === "model" && rest[0]) setEnv("WHISPER_MODEL", await model(rest[0]));
 	else if (what === "runtime") await runtime();
+	else if (what === "doubt" && rest.length > 0) await doubt(rest);
 	else if (what === "speed" && rest.length > 0) await speed(rest);
 	else fail("say what to do: install, model <id> or speed <id> ...");
 	process.exit(0);

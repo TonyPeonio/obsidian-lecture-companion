@@ -2000,6 +2000,7 @@ export default class LectureCompanionPlugin extends Plugin {
 						// `plain`: the first answer looped or repeated the prompt, so this request carries none.
 						prompt: requestPrompt(vocab, request),
 						language: settings.language === "auto" ? undefined : settings.language,
+						quiet: request.quiet,
 					});
 				// For the waiting list the request itself is timed: a live chunk that is cut meanwhile
 				// waits for it, and one that took too long is the last one sent beside a recording.

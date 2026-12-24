@@ -588,6 +588,7 @@ export class LectureSession {
 					// `plain`: the first answer looped or repeated the prompt, so this request carries none.
 					prompt: requestPrompt(settings.whisperVocabulary ? this.vocab : [], request),
 					language: settings.language === "auto" ? undefined : settings.language,
+					quiet: request.quiet,
 				});
 				this.plugin.server.touch();
 				if (this.live && !speechUrl(settings) && !this.plugin.whisperShared) this.requestSecs.push((performance.now() - began) / 1000);

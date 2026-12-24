@@ -44,6 +44,8 @@ export interface TranscribeOptions {
 	 * this one with nothing in front of the audio, no course glossary either.
 	 */
 	plain?: boolean;
+	/** The chunk is quiet speech, or a fan: which of the two, `noSpeech` in the answer decides. */
+	quiet?: boolean;
 }
 
 export type TranscribeFn = (wav: ArrayBuffer, opts: TranscribeOptions) => Promise<TranscribeResult>;
@@ -256,7 +258,7 @@ export class TranscriptionPipeline {
 			for (;;) {
 				try {
 					const began = this.opts.now();
-					const result = await this.transcribe(wav, { prompt });
+					const result = await this.transcribe(wav, { prompt, ...(chunk.quiet ? { quiet: true } : {}) });
 					this.took = [...this.took.slice(-1), (this.opts.now() - began) / 1000];
 					if (this.abandoned) break;
 					// Answered: the chunk after this one may continue from the transcript again. A chunk
@@ -311,7 +313,7 @@ export class TranscriptionPipeline {
 		// Once stopped nothing more is sent: the first answer stands, less its loops.
 		if (!this.stopped) {
 			try {
-				const again = normalizeSegments(await this.transcribe(wav, { plain: true }), chunk);
+				const again = normalizeSegments(await this.transcribe(wav, { plain: true, ...(chunk.quiet ? { quiet: true } : {}) }), chunk);
 				const againText = joinText(again);
 				// Without a prompt there is nothing to repeat but the audio. In the benchmark none of the
 				// 13 answers asked for this way looped; a lecturer who repeats a sentence gives the same

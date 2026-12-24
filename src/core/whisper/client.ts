@@ -27,6 +27,8 @@ export interface WhisperRequestOptions {
 	prompt?: string;
 	language?: string;
 	temperature?: number;
+	/** The sound is so faint that Whisper's own doubt decides what is kept (`noSpeech`): it has to be right. */
+	quiet?: boolean;
 }
 
 /**
@@ -50,17 +52,20 @@ export async function transcribeWav(
 		// list how likely each language is: twice the time on a processor. Older servers ignore it.
 		no_language_probabilities: "true",
 	};
+	const post = (more: Record<string, string>): ReturnType<HttpRequest> => {
+		const { body, contentType } = buildMultipart({ ...fields, ...more }, { name: "file", filename: "audio.wav", type: "audio/wav", data: wav });
+		return http({ url: `${baseUrl.replace(/\/+$/, "")}/inference`, method: "POST", body, contentType });
+	};
+	// whisper.cpp (b5454) reads the probability that nobody speaks from the first token's place, which it
+	// fills only when it detects the language. With a language set, the number is left over from an
+	// earlier request, about other sound. Asked for the language of this sound first, it is this sound's.
+	// The answer is of no use, and neither is a failure: the request that counts follows.
+	if (opts.quiet && opts.language) await post({ detect_language: "true" }).catch(() => undefined);
 	if (opts.prompt) fields.prompt = opts.prompt;
 	if (opts.language) fields.language = opts.language;
-	const { body, contentType } = buildMultipart(fields, {
-		name: "file",
-		filename: "audio.wav",
-		type: "audio/wav",
-		data: wav,
-	});
 	let res;
 	try {
-		res = await http({ url: `${baseUrl.replace(/\/+$/, "")}/inference`, method: "POST", body, contentType });
+		res = await post({});
 	} catch (err) {
 		const message = `Cannot reach whisper-server at ${baseUrl}: ${(err as Error).message}`;
 		throw remote ? new SpeechUnavailableError(message) : new WhisperError(message);
