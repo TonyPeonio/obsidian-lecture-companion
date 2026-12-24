@@ -1,0 +1,92 @@
+name: Accuracy of joined audio
+
+# Does sending the pieces that wait as one request change what Whisper writes? The benchmark's
+# lectures (bench/README.md), each transcribed twice on the same machine: every chunk on its own, and
+# joined as far as the plugin ever joins them. By hand only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Speak the lectures
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts=false --prefix "$RUNNER_TEMP/tools" esbuild@$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+          "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" scripts/bench-transcribe.ts --bundle --platform=node --format=cjs --outfile=.e2e/bench-transcribe.cjs --log-level=warning
+          node .e2e/bench-transcribe.cjs --list --no-recordings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corpus
+          path: .bench-cache/tts/
+          include-hidden-files: true
+          retention-days: 3
+  transcribe:
+    needs: corpus
+    strategy:
+      fail-fast: false
+      matrix:
+        # The quick model by kind of recording, the slow one by recording, so that no job takes long.
+        include:
+          - { model: small-q8_0, items: natural }
+          - { model: small-q8_0, items: rate }
+          - { model: small-q8_0, items: no-pause }
+          - { model: small-q8_0, items: noise-15dB }
+          - { model: small-q8_0, items: noise-5dB }
+          - { model: small-q8_0, items: quiet }
+          - { model: large-v3-turbo-q8_0, items: cs-natural }
+          - { model: large-v3-turbo-q8_0, items: bio-natural }
+          - { model: large-v3-turbo-q8_0, items: phys-natural }
+          - { model: large-v3-turbo-q8_0, items: cs-slow }
+          - { model: large-v3-turbo-q8_0, items: bio-fast }
+          - { model: large-v3-turbo-q8_0, items: phys-very-fast }
+          - { model: large-v3-turbo-q8_0, items: cs-no-pause }
+          - { model: large-v3-turbo-q8_0, items: bio-no-pause }
+          - { model: large-v3-turbo-q8_0, items: phys-no-pause }
+          - { model: large-v3-turbo-q8_0, items: cs-no-pause-fast }
+          - { model: large-v3-turbo-q8_0, items: cs-noise-15dB }
+          - { model: large-v3-turbo-q8_0, items: bio-noise-15dB }
+          - { model: large-v3-turbo-q8_0, items: phys-noise-15dB }
+          - { model: large-v3-turbo-q8_0, items: cs-noise-5dB }
+          - { model: large-v3-turbo-q8_0, items: bio-noise-5dB }
+          - { model: large-v3-turbo-q8_0, items: phys-noise-5dB }
+          - { model: large-v3-turbo-q8_0, items: phys-quiet-20dB }
+          - { model: large-v3-turbo-q8_0, items: phys-quiet-30dB }
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: corpus
+          path: .bench-cache/tts/
+      - name: Install whisper.cpp and the model as the setup does
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts=false --prefix "$RUNNER_TEMP/tools" esbuild@$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+          for script in setup-check bench-transcribe; do
+            "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" "scripts/$script.ts" --bundle --platform=node --format=cjs --outfile=".e2e/$script.cjs" --log-level=warning
+          done
+          node .e2e/setup-check.cjs install
+          node .e2e/setup-check.cjs model ${{ matrix.model }}
+      - name: Transcribe each lecture both ways
+        run: node .e2e/bench-transcribe.cjs --tag=join-${{ matrix.model }}-${{ matrix.items }} --device=cpu --glossary=on --join=0,28 --items=^${{ matrix.items }}$ --no-recordings --out=results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: join-${{ matrix.model }}-${{ matrix.items }}
+          path: results/
+          retention-days: 14

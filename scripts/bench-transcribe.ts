@@ -56,6 +56,8 @@ interface Options {
 	pause: number[];
 	/** Empty: the chunker's own default, and nothing about it in the configuration's name. */
 	seekBack: number[];
+	/** Up to how many seconds waiting chunks go out as one request, as on a slow computer that is behind; 0 never. Empty: 0, and nothing about it in the name. */
+	join: number[];
 	minChunk: number;
 	promptChars: number;
 	/** Only the first terms of each glossary, up to this many words (0: the whole glossary). */
@@ -93,7 +95,7 @@ function onOff(v: string): boolean {
 
 function parseArgs(argv: string[]): Options {
 	const o: Options = {
-		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], seekBack: [], minChunk: 4, promptChars: 200, glossaryWords: 0, repeat: 1,
+		tag: "run", devices: ["gpu"], glossary: [true, false], vad: [false], maxChunk: [20], pause: [700], seekBack: [], join: [], minChunk: 4, promptChars: 200, glossaryWords: 0, repeat: 1,
 		threads: defaultThreads(), extraArgs: [], language: "en", server: process.env.WHISPER_SERVER ?? "", models: process.env.WHISPER_MODEL ? [process.env.WHISPER_MODEL] : [],
 		modelsDirs: [path.join(DEFAULT_VAULT, ".obsidian", "plugins", "lecture-companion", "models"), path.join(ROOT, "models")],
 		items: [], recordings: DEFAULT_VAULT, cache: path.join(ROOT, ".bench-cache"), out: path.join(ROOT, "bench"), overwrite: false, writeWavs: false, list: false, print: [], render: false,
@@ -124,6 +126,7 @@ function parseArgs(argv: string[]): Options {
 		else if (key === "max-chunk") o.maxChunk = parseList(value, Number);
 		else if (key === "pause") o.pause = parseList(value, Number);
 		else if (key === "seek-back") o.seekBack = parseList(value, Number);
+		else if (key === "join") o.join = parseList(value, Number);
 		else if (key === "min-chunk") o.minChunk = number();
 		else if (key === "prompt-chars") o.promptChars = number();
 		else if (key === "glossary-words") o.glossaryWords = Math.max(0, Math.floor(number()));
@@ -424,6 +427,10 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 	const failedChunks = new Set<AudioChunk>();
 	const requestMs: number[] = [];
 	let current = -1;
+	/** The first chunk that no request has held yet: a joined request holds several. */
+	let next = 0;
+	/** The pipeline joins only where requests are slow; here the setting decides, whatever the machine. */
+	let slowClock = 0;
 	let lastWav: ArrayBuffer | undefined;
 	let requests = 0;
 	let retries = 0;
@@ -431,7 +438,8 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 	const pipeline = new TranscriptionPipeline(
 		async (wav, { prompt, plain, quiet }) => {
 			if (wav !== lastWav) {
-				current++;
+				current = next;
+				for (let samples = (wav.byteLength - 44) / 2; samples > 0 && next < sent.length; next++) samples -= sent[next]?.c.pcm.length ?? 0;
 				lastWav = wav;
 			} else {
 				retries++;
@@ -462,9 +470,10 @@ async function runItem(rec: Recording, cfg: BenchConfig, server: WhisperServerMa
 			onSegments: (segs) => {
 				accepted[sent[current]?.index ?? 0] = segs;
 			},
-			onError: (_err, chunk) => failedChunks.add(chunk),
+			// A joined chunk is not one of the list: the ones it was made of are.
+			onError: (_err, chunk) => sent.filter(({ c }) => c.startSec >= chunk.startSec - 0.01 && c.endSec <= chunk.endSec + 0.01).forEach(({ c }) => failedChunks.add(c)),
 		},
-		{ sampleRate: SAMPLE_RATE, promptChars: cfg.promptChars },
+		{ sampleRate: SAMPLE_RATE, promptChars: cfg.promptChars, joinUpToSec: cfg.joinUpToSec ?? 0, now: () => (slowClock += 10_000) },
 	);
 
 	sampler.reset();
@@ -578,10 +587,10 @@ function buildConfigs(o: Options, models: string[]): { config: BenchConfig; mode
 				for (const maxChunkSec of o.maxChunk) {
 					for (const silenceCutMs of o.pause) {
 						for (const seekBackSec of o.seekBack.length ? o.seekBack : [undefined]) {
-							for (const glossary of o.glossary) {
+							for (const [glossary, joinUpToSec] of o.glossary.flatMap((g) => (o.join.length ? o.join : [0]).map((j) => [g, j] as const))) {
 								const extraArgs = [...o.extraArgs, ...(device === "cpu" ? ["-ng"] : [])];
-								const id = [short, device, `${o.minChunk}-${maxChunkSec}s`, `pause${silenceCutMs}`, ...(seekBackSec !== undefined ? [`seek${seekBackSec}`] : []), glossary ? `glossary${o.glossaryWords || ""}` : "no-glossary", ...(vad ? ["vad"] : []), ...o.extraArgs].join(" ");
-								once.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, seekBackSec: seekBackSec ?? DEFAULT_CHUNKER_OPTIONS.seekBackSec, glossary, ...(glossary && o.glossaryWords ? { glossaryWords: o.glossaryWords } : {}), promptChars: o.promptChars, vad, extraArgs } });
+								const id = [short, device, `${o.minChunk}-${maxChunkSec}s`, `pause${silenceCutMs}`, ...(seekBackSec !== undefined ? [`seek${seekBackSec}`] : []), glossary ? `glossary${o.glossaryWords || ""}` : "no-glossary", ...(o.join.length ? [`join${joinUpToSec}`] : []), ...(vad ? ["vad"] : []), ...o.extraArgs].join(" ");
+								once.push({ modelPath, config: { id, model, device, threads: o.threads, language: o.language, minChunkSec: o.minChunk, maxChunkSec, silenceCutMs, seekBackSec: seekBackSec ?? DEFAULT_CHUNKER_OPTIONS.seekBackSec, glossary, ...(glossary && o.glossaryWords ? { glossaryWords: o.glossaryWords } : {}), promptChars: o.promptChars, ...(o.join.length ? { joinUpToSec } : {}), vad, extraArgs } });
 							}
 						}
 					}

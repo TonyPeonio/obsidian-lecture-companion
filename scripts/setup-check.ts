@@ -6,12 +6,24 @@
 //   setup-check runtime             after Microsoft's runtime was taken away: the plugin must say so
 //   setup-check model <id>          downloads a model
 //   setup-check doubt <id> [...]    whether Whisper's doubt about faint sound is about that sound
+//   setup-check no-chat             before Ollama is installed: the plugin must not find it
+//   setup-check chat [minutes ...]  finds Ollama, downloads the chat model the setup suggests, and summarizes lectures
 //   setup-check speed <id> [...]    downloads each model and times the fixture with it
 //
 import { spawnSync } from "child_process";
 import { appendFileSync, mkdirSync, readFileSync } from "fs";
+import { request } from "http";
 import * as os from "os";
 import * as path from "path";
+import { Readable } from "stream";
+import type { TranscriptSegment } from "../src/core/audio/pipeline";
+import { LECTURE_SCRIPTS, writtenForm } from "../src/core/bench/scripts";
+import { checkSummary } from "../src/core/faithfulness";
+import { hasOllama } from "../src/core/local-setup";
+import { transcriptToMarkdown } from "../src/core/notes";
+import { OllamaClient } from "../src/core/ollama";
+import { summarizeLectureDetailed } from "../src/core/summarize";
+import { DEFAULT_SETTINGS } from "../src/settings";
 import { recommendModels } from "../src/core/hardware";
 import { installerArgs, INSTALL_SCRIPT_WINDOWS } from "../src/core/whisper/installer";
 import { installHint, locateWhisperServer } from "../src/core/whisper/locate";
@@ -182,11 +194,86 @@ function sender(old: boolean): HttpRequest {
 	};
 }
 
+const OLLAMA_URL = "http://localhost:11434";
+
+/** fetch as a browser has it: Node's own gives up on an answer that takes more than five minutes to begin. */
+const patientFetch = ((input: string, init: RequestInit = {}) =>
+	new Promise<Response>((resolve, reject) => {
+		const req = request(input, { method: init.method ?? "GET", headers: init.headers as Record<string, string> }, (res) => {
+			resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status: res.statusCode }));
+		});
+		req.on("error", reject);
+		if (init.body) req.write(init.body);
+		req.end();
+	})) as unknown as typeof fetch;
+
+/** The benchmark's lecture scripts read one after the other at 150 words a minute, as the plugin writes a transcript. */
+function lecture(minutes: number): string {
+	const segments: TranscriptSegment[] = [];
+	const scripts = Object.values(LECTURE_SCRIPTS);
+	let at = 0;
+	for (let i = 0; at < minutes * 60; i++) {
+		for (const paragraph of scripts[i % scripts.length]?.paragraphs ?? []) {
+			for (const sentence of paragraph.say.map(writtenForm)) {
+				const sec = sentence.split(/\s+/).length / 2.5;
+				if (at < minutes * 60) segments.push({ start: at, end: at + sec, text: sentence });
+				at += sec;
+			}
+			at += 2;
+		}
+	}
+	return transcriptToMarkdown(segments);
+}
+
+async function noChat(): Promise<void> {
+	if (await hasOllama(nodeLocateDeps())) fail("Ollama is on this computer already: nothing would be tested");
+	const said = await new OllamaClient(() => OLLAMA_URL, patientFetch).version().then(() => fail("something answers at Ollama's address"), (err: Error) => err.message);
+	note(`- Without Ollama the plugin says: ${said}`);
+}
+
+async function chat(lengths: number[]): Promise<void> {
+	const client = new OllamaClient(() => OLLAMA_URL, patientFetch);
+	const began = Date.now();
+	const there = await hasOllama(nodeLocateDeps());
+	let version = "";
+	while (!version) {
+		version = await client.version().catch(() => "");
+		if (!version && Date.now() - began > 90_000) fail(`Ollama does not answer 90 s after its installation (found on this computer: ${there ? "yes" : "no"})`);
+		if (!version) await sleep(2000);
+	}
+	note(`- Ollama ${version}: found on this computer: ${there ? "yes" : "NO"}; it answers after ${((Date.now() - began) / 1000).toFixed(0)} s`);
+	// The page inside Obsidian asks from this origin; without the header in the answer it may not read it.
+	const preflight = await fetch(`${OLLAMA_URL}/api/chat`, { method: "OPTIONS", headers: { Origin: "app://obsidian.md", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type" } });
+	note(`- Obsidian may ask it directly: ${preflight.headers.get("access-control-allow-origin") ?? "NO"}`);
+	const gpu = await detectGpu();
+	const rec = recommendModels({ platform: process.platform, arch: process.arch, cpuCores: defaultThreads(), logicalCpus: cpuCount(), ramGb: ramGb(), gpu });
+	note(`- ${process.platform} ${process.arch}, ${cpuCount()} logical CPUs, ${ramGb().toFixed(0)} GB; suggested: ${rec.chatModel} (${rec.chatWhy})`);
+	const pull = Date.now();
+	let steps = 0;
+	await client.pull(rec.chatModel, () => steps++);
+	const listed = (await client.listModels()).find((m) => m.name === rec.chatModel);
+	if (!listed) fail(`${rec.chatModel} was downloaded and is not in the list: ${(await client.listModels()).map((m) => m.name).join(", ")}`);
+	note(`- ${rec.chatModel}: ${(listed.size / 1e9).toFixed(1)} GB in ${((Date.now() - pull) / 1000).toFixed(0)} s, ${steps} progress reports`);
+	for (const minutes of lengths) {
+		const transcript = lecture(minutes);
+		const start = Date.now();
+		let first = 0;
+		const result = await summarizeLectureDetailed(client, { model: rec.chatModel, numCtx: DEFAULT_SETTINGS.numCtx, temperature: 0.2, think: false }, { course: "Algorithms", date: "2026-12-24", transcript, kind: "lecture" }, () => (first ||= Date.now()));
+		const check = checkSummary(result.text, transcript);
+		const sec = (ms: number): string => (ms / 1000).toFixed(0);
+		note(`- A lecture of ${minutes} min (${transcript.length} characters): the first word after ${first ? sec(first - start) : "-"} s, the summary after ${sec(Date.now() - start)} s, ${result.calls} call(s), ${result.text.length} characters, ${check.supported} of ${check.citations} times supported by the transcript`);
+		console.log(result.text);
+		if (!result.text.trim()) fail("the summary is empty");
+	}
+}
+
 async function main(): Promise<void> {
 	const [what, ...rest] = process.argv.slice(2);
 	if (what === "install") await install();
 	else if (what === "model" && rest[0]) setEnv("WHISPER_MODEL", await model(rest[0]));
 	else if (what === "runtime") await runtime();
+	else if (what === "no-chat") await noChat();
+	else if (what === "chat") await chat(rest.length > 0 ? rest.map(Number) : [10]);
 	else if (what === "doubt" && rest.length > 0) await doubt(rest);
 	else if (what === "speed" && rest.length > 0) await speed(rest);
 	else fail("say what to do: install, model <id> or speed <id> ...");

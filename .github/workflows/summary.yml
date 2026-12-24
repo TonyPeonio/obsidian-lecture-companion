@@ -1,0 +1,78 @@
+name: Summary setup (real downloads)
+
+# Installs Ollama on clean computers the way its download page does, finds it with the plugin's own
+# code, downloads the chat model the setup suggests, and summarizes lectures with it. Runs when
+# something it depends on changes, or by hand; it does not gate a release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/summary.yml"
+      - "e2e/slow/**"
+      - "src/core/local-setup.ts"
+      - "src/core/ollama.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  summary:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+        minutes: [10, 50]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build the check
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts=false --prefix "$RUNNER_TEMP/tools" esbuild@$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+          "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" scripts/setup-check.ts --bundle --platform=node --format=cjs --outfile=.e2e/setup-check.cjs --log-level=warning
+      - name: What the plugin says without Ollama
+        run: node .e2e/setup-check.cjs no-chat
+      - name: Install Ollama (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/OllamaSetup.exe" https://ollama.com/download/OllamaSetup.exe
+          MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/OllamaSetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          ls "$LOCALAPPDATA/Programs/Ollama"
+          curl -s -m 3 http://localhost:11434/api/version || powershell -NoProfile -Command 'Start-Process "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" serve -WindowStyle Hidden'
+      - name: Install Ollama (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/Ollama.zip" https://ollama.com/download/Ollama-darwin.zip
+          ditto -x -k "$RUNNER_TEMP/Ollama.zip" /Applications
+          nohup /Applications/Ollama.app/Contents/Resources/ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+      - name: Install Ollama (Linux)
+        if: runner.os == 'Linux'
+        run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Find it, download the suggested model, summarize a lecture
+        run: node .e2e/setup-check.cjs chat ${{ matrix.minutes }}
+  # The page inside Obsidian is a browser, and browsers give up on answers that take too long to begin.
+  patience:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache/restore@v4
+        with:
+          path: .obsidian-cache
+          key: obsidian-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: node esbuild.config.mjs production
+      - name: A summary whose first word takes five and a half minutes
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts --spec ./e2e/slow/slow-chat.e2e.ts

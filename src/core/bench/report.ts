@@ -25,6 +25,8 @@ export interface BenchConfig {
 	glossaryWords?: number;
 	/** Characters of the previous transcript sent as prompt. */
 	promptChars: number;
+	/** Up to how many seconds waiting chunks were sent as one request (0: never); absent in results from before that existed. */
+	joinUpToSec?: number;
 	/** Start whisper-server with the Silero voice-activity model. */
 	vad: boolean;
 	/** Extra whisper-server arguments (the "Extra arguments" setting, plus `-ng` for cpu). */
