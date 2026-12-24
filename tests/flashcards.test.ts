@@ -60,6 +60,9 @@ describe("model messages and reply parsing", () => {
 		expect(answers.get(3)).toBe("Not covered.");
 		expect(answers.get(4)).toBe("Extra answer");
 		expect(parseFlashcardAnswers("Answer 1 - yes\nQuestion 2: no").get(2)).toBe("no");
+		// No numbers at all: in order when there is one line for each question, else nobody knows which is whose.
+		expect([...parseFlashcardAnswers("三種類があります。\n\n- 揺れの強さです。", 2)]).toEqual([[1, "三種類があります。"], [2, "揺れの強さです。"]]);
+		expect(parseFlashcardAnswers("三種類があります。", 2).size).toBe(0);
 	});
 
 	it("drops questions the model could not answer and strips markdown from both sides", () => {

@@ -204,9 +204,10 @@ export function buildNotesFlashcardMessages(input: FlashcardInput, notes: string
  * Numbered answers out of the model's reply: `1. …`, `1) …`, `**1.** …`, `A1: …`, `Answer 1: …`;
  * text on the lines after a number belongs to that answer. Returns answers by question number.
  */
-export function parseFlashcardAnswers(reply: string): Map<number, string> {
+export function parseFlashcardAnswers(reply: string, questions = 0): Map<number, string> {
 	const out = new Map<number, string>();
 	let current: number | null = null;
+	const unnumbered: string[] = [];
 	for (const raw of stripThinkTags(reply).split("\n")) {
 		const line = raw.trim();
 		if (!line) continue;
@@ -219,8 +220,12 @@ export function parseFlashcardAnswers(reply: string): Map<number, string> {
 		if (current !== null && !/^#{1,6}\s/.test(line)) {
 			const prev = out.get(current) ?? "";
 			out.set(current, cardText(`${prev} ${line}`));
+		} else {
+			unnumbered.push(line);
 		}
 	}
+	// qwen3.5:4b leaves out every number now and then in Japanese: one line for each question is in their order.
+	if (out.size === 0 && unnumbered.length === questions) unnumbered.forEach((line, i) => out.set(i + 1, cardText(line.replace(/^[-*+]\s+/, ""))));
 	return out;
 }
 
@@ -267,7 +272,7 @@ export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig,
 			think: false,
 			signal,
 		});
-	const cards = pairFlashcards(questions, parseFlashcardAnswers(await ask(buildFlashcardFollowUp(given, questions, cfg.numCtx) ?? buildFlashcardMessages(input, questions, cfg.numCtx))));
+	const cards = pairFlashcards(questions, parseFlashcardAnswers(await ask(buildFlashcardFollowUp(given, questions, cfg.numCtx) ?? buildFlashcardMessages(input, questions, cfg.numCtx)), questions.length));
 	const notes = flashcardNotes(input, cfg.numCtx);
 	if (notes === null) return cards;
 	const answered = new Set(cards.map((c) => c.question));
@@ -281,7 +286,7 @@ export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig,
 		if (signal?.aborted || (err instanceof Error && err.name === "AbortError") || cards.length === 0) throw err;
 		return cards;
 	}
-	const more = pairFlashcards(open, parseFlashcardAnswers(reply));
+	const more = pairFlashcards(open, parseFlashcardAnswers(reply, open.length));
 	// Back in the order of the questions.
 	const byQuestion = new Map([...cards, ...more].map((c) => [c.question, c]));
 	return questions.flatMap((q) => {

@@ -41,18 +41,22 @@ export interface SummaryInput {
 }
 
 /**
- * The language a summary is asked for in: the one that is set, else the lecture's by name. Asked for
+ * The language to ask for a summary in: the one that is set, else the lecture's by name. Asked for
  * "in the language of the lecture" alone, every model tried answered in English (docs/measured.md).
- * Nothing is added for a lecture in English, nor where the words do not say which language it is.
- * The section headings are what deadlines, flashcards and the course note find the summary's parts by.
+ * "" for a lecture in English, and where the words do not say which language it is.
  */
 function summaryLanguage(input: SummaryInput): string {
 	const set = input.language?.trim();
-	const spoken = set ? "" : languageOf(input.transcript);
-	const language = set || (spoken === "English" ? "" : spoken);
+	if (set) return set;
+	const spoken = languageOf(input.transcript);
+	return spoken === "English" ? "" : spoken;
+}
+
+/** What the instructions say about it. Deadlines, flashcards and the course note find the summary's parts by the headings. */
+function languageRule(input: SummaryInput, language: string): string {
 	if (!language) return "";
 	const rule = `${languageInstruction(language)} Copy the section headings (###) exactly as they are given above, do not translate them.`;
-	return !set && input.extraInstructions?.trim() ? `${rule} Only if the additional instructions ask for another language, write in that one.` : rule;
+	return !input.language?.trim() && input.extraInstructions?.trim() ? `${rule} Only if the additional instructions ask for another language, write in that one.` : rule;
 }
 
 /** The instruction that sets the output language, or "" for the lecture's own language. */
@@ -61,6 +65,9 @@ export function languageInstruction(language: string | undefined): string {
 	return l ? `Write your whole answer in ${l}, whatever language the source is in; keep names, formulas and [mm:ss] citations as they are.` : "";
 }
 
+/** Said again after the transcript, before the student's own instructions: told only at the start, qwen3.5:9b began some summaries in English. */
+const languageReminder = (language: string): string[] => (language ? ["", "## Language", "", `Write your answer in ${language}, from the first line on. The section headings (###) stay as they are given.`] : []);
+
 export interface SummaryConfig {
 	model: string;
 	numCtx: number;
@@ -68,7 +75,7 @@ export interface SummaryConfig {
 	think?: boolean;
 }
 
-function systemPrompt(source: "transcript" | "notes"): string {
+function systemPrompt(source: "transcript" | "notes", language: string): string {
 	const given =
 		source === "notes"
 			? "You are given the notes a student typed during the lecture (terse, with abbreviations and gaps; expand abbreviations when the meaning is clear) and, when available, the text of the slides."
@@ -84,7 +91,7 @@ function systemPrompt(source: "transcript" | "notes"): string {
 Every bullet, definition, example, announcement and question ends with the timestamp of the transcript paragraph it comes from, in the form [mm:ss], copied exactly from that paragraph's marker. Never invent, round or interpolate a timestamp, and never cite slides.`;
 	return `You summarize university lectures for a student's own notes.
 ${given}
-Write in markdown, in the language of the lecture, in sentence case (capitalize only the first word of a sentence, bullet or term; names and abbreviations keep the capitals they usually have). Do not add a title or front matter.
+Write in markdown, in ${language || "the language of the lecture"}, in sentence case (capitalize only the first word of a sentence, bullet or term; names and abbreviations keep the capitals they usually have). Do not add a title or front matter.
 ${faithful}${timestamps}
 Output exactly these sections:
 ### In one sentence
@@ -125,7 +132,7 @@ export function transcriptHints(transcript: string): string {
 	return out.join("\n");
 }
 
-function meetingPrompt(source: "transcript" | "notes"): string {
+function meetingPrompt(source: "transcript" | "notes", language: string): string {
 	const given =
 		source === "notes"
 			? "You are given the notes someone typed during the meeting (terse, with abbreviations and gaps; expand abbreviations when the meaning is clear)."
@@ -138,7 +145,7 @@ Every discussion bullet, decision, action item and open question ends with the t
 	const material = source === "notes" ? "the notes" : "the transcript";
 	return `You summarize meetings (work, clubs, project teams) for one attendee's own notes.
 ${given}
-Write in markdown, in the language of the meeting, in sentence case (capitalize only the first word of a sentence or bullet; names and abbreviations keep the capitals they usually have). Include nothing that is not in ${material}. Do not add a title or front matter.${timestamps}
+Write in markdown, in ${language || "the language of the meeting"}, in sentence case (capitalize only the first word of a sentence or bullet; names and abbreviations keep the capitals they usually have). Include nothing that is not in ${material}. Do not add a title or front matter.${timestamps}
 Output exactly these sections:
 ### In one sentence
 One plain sentence (at most 25 words, no timestamp) saying what this meeting was about and its main outcome.
@@ -259,11 +266,12 @@ export function buildSummaryMessages(input: SummaryInput, numCtx: number): ChatM
 	const meeting = input.kind === "meeting";
 	const parts = [meeting ? `Meeting: ${input.course}` : `Course: ${input.course}`, `Date: ${input.date}`];
 	if (fitted.slideText) parts.push("", "## Slide text", "", fitted.slideText);
-	parts.push("", input.source === "notes" ? (meeting ? "## Notes" : "## Student's notes") : "## Transcript", "", fitted.transcript);
+	const language = summaryLanguage(input);
+	parts.push("", input.source === "notes" ? (meeting ? "## Notes" : "## Student's notes") : "## Transcript", "", fitted.transcript, ...languageReminder(language));
 	if (input.extraInstructions?.trim()) parts.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
 	const source = input.source ?? "transcript";
 	const hints = source === "transcript" ? transcriptHints(fitted.transcript) : "";
-	const system = [meeting ? meetingPrompt(source) : systemPrompt(source), summaryLanguage(input)].filter(Boolean).join("\n");
+	const system = [meeting ? meetingPrompt(source, language) : systemPrompt(source, language), languageRule(input, language)].filter(Boolean).join("\n");
 	return [
 		{ role: "system", content: hints ? `${system}\n${hints}` : system },
 		{ role: "user", content: parts.join("\n") },
@@ -351,11 +359,11 @@ export function planSummary(input: SummaryInput, numCtx: number): SummaryPlan {
 const PART_TIMESTAMPS = "ends with the timestamp of the transcript paragraph it comes from, in the form [mm:ss] or [h:mm:ss], copied exactly from that paragraph's marker. Never invent, round or interpolate a timestamp";
 
 /** System prompt for the notes on one part of a long lecture or meeting. */
-function partPrompt(kind: "lecture" | "meeting", index: number, count: number): string {
+function partPrompt(kind: "lecture" | "meeting", index: number, count: number, language: string): string {
 	if (kind === "meeting") {
 		return `You take notes on one part of a long meeting (work, clubs, project teams) for one attendee. The meeting is too long to read at once: this is part ${index + 1} of ${count}, and your bullets go into the summary as they are, next to those of the other parts, so each must stand on its own.
 You are given this part of the transcript (speech recognition output, so names and terms may be misspelled, and speakers are not labelled; attribute something to a person only when the transcript makes it clear who).
-Write in markdown, in the language of the meeting, in sentence case (capitalize only the first word of a sentence or bullet; names and abbreviations keep the capitals they usually have). Include nothing that is not in the transcript. Do not add a title, an introduction or a closing remark.
+Write in markdown, in ${language || "the language of the meeting"}, in sentence case (capitalize only the first word of a sentence or bullet; names and abbreviations keep the capitals they usually have). Include nothing that is not in the transcript. Do not add a title, an introduction or a closing remark.
 Every bullet ${PART_TIMESTAMPS}.
 Output these sections, leaving out any that has nothing in this part:
 ### Discussion
@@ -369,7 +377,7 @@ Things left unresolved or to follow up on.`;
 	}
 	return `You take notes on one part of a long university lecture for a student. The lecture is too long to read at once: this is part ${index + 1} of ${count}, and your bullets go into the summary as they are, next to those of the other parts, so each must stand on its own.
 You are given this part of the transcript (speech recognition output, so names and terms may be misspelled; use the slide text to correct them) and, when available, the text of the slides.
-Write in markdown, in the language of the lecture, in sentence case (capitalize only the first word of a sentence, bullet or term; names and abbreviations keep the capitals they usually have). Do not add a title, an introduction or a closing remark.
+Write in markdown, in ${language || "the language of the lecture"}, in sentence case (capitalize only the first word of a sentence, bullet or term; names and abbreviations keep the capitals they usually have). Do not add a title, an introduction or a closing remark.
 The transcript is the only source of what was taught: include nothing that was not said in it. Use the slide text only to spell names and terms correctly and to state precisely what the lecturer was explaining; do not summarize slides the lecturer did not discuss.
 Every bullet ${PART_TIMESTAMPS}, and never cite slides.
 Output these sections, leaving out any that has nothing in this part:
@@ -396,9 +404,9 @@ const MEETING_PART_SECTIONS = ["Discussion", "Decisions", "Action items", "Open 
  * citations; bench/0.3.3-lc-summary-thirds-45k.md). The model writes only what needs the whole lecture: the one
  * sentence and the review questions (for a meeting, the sentence and the overview).
  */
-function closingPrompt(kind: "lecture" | "meeting", count: number): string {
+function closingPrompt(kind: "lecture" | "meeting", count: number, language: string): string {
 	const given = (what: string): string =>
-		`This ${what} was too long to read at once. You are given the notes taken on its ${count} consecutive parts; they are already the body of the summary. Write only the two sections that are still missing, in markdown, in the language of the notes, in sentence case. Use nothing that is not in the notes, do not repeat the notes and do not write timestamps.`;
+		`This ${what} was too long to read at once. You are given the notes taken on its ${count} consecutive parts; they are already the body of the summary. Write only the two sections that are still missing, in markdown, in ${language || "the language of the notes"}, in sentence case. Use nothing that is not in the notes, do not repeat the notes and do not write timestamps.`;
 	if (kind === "meeting") {
 		return `You summarize meetings (work, clubs, project teams) for one attendee's own notes.
 ${given("meeting")}
@@ -488,9 +496,10 @@ export function buildPartMessages(input: SummaryInput, part: PlannedPart, index:
 	const meeting = input.kind === "meeting";
 	const user = [meeting ? `Meeting: ${input.course}` : `Course: ${input.course}`, `Date: ${input.date}`];
 	if (part.slideText) user.push("", "## Slide text", "", part.slideText);
-	user.push("", `## Transcript, ${partHeading(index, count, part)}`, "", part.text);
+	const language = summaryLanguage(input);
+	user.push("", `## Transcript, ${partHeading(index, count, part)}`, "", part.text, ...languageReminder(language));
 	if (input.extraInstructions?.trim()) user.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
-	const system = [partPrompt(meeting ? "meeting" : "lecture", index, count), summaryLanguage(input), transcriptHints(part.text)].filter(Boolean).join("\n");
+	const system = [partPrompt(meeting ? "meeting" : "lecture", index, count, language), languageRule(input, language), transcriptHints(part.text)].filter(Boolean).join("\n");
 	return [
 		{ role: "system", content: system },
 		{ role: "user", content: user.join("\n") },
@@ -505,8 +514,10 @@ export function buildMergeMessages(input: SummaryInput, parts: { fromSec: number
 		const part = parts[i] ?? { fromSec: null, toSec: null };
 		user.push("", `## Notes on ${partHeading(i, notes.length, part)}`, "", text.trim() || "(no notes for this part)");
 	});
+	const language = summaryLanguage(input);
+	user.push(...languageReminder(language));
 	if (input.extraInstructions?.trim()) user.push("", meeting ? "## Additional instructions" : "## Additional instructions from the student", "", input.extraInstructions.trim());
-	const system = [closingPrompt(meeting ? "meeting" : "lecture", notes.length), summaryLanguage(input)].filter(Boolean).join("\n");
+	const system = [closingPrompt(meeting ? "meeting" : "lecture", notes.length, language), languageRule(input, language)].filter(Boolean).join("\n");
 	return [
 		{ role: "system", content: system },
 		{ role: "user", content: user.join("\n") },

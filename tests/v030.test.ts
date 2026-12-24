@@ -176,10 +176,13 @@ describe("summary language", () => {
 	const german = "**[0:00]** Guten Morgen. Heute geht es darum, wie eine Zelle ihr Genom abliest, und danach darum, wie wir es verändern können. Die Translation findet am Ribosom statt, und das ist ein Schritt, der nicht im Zellkern abläuft. Wenn der Code redundant ist, dann spielt eine Mutation oft keine Rolle.";
 	const base: SummaryInput = { course: "Biology", date: "d", transcript: german };
 	const system = (input: SummaryInput): string => buildSummaryMessages(input, 8192)[0]?.content ?? "";
+	const user = (input: SummaryInput): string => buildSummaryMessages(input, 8192)[1]?.content ?? "";
 
 	it("names the language of a lecture that is not in English, and keeps the section headings", () => {
 		expect(system(base)).toContain("Write your whole answer in German");
 		expect(system(base)).toMatch(/Copy the section headings \(###\) exactly/);
+		expect(system(base)).toContain("Write in markdown, in German,");
+		expect(user(base)).toMatch(/keine Rolle\.\n\n## Language\n\nWrite your answer in German, from the first line on\. [^\n]+$/);
 		expect(system({ ...base, kind: "meeting" })).toContain("Write your whole answer in German");
 		// What is on the slides is not what was spoken.
 		expect(system({ ...base, slideText: "The cell and the genome. This is what we have to know. ".repeat(20) })).toContain("Write your whole answer in German");
@@ -194,6 +197,8 @@ describe("summary language", () => {
 	it("leaves the request alone for a lecture in English, and where the language is not clear", () => {
 		const english = "**[0:00]** Good morning. Today we look at how a cell reads its genome, and then at how we can change it. Translation happens at the ribosome, and that is a step which is not in the nucleus. If the code is redundant, then a mutation often does not matter.";
 		for (const transcript of [english, "**[0:00]** ATP, NADH, FADH2."]) expect(system({ ...base, transcript })).not.toMatch(/Write your whole answer|Copy the section headings/);
+		expect(system({ ...base, transcript: english })).toContain("Write in markdown, in the language of the lecture,");
+		expect(user({ ...base, transcript: english })).toBe(`Course: Biology\nDate: d\n\n## Transcript\n\n${english}`);
 	});
 
 	it("lets the setting win, and the student's own instructions", () => {
@@ -201,5 +206,7 @@ describe("summary language", () => {
 		expect(system({ ...base, language: "English" })).not.toContain("German");
 		expect(system({ ...base, extraInstructions: "Write in English." })).toContain("Only if the additional instructions ask for another language");
 		expect(system(base)).not.toContain("additional instructions ask");
+		// They come last.
+		expect(user({ ...base, extraInstructions: "Write in English." })).toMatch(/## Language[\s\S]+## Additional instructions from the student\n\nWrite in English\.$/);
 	});
 });

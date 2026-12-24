@@ -74,11 +74,11 @@ async function main(): Promise<void> {
 	const [model = "", languages = "de", cases = "plain"] = process.argv.slice(2);
 	let asked = "";
 	let answer = "";
-	let unnamed = false;
+	let unnamed = "";
 	const client = new OllamaClient(() => URL, patientFetch);
 	const chat = client.chat.bind(client);
 	client.chat = (request) => {
-		const messages: ChatMessage[] = request.messages.map((m) => (unnamed && m.role === "system" ? { ...m, content: m.content.replace(/\nWrite your whole answer in .*$/m, "") } : m));
+		const messages: ChatMessage[] = request.messages.map((m) => (unnamed && m.role === "system" ? { ...m, content: m.content.replace(/\nWrite your whole answer in .*$/m, "").replace(`in markdown, in ${unnamed},`, "in markdown, in the language of the lecture,") } : unnamed ? { ...m, content: m.content.replace(/\n\n## Language\n\n.*$/m, "") } : m));
 		asked += `${messages[0]?.content ?? ""}\n`;
 		return chat({ ...request, messages }).then((text) => (answer = text));
 	};
@@ -93,7 +93,7 @@ async function main(): Promise<void> {
 		for (const name of cases.split(",")) {
 			const it = CASES[name];
 			if (!it) throw new Error(`no case ${name}`);
-			unnamed = !!it.unnamed;
+			unnamed = it.unnamed ? lecture.language : "";
 			asked = "";
 			const transcript = transcriptOf(it.noEnd ? lecture.paragraphs.slice(0, -1) : lecture.paragraphs, it.times ?? 1);
 			const input: SummaryInput = { course: "BIO 101", date: "2026-12-24", transcript, kind: "lecture", ...it.input };
