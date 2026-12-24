@@ -81,7 +81,8 @@ mobile Obsidian does not allow.
    `small-q8_0` (250 MB) is for laptops with four or fewer logical CPUs, where the large models are
    often too slow for text that keeps up. **Test** in the setup checklist measures it.
 3. **Ollama** with a chat model, for summaries (optional). `ollama pull qwen3.5:9b` is the
-   default; the checklist suggests a smaller one where there is less memory. Ollama can run on
+   default; the checklist suggests a smaller one where there is less memory, and a quicker one where
+   there is no graphics card (`gemma4:e4b-it-qat` from 16 GB of memory). Ollama can run on
    another machine: set its URL in settings. Without a graphics card a summary takes minutes, and the
    first word comes after the model has read the whole lecture; the panel says so meanwhile.
 4. **A Canvas access token**, for slides (optional). In Canvas: Account → Settings → Approved

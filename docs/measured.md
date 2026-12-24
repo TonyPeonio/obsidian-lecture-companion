@@ -129,3 +129,67 @@ looked up again: 183 of 184 were found, 147 in the paragraph the model had cited
 to it. In six summaries by `qwen3.5:4b`, 293 of 316 times pointed at a stretch that shares a
 word with the point. The other 23 were replaced, and read one by one: each now names the paragraph the
 point is about.
+
+## What makes a summary quicker without a graphics card (0.11.1)
+
+`.github/workflows/speed.yml` (by hand) sends the plugin's own request to one chat model after the other on
+the same machine and reads Ollama's timing of each step. All machines have 4 logical CPUs and 16 GB, and
+Ollama 0.40.25 on the processor alone. The same kind of runner can have one of several processors, so only
+figures from one row compare exactly.
+
+**Where the time goes.** Loading the model takes 2 to 15 seconds. The rest is reading the lecture and writing
+the summary. For ten minutes of lecture writing takes longer; for fifty, reading does on ARM and on older
+x64 processors.
+
+| 10 minutes of lecture | `qwen3.5:4b` | `qwen3.5:9b` | `gemma4:e2b-it-qat` |
+|---|---|---|---|
+| Windows, ARM (Cobalt): read / write / whole | 177 / 225 / 405 s | 362 / 408 / 776 s | 21 / 170 / 194 s |
+| Windows, x64 (Xeon 8573C) | 64 / 231 / 300 s | 114 / 508 / 637 s | – |
+| Linux, x64 (Xeon 6975P-C) | 38 / 275 / 317 s | 69 / 533 / 607 s | – |
+
+| 50 minutes of lecture | `qwen3.5:4b` | `gemma4:e4b-it-qat` | `qwen3.5:9b` |
+|---|---|---|---|
+| Windows, ARM (Cobalt): read / write / whole | 814 / 226 / 1043 s | 325 / 268 / 598 s | – |
+| Linux, x64 (EPYC 9V74) | 304 / 399 / 708 s | 203 / 332 / 539 s | – |
+| Windows, x64 (EPYC 9V74) | – | – | 402 / 528 / 939 s |
+| Windows, x64 (EPYC 9V45) | 129 / 226 / 385 s | 98 / 243 / 347 s | – |
+| Linux, x64 (Xeon 6975P-C) | 206 / 358 / 568 s | – | 324 / 554 / 883 s |
+
+The 9B model, suggested until 0.11.0 from 20 GB of memory up without a graphics card, takes about a quarter of
+an hour for fifty minutes of lecture. `gemma4:e4b-it-qat` is suggested there now, and in place of `qwen3.5:4b`
+from 16 GB up. It takes 5.6 GB of memory, `qwen3.5:4b` 4.2 to 4.8 GB. With 12 GB the suggestion stays `qwen3.5:4b`,
+with 8 GB `qwen3.5:2b`.
+
+Set up by the plugin on clean machines as in the table for 0.11.0 (first word / whole summary, 50 minutes),
+Windows on ARM went from 826 / 1097 s to 329 / 584 s and Linux on ARM from 666 / 921 s to 590 / 806 s.
+Eighty minutes of lecture on Linux x64, one run each: 775 / 1513 s with `qwen3.5:4b`, 591 / 1120 s with
+`gemma4:e4b-it-qat`.
+
+**Are the summaries as good?** Lectures of 4, 10 and 50 minutes (the benchmark's three scripts, alone and one
+after the other) and a German one, read against what was said:
+
+- `gemma4:e2b-it-qat` is the quickest and names the most terms, and it is not suggested: in five of 12
+  summaries it said that a synonymous mutation "changes one amino acid but keeps it the same". The 25 by
+  `qwen3.5:4b` and the seven by `gemma4:e4b-it-qat` that mention it have it right.
+- **50 minutes, five summaries each.** The seven announcements (midterm, homework, readings, lab, problem set,
+  quiz) were all in every one by `gemma4:e4b-it-qat`; three of the five by `qwen3.5:4b` lacked one or more. Gemma listed
+  3 to 5 of the questions from class, Qwen 2 to 4. In turn Gemma left out examples and asides (sickle cell
+  anemia, lazy deletion, base editors) that Qwen usually had.
+- **4 minutes, two each.** Here Gemma was the less complete one: it missed the reading for next time once.
+- All six summaries of the German lecture came out in English, although the request asks for the language of
+  the lecture. That is not new in this version and not fixed in it.
+
+**Tried and not used.** More threads or a larger batch made no difference beyond that between two runs.
+The builds of `qwen3.5:4b` that draft words ahead were slower with drafting than without (267 and 324 s against
+245 s on Windows, 351 and 366 s against 303 s on Linux). `granite4:tiny-h` was done in a quarter of the
+time and named 24 to 28 of the 96 terms; `lfm2.5:8b-a1b` wrote its thoughts into the summary.
+
+**Flashcards** made right after a summary were a second request that began with other instructions, so the model
+read the lecture again. They now go on with the summary's conversation where the lecture is at least three
+times as long as its summary. The same five questions, both answered in full:
+
+| | On its own | As the next turn |
+|---|---|---|
+| `qwen3.5:4b`, Linux x64, 45 minutes | 280 s | 91 s |
+| `gemma4:e4b-it-qat`, Linux x64, 50 minutes | 120 s | 26 s |
+| `gemma4:e4b-it-qat`, Windows ARM, 50 minutes | 339 s | 37 s |
