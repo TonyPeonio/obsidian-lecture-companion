@@ -47,12 +47,7 @@ describe("model recommendations", () => {
 	});
 
 	it("suggests, without a graphics card, a chat model the processor can run in a few minutes, whatever the memory", () => {
-		for (const gb of [15, 16, 32, 64, 128]) {
-			const r = recommendModels({ ...base, ramGb: gb });
-			expect(r.chatModel).toBe("qwen3.5:4b");
-			// ARM processors read slowly; this one reads two and a half times as fast there.
-			expect(recommendModels({ ...base, arch: "arm64", ramGb: gb }).chatModel).toBe("gemma4:e4b-it-qat");
-		}
+		for (const arch of ["x64", "arm64"]) for (const gb of [15, 16, 32, 64, 128]) expect(recommendModels({ ...base, arch, ramGb: gb }).chatModel).toBe("gemma4:e4b-it-qat");
 		expect(recommendModels({ ...base, ramGb: 32 }).chatWhy).toContain("AMD");
 		// Too little memory for them.
 		expect(recommendModels({ ...base, ramGb: 8 }).chatModel).toBe("qwen3.5:2b");

@@ -39,17 +39,19 @@ function onProcessor(hw: HardwareInfo): boolean {
 
 /**
  * On the processor alone what counts is the time, not only whether the model fits. Measured in CI on
- * four processors (docs/measured.md): qwen3.5:9b, suggested for 20 GB and more until 0.11.0, takes twice
- * as long as qwen3.5:4b, ten minutes for a ten-minute lecture. ARM processors take most of the time to
- * read, and gemma4:e4b reads two and a half times as fast there; elsewhere it saves little and leaves
- * out a little more. gemma4:e2b is quicker still, but got definitions wrong.
+ * four processors (docs/measured.md), fifty minutes of lecture: qwen3.5:9b, suggested from 20 GB up until
+ * 0.11.0, takes about 15 minutes, gemma4:e4b 6 to 10. Against qwen3.5:4b, suggested for 16 GB until then,
+ * it saves 10 to 24% on x64 and 43% on ARM, where reading takes most of the time, and it left out none of
+ * the deadlines. It takes 5.6 GB, a gigabyte more. gemma4:e2b is quicker still, but got definitions wrong.
  */
-function processorModel(hw: HardwareInfo, mem: number): string {
-	if (mem < 6) return "qwen3.5:2b";
-	return hw.arch === "arm64" && mem >= 7 ? "gemma4:e4b-it-qat" : "qwen3.5:4b";
+function processorModel(mem: number): string {
+	return mem >= PROCESSOR_MODEL_GB ? "gemma4:e4b-it-qat" : mem >= 6 ? "qwen3.5:4b" : "qwen3.5:2b";
 }
 
-/** Whether the suggested chat model takes about half the time of the one that is set. */
+/** Half the memory of a computer sold with 16 GB, of which the system reports a little less. */
+const PROCESSOR_MODEL_GB = 7;
+
+/** Whether the suggested chat model is done much sooner than the one that is set. */
 export function suggestedIsQuicker(hw: HardwareInfo, current: string): boolean {
 	if (!onProcessor(hw)) return false;
 	const suggested = recommendModels(hw).chatModel;
@@ -90,11 +92,11 @@ export function recommendModels(hw: HardwareInfo): Recommendation {
 		}
 	}
 	const mem = chatMemoryGb(hw);
-	const chatModel = onProcessor(hw) ? processorModel(hw, mem) : mem >= 28 ? "qwen3.5:27b" : mem >= 10 ? "qwen3.5:9b" : mem >= 6 ? "qwen3.5:4b" : "qwen3.5:2b";
+	const chatModel = onProcessor(hw) ? processorModel(mem) : mem >= 28 ? "qwen3.5:27b" : mem >= 10 ? "qwen3.5:9b" : mem >= 6 ? "qwen3.5:4b" : "qwen3.5:2b";
 	const where = hw.gpu.vendor === "nvidia" && hw.gpu.vramGb ? `${Math.round(hw.gpu.vramGb)} GB of VRAM` : hw.gpu.vendor === "apple" ? `${Math.round(hw.ramGb)} GB of unified memory` : `${Math.round(hw.ramGb)} GB of RAM`;
 	const chatWhy =
-		onProcessor(hw) && mem >= 10
-			? `${where} and no NVIDIA card: on the processor qwen3.5:9b is a little more thorough and takes about twice as long. If Ollama uses an AMD or Intel graphics card here, qwen3.5:9b is the better choice.`
+		onProcessor(hw) && mem >= PROCESSOR_MODEL_GB
+			? `${where} and no NVIDIA card: on the processor this model is done much sooner than qwen3.5:9b, which gives more detail. If Ollama uses an AMD or Intel graphics card here, qwen3.5:9b is the better choice.`
 			: `${where}: ${chatModel} with a 32k context fits${mem < 10 ? "; summaries are shorter and less precise than with a 9b model" : ""}.`;
 	return { whisperModel, whisperWhy, chatModel, chatWhy, build };
 }
