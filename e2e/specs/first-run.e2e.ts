@@ -4,6 +4,8 @@
 // no chat model and no service is asked for anything.
 
 import { mkdirSync } from "fs";
+import { createServer } from "http";
+import type { AddressInfo } from "net";
 import * as path from "path";
 import { browser, expect } from "@wdio/globals";
 
@@ -68,6 +70,57 @@ describe("Lecture Companion for the first time", function () {
 		await closeModals();
 		const provider = await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings.speechProvider);
 		expect(provider).toBe("whisper");
+	});
+
+	it("tests the model from the checklist, and offers a smaller one when it is too slow here", async function () {
+		// Stands in for whisper-server: the plugin's own request goes to it.
+		let requests = 0;
+		const whisper = createServer((req, res) => {
+			req.resume().on("end", () => {
+				requests++;
+				res.setHeader("Access-Control-Allow-Origin", "*");
+				res.setHeader("Content-Type", "application/json");
+				res.end(JSON.stringify({ text: "", segments: [] }));
+			});
+		});
+		await new Promise<void>((resolve) => whisper.listen(0, "127.0.0.1", resolve));
+		try {
+			const url = `http://127.0.0.1:${(whisper.address() as AddressInfo).port}`;
+			type Testable = Plugin & { modelsDir: string; startServer(): Promise<string>; recordSpeed(model: string, sec: number): void };
+			await browser.executeObsidian(({ app }, address) => {
+				const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Testable;
+				plugin.settings.whisperModel = "large-v3-turbo";
+				plugin.startServer = () => Promise.resolve(address);
+				// A file as large as the model, with nothing in it: the disk does not store the zeros.
+				const fs = (window as unknown as { require(id: string): typeof import("fs") }).require("fs");
+				fs.mkdirSync(plugin.modelsDir, { recursive: true });
+				const file = fs.openSync(`${plugin.modelsDir}/ggml-large-v3-turbo.bin`, "w");
+				fs.ftruncateSync(file, 1624555275);
+				fs.closeSync(file);
+				plugin.openSetup();
+			}, url);
+			const row = (): Promise<string> => browser.execute(() => Array.from(document.querySelectorAll(".lc-setup-modal .lc-setup-row")).map((el) => el.textContent ?? "").find((text) => text.includes("large-v3-turbo is downloaded")) ?? "");
+			await browser.waitUntil(async () => (await row()).includes("Test"), { timeout: 20_000, timeoutMsg: "the model's row has no Test button" });
+			await (await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Test']")).click();
+			await browser.waitUntil(async () => (await row()).includes("keeps up with speech on this computer"), { timeout: 20_000, timeoutMsg: "the test's result is not shown" });
+			expect(requests).toBe(2);
+			await closeModals();
+
+			await browser.executeObsidian(({ app }) => {
+				const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Testable;
+				plugin.recordSpeed("large-v3-turbo", 36.2);
+				plugin.openSetup();
+			});
+			await browser.waitUntil(async () => (await row()).includes("too slow here"), { timeout: 20_000, timeoutMsg: "the row does not say that the model is too slow" });
+			const smaller = await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Use small-q8_0']");
+			expect(await smaller.getAttribute("class")).toContain("mod-cta");
+			await shot("setup-slow");
+			await smaller.click();
+			await browser.waitUntil(() => browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings.whisperModel === "small-q8_0"), { timeout: 10_000, timeoutMsg: "the smaller model was not chosen" });
+			await closeModals();
+		} finally {
+			whisper.close();
+		}
 	});
 
 	it("makes a lecture note from a transcript pasted through the Import menu, with the video's address", async function () {

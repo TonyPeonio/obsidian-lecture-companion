@@ -8,7 +8,7 @@ import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { LMS_LABELS } from "./core/lms";
 import { hostOf } from "./core/whisper/speech-api";
-import { fasterModel, keepsUp, suggestedModel } from "./core/whisper/speed";
+import { fasterModel, keepsUp, offeredModel } from "./core/whisper/speed";
 import { HostedSetupModal } from "./hosted-setup";
 import { SETUP_STEPS, type SetupStep } from "./core/local-setup";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
@@ -265,8 +265,9 @@ export class SetupModal extends Modal {
 		if (s.remoteWhisperUrl) return this.set("model", "ok", "The remote server has its own model.");
 		const entry = findModel(s.whisperModel);
 		const { rec } = await machineRecommendation();
-		const suggested = suggestedModel(rec.whisperModel, this.plugin.whisperSpeeds);
-		const useRec = suggested !== s.whisperModel ? [{ label: t("setup.use", { model: suggested }), run: async () => {
+		const suggested = offeredModel(s.whisperModel, rec.whisperModel, this.plugin.whisperSpeeds);
+		const sec = this.plugin.whisperSpeeds[s.whisperModel];
+		const useRec = suggested ? [{ label: t("setup.use", { model: suggested }), cta: sec !== undefined && !keepsUp(sec), run: async () => {
 			s.whisperModel = suggested;
 			await this.plugin.saveSettings();
 			this.plugin.server.stop();
@@ -274,7 +275,6 @@ export class SetupModal extends Modal {
 		} }] : [];
 		if (!entry) return this.set("model", "missing", `Unknown model "${s.whisperModel}".`, useRec);
 		if (await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps())) {
-			const sec = this.plugin.whisperSpeeds[entry.id];
 			const text = sec === undefined ? "setup.modelInstalled" : keepsUp(sec) ? "setup.modelTested" : fasterModel(entry.id) ? "setup.modelSlow" : "setup.modelSlowest";
 			return this.set("model", "ok", t(text, { model: entry.id, sec: String(sec ?? "") }), [{ label: t("setup.test"), run: (btn: HTMLButtonElement) => this.testModel(btn) }, ...useRec]);
 		}

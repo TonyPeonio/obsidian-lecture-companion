@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TranscriptionPipeline, type PipelineOptions, type TranscriptSegment } from "../src/core/audio/pipeline";
 import type { AudioChunk } from "../src/core/audio/chunker";
-import { fasterModel, JOIN_UP_TO_SEC, keepsUp, median, parseSpeeds, suggestedModel, testClip } from "../src/core/whisper/speed";
+import { fasterModel, JOIN_UP_TO_SEC, keepsUp, median, offeredModel, parseSpeeds, suggestedModel, testClip } from "../src/core/whisper/speed";
 import { findModel } from "../src/core/whisper/models";
 
 const RATE = 100;
@@ -91,6 +91,17 @@ describe("a computer that is slower than the lecture", () => {
 		expect(suggestedModel("large-v3-turbo", { "large-v3-turbo": 9 })).toBe("large-v3-turbo");
 		expect(suggestedModel("large-v3-turbo", { "large-v3-turbo": 40 })).toBe("small-q8_0");
 		expect(suggestedModel("large-v3-turbo", { "large-v3-turbo": 90, "small-q8_0": 25, base: 21 })).toBe("base");
+		// Not measured: what the processor suggests.
+		expect(offeredModel("large-v3-turbo", "large-v3-turbo", {})).toBeNull();
+		expect(offeredModel("large-v3-turbo", "small-q8_0", {})).toBe("small-q8_0");
+		// Measured, and it keeps up: no smaller one, but a better one still.
+		expect(offeredModel("large-v3-turbo", "small-q8_0", { "large-v3-turbo": 12 })).toBeNull();
+		expect(offeredModel("small-q8_0", "large-v3-turbo", { "small-q8_0": 2 })).toBe("large-v3-turbo");
+		expect(offeredModel("small-q8_0", "large-v3-turbo", { "small-q8_0": 4, "large-v3-turbo": 40 })).toBeNull();
+		// Measured, and too slow: a smaller one, not another large one, unless that is known to keep up.
+		expect(offeredModel("large-v3-turbo", "large-v3-turbo-q5_0", { "large-v3-turbo": 40 })).toBe("small-q8_0");
+		expect(offeredModel("large-v3-turbo", "large-v3-turbo-q5_0", { "large-v3-turbo": 40, "large-v3-turbo-q5_0": 15 })).toBe("large-v3-turbo-q5_0");
+		expect(offeredModel("base", "small-q8_0", { base: 30 })).toBeNull();
 		expect(testClip().byteLength).toBe(44 + 5 * 16000 * 2);
 	});
 });

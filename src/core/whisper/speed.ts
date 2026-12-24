@@ -37,6 +37,27 @@ export function suggestedModel(recommended: string, speeds: Record<string, numbe
 	}
 }
 
+/** The large and medium models read the sound in about equally slowly; what sets them apart is how they write it down. */
+function sizeClass(model: string): number {
+	return /^(?:large|medium)/.test(model) ? 2 : /^small/.test(model) ? 1 : 0;
+}
+
+/**
+ * The model the checklist offers in place of the one in use, or null. What was measured counts for
+ * more than what the processor suggests: a model that keeps up is not to be given up for a smaller
+ * one, and one that does not is not to be changed for another of its size that nobody has timed.
+ */
+export function offeredModel(current: string, recommended: string, speeds: Record<string, number>): string | null {
+	const sec = speeds[current];
+	const suggested = suggestedModel(recommended, speeds);
+	if (sec === undefined) return suggested === current ? null : suggested;
+	if (keepsUp(sec)) return sizeClass(suggested) > sizeClass(current) ? suggested : null;
+	const timed = speeds[suggested];
+	if ((timed !== undefined && keepsUp(timed)) || sizeClass(suggested) < sizeClass(current)) return suggested;
+	const smaller = fasterModel(current);
+	return smaller && suggestedModel(smaller, speeds);
+}
+
 /** What the device's storage holds: seconds per request, by model. Anything else in it is left out. */
 export function parseSpeeds(raw: unknown): Record<string, number> {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
