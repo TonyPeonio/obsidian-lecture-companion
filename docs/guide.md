@@ -52,7 +52,9 @@ to set it up, [Installing](install.md).
   `[text](<name x.webm>)`), in any letter case. A name inside a code block or inline code is left
   as it is. A note that cannot be read or changed is skipped and named in the notice.
 - **Summaries that cite timestamps.** Key points, definitions, formulas, announcements and
-  review questions, each pointing back to `[mm:ss]` in the transcript. A lecture too long for
+  questions from class, each pointing back to `[mm:ss]` in the transcript. Small chat models leave
+  the times out, and larger ones now and then give a wrong one; the plugin fills in and corrects
+  them (see [Where the times come from](#where-the-times-come-from)). A lecture too long for
   one call to the model is read in parts and nothing is cut without a word (see
   [Long lectures](#long-lectures)).
 - **Deadlines go to the course TODO list.** After a lecture is summarized, each line under the
@@ -176,7 +178,9 @@ Detect), the Whisper model (Download), the chat model server (Ollama or an OpenA
 and the chat model (Download through Ollama, with progress), and the optional course site. It
 recommends models for your computer (NVIDIA GPU and its memory, Apple silicon, CPU cores, RAM).
 **Test** transcribes a few seconds and says whether the Whisper model keeps up with speech here; a
-recording measures it too.
+recording measures it too. Where a small model leaves enough room for a large one, the
+checklist offers that one: it is better with noise, accents and languages other than English, and
+uses more battery (see [Measured](measured.md)).
 Want to see what you get before installing anything? **Try a sample** writes a sample lecture
 (transcript with marks and a question from class, a small slide deck, links from the transcript
 to the slides, and a summary) under `Courses/Sample course`. Reopen the checklist any time with
@@ -634,8 +638,9 @@ first 1 h 55 min of speech. A lecture that fits is summarized in one call. A lon
 at paragraph boundaries into parts of at most 45,000 characters (about 50 minutes of speech).
 Each part is asked for notes that cite `[mm:ss]`, and the notes are checked as they come back.
 A timestamp written in another form (several in one pair of brackets, a range, round brackets,
-a bare time at the end of a bullet) is rewritten to `[mm:ss]`. When fewer than three quarters
-of a part's bullets cite a time, the model is shown its answer, told how many bullets lack a
+a bare time at the end of a bullet) is rewritten to `[mm:ss]`, and missing and wrong times are
+looked up (see [Where the times come from](#where-the-times-come-from)). When fewer than three
+quarters of a part's bullets have a time even then, the model is shown its answer, told how many bullets lack a
 timestamp and asked for that part once more, and the better of the two answers is kept. A part
 is asked for at most twice, so a summary in N parts makes at most 2N + 1 calls; if the second
 request fails, the first answer is kept. The lines indented under a bullet (the rest of a
@@ -651,8 +656,19 @@ after the second request.
 
 Such a summary is longer than one of a short lecture: each part is asked for 5 to 10 key
 points. Because the notes are joined as written, what the model gets wrong in a part stays;
-only a missing timestamp is looked for and asked for again, at the cost of one more call for
-that part (see [Measured](measured.md)).
+only the times are checked (see [Measured](measured.md)).
+
+### Where the times come from
+
+The chat model is asked to end every point with the time of the paragraph it comes from. Models
+small enough for a laptop with 8 GB of memory do not do it, and somewhat larger ones cite the
+wrong paragraph now and then. So the plugin compares each point that has no time with the
+transcript and gives it the time of the paragraph that holds its words, rare words counting for
+more than common ones. A time that the model wrote stays, unless the transcript around it shares no
+word with the point and another paragraph does hold its words. This takes a moment, needs no
+further call to the model, and works for summaries in the language of the lecture. A point no
+paragraph stands out for keeps no time, and the plugin adds none to the sentence at the top or to
+the review questions. As with everything in a summary: the time is there so that you can check it.
 
 Flashcards after such a lecture: the call that answers the review questions gets the
 transcript cut to what fits, as before, and answers "Not covered" for a question about the

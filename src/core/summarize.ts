@@ -541,8 +541,8 @@ export interface SummaryResult {
  * one more call for the one-sentence summary and the review questions. Only the last call
  * streams through `onDelta`; `onProgress` says which part is being read.
  * The notes on a part are judged as they come back (`judgeNotes`): timestamps in another form
- * are rewritten (`normalizeCitations`), points without one get the time of the paragraph their
- * words are in (`citeFromTranscript`), and when nothing came back or fewer than MIN_CITED_SHARE
+ * are rewritten (`normalizeCitations`), points without one, or with one
+ * at which nothing of them was said, get the time of the paragraph their words are in (`citeFromTranscript`), and when nothing came back or fewer than MIN_CITED_SHARE
  * of the bullets cite a time even so, the part is asked for once more (`buildPartRetryMessages`: the
  * model is shown its answer and told what is missing); the better of the two answers is kept (`betterNotes`), and when that one still
  * falls short the summary says so at its end. A part of a transcript without paragraph markers
@@ -637,7 +637,7 @@ export async function summarizeLectureDetailed(
 	return { text: withNote(assembleSummary(written, body, kind), omissions), calls, parts: count, omissions, partNotes, askedAgain };
 }
 
-/** The model's timestamps in the form the plugin reads, and a time for the points it gave none. */
+/** The model's timestamps in the form the plugin reads, and a time for the points it gave none or a wrong one. */
 function withTimes(text: string, transcript: string): string {
 	return citeFromTranscript(normalizeCitations(text, transcript), transcript).text;
 }

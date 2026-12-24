@@ -1,18 +1,19 @@
 // A chat model on a laptop without a graphics card reads a long lecture for minutes before it
 // writes its first word, and Ollama sends nothing until then. Does the request survive that inside a
-// real Obsidian? Takes six minutes, so it is no part of the ordinary tests (.github/workflows/summary.yml).
+// real Obsidian? (qwen3.5:4b on a 4-thread ARM machine took eleven minutes for a lecture of fifty.)
+// Takes over twelve minutes, so it is no part of the ordinary tests (.github/workflows/summary.yml).
 
 import { createServer } from "http";
 import type { AddressInfo } from "net";
 import { browser, expect } from "@wdio/globals";
 
-const SILENT_MS = 330_000;
+const SILENT_MS = 720_000;
 type Plugin = { settings: Record<string, unknown>; createSample(): Promise<void> };
 type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
 
 describe("a chat model that thinks for minutes", () => {
 	// The time limit is on the command line: the runner does not heed one that is set here.
-	it("writes the summary when the first word comes after five and a half minutes", async () => {
+	it("writes the summary when the first word comes after twelve minutes", async () => {
 		const log: string[] = [];
 		const began = Date.now();
 		const at = (): string => `${((Date.now() - began) / 1000).toFixed(0)} s`;
@@ -51,7 +52,7 @@ describe("a chat model that thinks for minutes", () => {
 			}, `http://127.0.0.1:${(ollama.address() as AddressInfo).port}`);
 			const written = (): Promise<boolean> =>
 				browser.executeObsidian(({ app }) => Promise.all(app.vault.getMarkdownFiles().filter((f) => f.path.includes("Sample course")).map((f) => app.vault.read(f))).then((all) => all.some((text) => text.includes("Patience pays"))));
-			await browser.waitUntil(written, { timeout: SILENT_MS * 2 + 60_000, interval: 5000, timeoutMsg: "the summary was not written" }).catch((err: Error) => {
+			await browser.waitUntil(written, { timeout: SILENT_MS + 120_000, interval: 5000, timeoutMsg: "the summary was not written" }).catch((err: Error) => {
 				throw new Error(`${err.message}: ${log.join("; ")}`);
 			});
 			expect(asked).toBe(1);

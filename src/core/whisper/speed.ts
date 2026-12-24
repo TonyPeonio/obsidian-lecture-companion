@@ -73,8 +73,9 @@ function sizeClass(model: string): number {
  * The model the checklist offers in place of the one in use, or null. What was measured counts for
  * more than what the processor suggests: a model that keeps up is not to be given up for a smaller
  * one, and one that does not is not to be changed for another of its size that nobody has timed,
- * except for the 8-bit one where that is quick enough. A small model that leaves room is changed
- * for a large one, which makes fewer mistakes, where that one keeps up by the measured ratios.
+ * except for the 8-bit one where that is quick enough. For a small model that leaves room a large
+ * one is offered where that one keeps up by the measured ratios: it is better in noise and in other
+ * languages than English (docs/measured.md).
  */
 export function offeredModel(current: string, recommended: string, speeds: Record<string, number>, processor: Processor = "x64"): string | null {
 	const sec = speeds[current];

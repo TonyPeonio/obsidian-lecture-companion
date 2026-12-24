@@ -79,5 +79,5 @@ jobs:
           path: .obsidian-cache
           key: obsidian-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: node esbuild.config.mjs production
-      - name: A summary whose first word takes five and a half minutes
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts --spec ./e2e/slow/slow-chat.e2e.ts --mochaOpts.timeout 840000
+      - name: A summary whose first word takes twelve minutes
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts --spec ./e2e/slow/slow-chat.e2e.ts --mochaOpts.timeout 960000

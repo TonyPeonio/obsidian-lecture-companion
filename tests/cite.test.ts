@@ -35,11 +35,20 @@ describe("times for the points of a summary that has none", () => {
 	it("leaves a point alone that was not said, has a time, is a review question, or is in another language", () => {
 		for (const text of [
 			"- **Topological sort** — orders the vertices of an acyclic graph.",
-			"- Bellman-Ford relaxes every edge. [0:52]",
+			"- Bellman-Ford relaxes every edge. [1:45]",
+			"- The professor recommends a book on cooking [0:52]",
 			"- Bellman-Ford handles negative edges\n  - it relaxes every edge [1:40]",
 			"### Questions to review\n1. How often does Bellman-Ford relax every edge?",
 			"- Bei negativen Kanten versagt der gierige Schritt.",
-		]) expect(citeFromTranscript(text, TRANSCRIPT)).toEqual({ text, added: 0 });
+		]) expect(citeFromTranscript(text, TRANSCRIPT)).toEqual({ text, added: 0, corrected: 0 });
+	});
+
+	it("corrects a time at which nothing of the point was said", () => {
+		expect(citeFromTranscript("- Bellman-Ford relaxes every edge [0:00].\n- The midterm covers chapter 24\n  - on a Thursday [0:52]\n- Log V per extraction from the heap [0:52] and negative edges [0:00]", TRANSCRIPT)).toEqual({
+			text: "- Bellman-Ford relaxes every edge [1:40].\n- The midterm covers chapter 24\n  - on a Thursday [2:31]\n- Log V per extraction from the heap [0:52] and negative edges [0:00]",
+			added: 0,
+			corrected: 2,
+		});
 	});
 
 	it("reads the lines under a point with it, and does not look a person up as a term", () => {

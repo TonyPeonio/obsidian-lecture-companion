@@ -2,11 +2,13 @@
 // with 8 GB, write a usable summary and cite nothing (qwen3.5:2b on two benchmark lectures: 0 of 30
 // and 0 of 46 points). The transcript says when everything was said, so the paragraph a point comes
 // from is found by its words: no second request, and no time that is not in the transcript. A point
-// no paragraph stands out for stays without one. Pure.
+// no paragraph stands out for stays without one. The next larger models cite, and now and then the
+// wrong paragraph (qwen3.5:4b: 24 of 132 on lectures of 50 minutes, 11 of 184 on short ones); a time
+// where nothing of the point was said is corrected the same way. Pure.
 
-import { cleanSentence, contentWords, parseTranscriptLines, wordsMatch } from "./faithfulness";
+import { checkCitation, cleanSentence, contentWords, extractCitations, parseTranscriptLines, wordsMatch } from "./faithfulness";
 import { formatTimestamp } from "./notes";
-import { hasCitation, indentOf } from "./sectioned";
+import { indentOf } from "./sectioned";
 
 /** At least this many words of the point must be in the paragraph … */
 const MIN_WORDS = 2;
@@ -24,13 +26,15 @@ export interface CitedSummary {
 	text: string;
 	/** How many points were given a time. */
 	added: number;
+	/** How many points had a time at which nothing of them was said, and got another. */
+	corrected: number;
 }
 
-/** Gives every point without a time the start of the transcript paragraph that holds its words. */
+/** Gives every point without a time, or with a wrong one, the start of the transcript paragraph that holds its words. */
 export function citeFromTranscript(summary: string, transcript: string): CitedSummary {
 	const paragraphs = parseTranscriptLines(transcript);
 	const lines = summary.split("\n");
-	if (paragraphs.length === 0) return { text: summary, added: 0 };
+	if (paragraphs.length === 0) return { text: summary, added: 0, corrected: 0 };
 	/** The paragraphs each word of the transcript is in. */
 	const holders = new Map<string, number[]>();
 	paragraphs.forEach((p, i) => {
@@ -73,6 +77,7 @@ export function citeFromTranscript(summary: string, transcript: string): CitedSu
 		return said >= 0 && (words[said] ?? 0) >= MIN_WORDS ? (paragraphs[said]?.sec ?? null) : null;
 	};
 	let added = 0;
+	let corrected = 0;
 	let skip = false;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
@@ -82,14 +87,19 @@ export function citeFromTranscript(summary: string, transcript: string): CitedSu
 		let end = i + 1;
 		while (end < lines.length && (lines[end] ?? "").trim() && indentOf(lines[end] ?? "") > indentOf(line) && !HEADING.test(lines[end] ?? "")) end++;
 		const point = lines.slice(i, end);
-		if (!point.some(hasCitation)) {
+		const cited = extractCitations(point.join("\n"));
+		const wrong = cited.length === 1 && cited[0] && !checkCitation(cited[0], paragraphs).supported ? cited[0].raw : null;
+		if (cited.length === 0 || wrong) {
 			const sec = timeOf(point.map(cleanSentence).join(" "), TERM.exec(line)?.[1] ?? "");
-			if (sec !== null) {
+			if (sec !== null && wrong) {
+				for (let k = i; k < end; k++) lines[k] = (lines[k] ?? "").replace(wrong, `[${formatTimestamp(sec)}]`);
+				corrected++;
+			} else if (sec !== null) {
 				lines[i] = `${line.trimEnd()} [${formatTimestamp(sec)}]`;
 				added++;
 			}
 		}
 		i = end - 1;
 	}
-	return { text: lines.join("\n"), added };
+	return { text: lines.join("\n"), added, corrected };
 }

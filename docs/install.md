@@ -57,7 +57,8 @@ then gets everything that is missing:
   once it runs, the chat model is downloaded.
 
 At the end it transcribes a few seconds as a test. The checklist then says whether the model keeps up
-with speech on your computer, and offers a smaller one if it does not.
+with speech on your computer, and offers a smaller one if it does not, or a larger one if there
+is room for it.
 
 You can close the checklist meanwhile. A lecture you record before everything is ready is transcribed
 and summarized afterwards, by itself. The rest of this page is the same thing step by step.
@@ -80,7 +81,9 @@ mobile Obsidian does not allow.
    `small-q8_0` (250 MB) is for laptops with four or fewer logical CPUs, where the large models are
    often too slow for text that keeps up. **Test** in the setup checklist measures it.
 3. **Ollama** with a chat model, for summaries (optional). `ollama pull qwen3.5:9b` is the
-   default. Ollama can run on another machine: set its URL in settings.
+   default; the checklist suggests a smaller one where there is less memory. Ollama can run on
+   another machine: set its URL in settings. Without a graphics card a summary takes minutes, and the
+   first word comes after the model has read the whole lecture; the panel says so meanwhile.
 4. **A Canvas access token**, for slides (optional). In Canvas: Account → Settings → Approved
    Integrations → *New Access Token*. Paste it into the plugin settings.
 
