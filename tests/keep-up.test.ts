@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TranscriptionPipeline, type PipelineOptions, type TranscriptSegment } from "../src/core/audio/pipeline";
 import type { AudioChunk } from "../src/core/audio/chunker";
-import { fasterModel, JOIN_UP_TO_SEC, keepsUp, median, suggestedModel, testClip } from "../src/core/whisper/speed";
+import { fasterModel, JOIN_UP_TO_SEC, keepsUp, median, parseSpeeds, suggestedModel, testClip } from "../src/core/whisper/speed";
 import { findModel } from "../src/core/whisper/models";
 
 const RATE = 100;
@@ -84,6 +84,8 @@ describe("a computer that is slower than the lecture", () => {
 			expect(next.includes(".en")).toBe(id.includes(".en"));
 		}
 		expect(fasterModel("base")).toBeNull();
+		expect(parseSpeeds({ base: 7.5, small: "8", medium: null, x: Number.NaN })).toEqual({ base: 7.5 });
+		expect([parseSpeeds(null), parseSpeeds([1]), parseSpeeds("x")]).toEqual([{}, {}, {}]);
 		// The recommended model until a measurement says otherwise; then the first smaller one that is not known to be too slow.
 		expect(suggestedModel("large-v3-turbo", {})).toBe("large-v3-turbo");
 		expect(suggestedModel("large-v3-turbo", { "large-v3-turbo": 9 })).toBe("large-v3-turbo");

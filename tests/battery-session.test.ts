@@ -114,6 +114,8 @@ class World {
 	/** What the vault's local storage holds for the waiting list (JSON, as there). */
 	waitingStored: string | null = null;
 	battery = new FakeBattery();
+	/** What recordings measured: seconds per request, by model. */
+	speeds = new Map<string, number>();
 	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS, batterySummaryAtLeast: 80, chunkSeconds: 5, summarizeOnStop: true, alignSlides: false, keepAudio: true, flashcards: false };
 	httpCalls = 0;
 	serverStarts = 0;
@@ -389,6 +391,7 @@ class World {
 				if (this.serverFails) throw new WhisperServerError("whisper-server is not installed");
 				return "http://127.0.0.1:1";
 			},
+			recordSpeed: (model: string, sec: number) => void this.speeds.set(model, sec),
 			learnCourseAlias: async () => this.aliasGate,
 			ensureLectureNote: async () => {
 				if (!this.notes.has(this.sessionNote)) this.notes.set(this.sessionNote, SKELETON);
@@ -468,7 +471,10 @@ beforeEach(() => {
 		setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
 	});
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
 
 const idle = (session: LectureSession): Promise<void> => until(() => !session.progress.busy && session.progress.queued === 0, "the pipeline to be idle");
 const said = (): string[] => pluginLog.recent(50).map((e) => e.message);
@@ -611,6 +617,44 @@ describe("LectureSession: recording on a low battery", () => {
 		await stopped;
 		expect(world.httpCalls).toBe(1);
 		expect(world.transcript().split("\n\n")).toEqual([`![[${world.audioName()}]]`, `**[0:00]** Part 1 ${WORDS}.`, gapLine({ start: 5, end: 15 })]);
+	});
+
+	it("on a slow computer waiting audio goes out together, Stop says how far behind the text is, and the speed is kept", async () => {
+		const world = new World();
+		world.battery.set(90);
+		world.settings.summarizeOnStop = false;
+		let clock = 0;
+		vi.spyOn(performance, "now").mockImplementation(() => clock);
+		vi.spyOn(Date, "now").mockImplementation(() => 1_800_000_000_000 + clock);
+		const recorder = new FakeRecorder();
+		const session = world.start(recorder);
+		const quick = world.whisper;
+		let hold: Promise<void> = Promise.resolve();
+		world.whisper = async (n) => {
+			await hold;
+			clock += 25_000;
+			return quick(n);
+		};
+		await session.start("Bio", "2026-11-18");
+		recorder.speak(60);
+		await idle(session);
+		// Two chunks of 5 s that show how slow it is, then 25 s at a time: 4 requests, not 12.
+		expect(world.httpCalls).toBe(4);
+		recorder.speak(60);
+		await idle(session);
+		let release!: () => void;
+		hold = new Promise((resolve) => (release = resolve));
+		recorder.speak(120);
+		await until(() => session.lagSec > 100, "the backlog");
+		const stopped = session.stop();
+		await until(() => said().some((n) => n.includes("behind the lecture")), "the notice");
+		release();
+		await stopped;
+		expect([...world.speeds]).toEqual([["large-v3-turbo", 25]]);
+		const notice = said().find((n) => n.includes("behind the lecture"));
+		expect(notice).toContain("2 min behind");
+		expect(notice).toContain("large-v3-turbo is too slow for live text");
+		expect(world.transcript()).not.toContain("Not transcribed");
 	});
 
 	it("at 60% the transcript is written live and the summary waits for 80%; then it is written by itself", async () => {

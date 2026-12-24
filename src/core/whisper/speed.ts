@@ -37,6 +37,12 @@ export function suggestedModel(recommended: string, speeds: Record<string, numbe
 	}
 }
 
+/** What the device's storage holds: seconds per request, by model. Anything else in it is left out. */
+export function parseSpeeds(raw: unknown): Record<string, number> {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+	return Object.fromEntries(Object.entries(raw).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]) && e[1] >= 0));
+}
+
 /** The middle one, so that one slow request (another program, the model being loaded) decides nothing. */
 export function median(values: number[]): number | null {
 	if (values.length === 0) return null;

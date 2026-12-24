@@ -180,7 +180,7 @@ export const EN = {
 	"setup.modelSlowest": "{model} is downloaded. It takes {sec} s here for up to 28 s of speech, which is too slow for text that keeps up: the transcript is finished after you stop. An API key is the faster way on this computer.",
 	"setup.test": "Test",
 	"setup.testing": "Testing it on this computer…",
-	"setup.testBusy": "Not tested now: a lecture is being recorded or transcribed.",
+	"setup.testBusy": "Not tested now: the computer is busy with a lecture. Try again when it is finished.",
 	"setup.testFailed": "The test did not work: {reason}",
 	"setup.modelMissing": "{model} is not downloaded yet ({size}).",
 	"setup.chatServer": "Chat model server (summaries)",

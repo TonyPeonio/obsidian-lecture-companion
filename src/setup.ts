@@ -265,7 +265,7 @@ export class SetupModal extends Modal {
 		if (s.remoteWhisperUrl) return this.set("model", "ok", "The remote server has its own model.");
 		const entry = findModel(s.whisperModel);
 		const { rec } = await machineRecommendation();
-		const suggested = suggestedModel(rec.whisperModel, s.whisperSpeeds);
+		const suggested = suggestedModel(rec.whisperModel, this.plugin.whisperSpeeds);
 		const useRec = suggested !== s.whisperModel ? [{ label: t("setup.use", { model: suggested }), run: async () => {
 			s.whisperModel = suggested;
 			await this.plugin.saveSettings();
@@ -274,7 +274,7 @@ export class SetupModal extends Modal {
 		} }] : [];
 		if (!entry) return this.set("model", "missing", `Unknown model "${s.whisperModel}".`, useRec);
 		if (await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps())) {
-			const sec = s.whisperSpeeds[entry.id];
+			const sec = this.plugin.whisperSpeeds[entry.id];
 			const text = sec === undefined ? "setup.modelInstalled" : keepsUp(sec) ? "setup.modelTested" : fasterModel(entry.id) ? "setup.modelSlow" : "setup.modelSlowest";
 			return this.set("model", "ok", t(text, { model: entry.id, sec: String(sec ?? "") }), [{ label: t("setup.test"), run: (btn: HTMLButtonElement) => this.testModel(btn) }, ...useRec]);
 		}

@@ -93,7 +93,13 @@ export class LocalSetup {
 			Promise.all([
 				this.step("whisper", signal, () => this.installed("whisper", () => this.deps.installWhisper(), signal)),
 				this.step("model", signal, () => this.deps.downloadModel((text) => this.set("model", { kind: "working", text }), signal)),
-			]).then(([whisper, model]) => whisper && model && this.tested(signal)),
+			]).then(async ([whisper, model]) => {
+				const works = whisper && model && (await this.tested(signal));
+				// Said only now: a lecture that waits for Whisper begins at once, and would take part in the test.
+				if (whisper) this.deps.partReady?.("whisper");
+				if (model) this.deps.partReady?.("model");
+				return works;
+			}),
 			// The chat model is downloaded by the chat server, so it comes after it.
 			this.step("chat", signal, () => this.installed("chat", () => this.deps.getChatServer(), signal)).then(
 				(there) => there && this.step("chatModel", signal, () => this.deps.downloadChatModel((text) => this.set("chatModel", { kind: "working", text }), signal)),
@@ -138,7 +144,7 @@ export class LocalSetup {
 			if (signal.aborted) throw abortError();
 			if (problem) throw new Error(problem);
 			this.set(step, { kind: "done" });
-			this.deps.partReady?.(step);
+			if (step === "chat" || step === "chatModel") this.deps.partReady?.(step);
 			return true;
 		} catch (err) {
 			if (signal.aborted || isAbortError(err)) this.set(step, { kind: "idle" });

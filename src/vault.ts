@@ -3,11 +3,13 @@ import { DeadlineRecord } from "./core/deadlines";
 import { courseNotePath, legacyCourseNotePath, nestedSectionBody, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
 import { parseWaitingList, type WaitingStore } from "./core/waiting";
+import { parseSpeeds } from "./core/whisper/speed";
 import { appendToFile } from "./node/audio-file";
 
 const OPEN_RECORDING_KEY = "lecture-companion-open-recording";
 const WAITING_LECTURES_KEY = "lecture-companion-waiting-lectures";
 const DEADLINES_OFFERED_KEY = "lecture-companion-deadlines-offered";
+const SPEEDS_KEY = "lecture-companion-whisper-speeds";
 
 /** Where a lecture's sections live: a note, optionally nested under a date heading. */
 export interface NoteTarget {
@@ -131,6 +133,17 @@ export class VaultIO {
 		return {
 			read: () => parseWaitingList(this.app.loadLocalStorage(WAITING_LECTURES_KEY) as unknown),
 			write: (list) => this.app.saveLocalStorage(WAITING_LECTURES_KEY, list.length > 0 ? list : null),
+		};
+	}
+
+	/**
+	 * How quick Whisper is here (core/whisper/speed). Local to this device: with the settings, which
+	 * sync, a laptop would take over what was measured on a desktop computer.
+	 */
+	speeds(): { read(): Record<string, number>; write(speeds: Record<string, number>): void } {
+		return {
+			read: () => parseSpeeds(this.app.loadLocalStorage(SPEEDS_KEY) as unknown),
+			write: (speeds) => this.app.saveLocalStorage(SPEEDS_KEY, Object.keys(speeds).length > 0 ? speeds : null),
 		};
 	}
 

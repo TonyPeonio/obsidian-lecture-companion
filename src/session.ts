@@ -541,7 +541,7 @@ export class LectureSession {
 			await this.closeAudioCopy(true);
 			const last = this.chunker?.flush();
 			if (last && this.pipeline) this.pipeline.enqueue(last);
-			await this.sayWhenBehind().catch((err: Error) => logError(`The speed was not kept: ${err.message}`));
+			this.sayWhenBehind();
 			await this.pipeline?.drain();
 			// A write of the note that a typed note began is let end first: it must not land after the last one.
 			await this.typedSaved;
@@ -562,12 +562,12 @@ export class LectureSession {
 	 * student does is close the laptop. What the lecture showed about this computer is kept for the
 	 * setup checklist, which then offers a model that keeps up.
 	 */
-	private async sayWhenBehind(): Promise<void> {
+	private sayWhenBehind(): void {
 		const behind = this.audioOnly ? 0 : (this.pipeline?.lagSec ?? 0);
 		const model = this.plugin.settings.whisperModel;
 		// A few requests say nothing: another program may have been busy.
 		const sec = this.requestSecs.length >= MIN_TIMED_REQUESTS ? median(this.requestSecs) : null;
-		if (sec !== null) await this.plugin.recordSpeed(model, sec);
+		if (sec !== null) this.plugin.recordSpeed(model, sec);
 		if (behind <= LAGGING_SEC) return;
 		const slow = sec !== null && !keepsUp(sec) && fasterModel(model) !== null;
 		new Notice([t("notice.stoppedBehind", { minutes: String(Math.max(1, Math.round(behind / 60))) }), ...(slow ? [t("notice.fasterModel", { model })] : [])].join(" "), 20_000);
@@ -590,7 +590,7 @@ export class LectureSession {
 					language: settings.language === "auto" ? undefined : settings.language,
 				});
 				this.plugin.server.touch();
-				if (this.live && !speechUrl(settings)) this.requestSecs.push((performance.now() - began) / 1000);
+				if (this.live && !speechUrl(settings) && !this.plugin.whisperShared) this.requestSecs.push((performance.now() - began) / 1000);
 				return result;
 			},
 			{

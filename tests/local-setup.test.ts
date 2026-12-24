@@ -76,7 +76,7 @@ describe("Set it up for me", () => {
 		await pc.setup.run();
 		expect(pc.opened).toEqual(["whisper installer", "ollama.com"]);
 		expect(pc.states()).toEqual(["done", "done", "done", "done"]);
-		expect(pc.ready).toEqual(["model", "whisper", "chat", "chatModel"]);
+		expect(pc.ready).toEqual(["whisper", "model", "chat", "chatModel"]);
 		expect([...texts]).toEqual(expect.arrayContaining(["The installer has opened", "Install Ollama", "Downloading: 50% of 1.62 GB"]));
 		expect(pc.ended).toEqual([{ speech: true, chat: true }]);
 		expect(pc.setup.running).toBe(false);
@@ -130,6 +130,8 @@ describe("Set it up for me", () => {
 			test: async () => {
 				tests++;
 				expect(setup.state("model")).toEqual({ kind: "working", text: "Testing" });
+				// A lecture that waits for Whisper would begin now, and be timed with it.
+				expect(pc.ready).not.toContain("model");
 				if (fault) throw new Error(fault);
 			},
 		});
@@ -142,6 +144,8 @@ describe("Set it up for me", () => {
 		pc.there.add("model");
 		await setup.run();
 		expect(setup.state("model")).toEqual({ kind: "failed", reason: "whisper-server exited with code 3" });
+		expect(pc.ready).toContain("model");
+		pc.ready = [];
 		fault = null;
 		await setup.run();
 		expect(setup.state("model").kind).toBe("done");

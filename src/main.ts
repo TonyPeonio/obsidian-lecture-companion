@@ -924,13 +924,18 @@ export default class LectureCompanionPlugin extends Plugin {
 		await this.saveData(this.settings);
 	}
 
-	/** Keeps how long a request takes here with a model; small differences are not worth a write. */
-	async recordSpeed(model: string, requestSec: number): Promise<void> {
-		const before = this.settings.whisperSpeeds[model];
-		const now = Math.round(requestSec * 10) / 10;
-		if (before !== undefined && Math.abs(before - now) <= Math.max(0.5, before * 0.15)) return;
-		this.settings.whisperSpeeds = { ...this.settings.whisperSpeeds, [model]: now };
-		await this.saveSettings();
+	/** Seconds one request to Whisper takes on this computer, by model: measured by the setup's test and by recordings. */
+	get whisperSpeeds(): Record<string, number> {
+		return this.vault.speeds().read();
+	}
+
+	recordSpeed(model: string, requestSec: number): void {
+		this.vault.speeds().write({ ...this.whisperSpeeds, [model]: Math.round(requestSec * 10) / 10 });
+	}
+
+	/** Whether the waiting list has a transcript with Whisper: what is timed meanwhile says nothing about the computer. */
+	get whisperShared(): boolean {
+		return this.waiting?.working.some((w) => w.lane === "whisper") ?? false;
 	}
 
 	/** The course site slides come from (Canvas, Moodle, or none). */

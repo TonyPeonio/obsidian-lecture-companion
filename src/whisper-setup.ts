@@ -51,6 +51,8 @@ async function openWindowsInstaller(plugin: LectureCompanionPlugin, build: Whisp
 	await runWindowsInstaller(dir, INSTALL_SCRIPT_WINDOWS, (p) => installerArgs(p, build));
 	if (build === "cuda" && !plugin.settings.extraServerArgs.includes("-fa")) plugin.settings.extraServerArgs = `${plugin.settings.extraServerArgs} -fa`.trim();
 	plugin.settings.whisperBinaryPath = "";
+	// Another build has another speed (the one for the GPU, for ARM).
+	plugin.vault.speeds().write({});
 	await plugin.saveSettings();
 	plugin.server.stop();
 }
@@ -62,12 +64,13 @@ export async function whisperProblem(plugin: LectureCompanionPlugin): Promise<Ru
 }
 
 /**
- * Starts Whisper with the chosen model and times a request, in seconds; null while a lecture is
- * recorded or transcribed, which must not share the processor with a test. Rejects when Whisper
+ * Starts Whisper with the chosen model and times a request, in seconds; null while the computer is
+ * busy with a lecture, which must not share the processor with a test. Rejects when Whisper
  * does not start or does not answer: better here than at the beginning of a lecture.
  */
 export async function testWhisper(plugin: LectureCompanionPlugin): Promise<number | null> {
-	if (plugin.session.isBusy) return null;
+	const busy = (): boolean => plugin.session.isBusy || plugin.userWorkRunning() || plugin.whisperShared;
+	if (busy()) return null;
 	const model = plugin.settings.whisperModel;
 	const url = await plugin.startServer();
 	const clip = testClip();
@@ -79,7 +82,8 @@ export async function testWhisper(plugin: LectureCompanionPlugin): Promise<numbe
 		best = Math.min(best, (performance.now() - began) / 1000);
 	}
 	plugin.server.touch();
-	await plugin.recordSpeed(model, best);
+	if (busy()) return null;
+	plugin.recordSpeed(model, best);
 	return best;
 }
 
@@ -158,7 +162,7 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 			plugin.servicesChanged();
 		},
 		ended: ({ speech, chat }) => {
-			const sec = elsewhere() ? undefined : s.whisperSpeeds[s.whisperModel];
+			const sec = elsewhere() ? undefined : plugin.whisperSpeeds[s.whisperModel];
 			const slow = speech && sec !== undefined && !keepsUp(sec) && fasterModel(s.whisperModel) !== null;
 			const done = t(speech && chat ? "notice.setupDone" : speech ? "notice.setupSpeech" : "notice.setupUnfinished");
 			new Notice(slow ? `${done} ${t("notice.setupSlow", { model: s.whisperModel })}` : done, 15_000);
@@ -180,7 +184,7 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 		return entry !== undefined && (await isModelInstalled(plugin.modelsDir, entry, deps));
 	};
 	const elsewhere = speechElsewhere(plugin);
-	const whisperModel = !elsewhere && s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? suggestedModel(rec.whisperModel, s.whisperSpeeds) : s.whisperModel;
+	const whisperModel = !elsewhere && s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? suggestedModel(rec.whisperModel, plugin.whisperSpeeds) : s.whisperModel;
 	const installed = s.llmProvider === "ollama" ? await plugin.ollama.listModels().catch(() => []) : [];
 	const hasChat = installed.some((m) => m.name === s.ollamaModel || m.name === `${s.ollamaModel}:latest`);
 	const chatModel = s.ollamaModel === DEFAULT_SETTINGS.ollamaModel && !hasChat ? rec.chatModel : s.ollamaModel;
