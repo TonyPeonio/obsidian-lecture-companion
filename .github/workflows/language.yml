@@ -1,0 +1,56 @@
+name: Language of summaries
+
+# Whether a lecture that is not in English gets a summary in its own language, with the models the
+# setup suggests (scripts/summary-language.ts). By hand only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Chat models, one job each per line of languages (JSON list)"
+        default: '["qwen3.5:2b", "qwen3.5:4b", "gemma4:e4b-it-qat", "qwen3.5:9b"]'
+      languages:
+        description: "Language codes, one job per line (JSON list)"
+        default: '["de,es", "fr,pt", "it,pl", "zh,ja"]'
+      ways:
+        description: "Ways to ask, see the script"
+        default: "now"
+      most:
+        description: "Most tokens to write (empty: the whole summary)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  language:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(inputs.models) }}
+        languages: ${{ fromJSON(inputs.languages) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build the check
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts=false --prefix "$RUNNER_TEMP/tools" esbuild@$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+          "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" scripts/summary-language.ts --bundle --platform=node --format=cjs --outfile=.e2e/summary-language.cjs --log-level=warning
+      - name: Install Ollama
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          sleep 3
+          curl -s -m 3 http://localhost:11434/api/version || (nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &)
+      - name: Summarize
+        env:
+          MODEL: ${{ matrix.model }}
+          LANGUAGES: ${{ matrix.languages }}
+          WAYS: ${{ inputs.ways }}
+          MOST: ${{ inputs.most }}
+        run: |
+          for i in $(seq 1 45); do curl -s -m 3 http://localhost:11434/api/version && break; sleep 2; done
+          node .e2e/summary-language.cjs "$MODEL" "$LANGUAGES" "$WAYS" "$MOST"
