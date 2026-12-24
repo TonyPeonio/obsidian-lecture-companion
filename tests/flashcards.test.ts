@@ -213,7 +213,7 @@ describe("generateFlashcards", () => {
 		const chat = vi.fn(async (_req: ChatRequest) => "1. It is linear.\n2. Not covered\n3. Not covered");
 		const client = { chat } as unknown as OllamaClient;
 		const conversation: ChatMessage[] = [{ role: "system", content: "You summarize" }, { role: "user", content: "the lecture" }, { role: "assistant", content: summary }];
-		const input = { course: "c", date: "d", summary, transcript: "**[0:00]** t", conversation };
+		const input = { course: "c", date: "d", summary, transcript: `**[0:00]** ${"t".repeat(4 * summary.length)}`, conversation };
 		const cards = await generateFlashcards(client, { model: "m", numCtx: 32768, temperature: 0.2 }, input);
 		expect(cards).toEqual([{ question: "Why does the merge step make merge sort $n \\log n$?", answer: "It is linear." }]);
 		const sent = chat.mock.calls[0]?.[0];
@@ -224,13 +224,15 @@ describe("generateFlashcards", () => {
 		expect(sent).toMatchObject({ think: false, options: { num_ctx: 32768 } });
 	});
 
-	it("asks on its own when the student typed notes into the transcript or the window is full", () => {
-		const conversation: ChatMessage[] = [{ role: "user", content: "x".repeat(20000) }];
-		const input = { course: "c", date: "d", summary, transcript: "**[0:00]** t", conversation };
+	it("asks on its own when the student typed notes into the transcript, the window is full or the lecture is short", () => {
+		const conversation: ChatMessage[] = [{ role: "user", content: "x".repeat(20000) }, { role: "assistant", content: "y".repeat(1000) }];
+		const input = { course: "c", date: "d", summary, transcript: `**[0:00]** ${"t".repeat(5000)}`, conversation };
 		expect(buildFlashcardFollowUp(input, ["Q?"], 32768)).not.toBeNull();
 		expect(buildFlashcardFollowUp(input, ["Q?"], 6144)).toBeNull();
-		expect(buildFlashcardFollowUp({ ...input, transcript: "**[0:00]** t\n\n**[0:05]** ✏ on the exam" }, ["Q?"], 32768)).toBeNull();
+		expect(buildFlashcardFollowUp({ ...input, transcript: `${input.transcript}\n\n**[0:05]** ✏ on the exam` }, ["Q?"], 32768)).toBeNull();
 		expect(buildFlashcardFollowUp({ ...input, conversation: undefined }, ["Q?"], 32768)).toBeNull();
+		// A lecture hardly longer than its summary: reading the summary takes as long as reading the lecture.
+		expect(buildFlashcardFollowUp({ ...input, transcript: `**[0:00]** ${"t".repeat(2000)}` }, ["Q?"], 32768)).toBeNull();
 	});
 
 	it("skips the model when there are no questions or no transcript", async () => {

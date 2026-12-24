@@ -68,7 +68,7 @@ function systemPrompt(source: "transcript" | "notes"): string {
 Every bullet, definition, example, announcement and question ends with the timestamp of the transcript paragraph it comes from, in the form [mm:ss], copied exactly from that paragraph's marker. Never invent, round or interpolate a timestamp, and never cite slides.`;
 	return `You summarize university lectures for a student's own notes.
 ${given}
-Write in markdown, in the language of the lecture, in sentence case (capitalize only the first word of a sentence, bullet or term, and proper nouns). Do not add a title or front matter.
+Write in markdown, in the language of the lecture, in sentence case (capitalize only the first word of a sentence, bullet or term; names and abbreviations keep the capitals they usually have). Do not add a title or front matter.
 ${faithful}${timestamps}
 Output exactly these sections:
 ### In one sentence
@@ -122,7 +122,7 @@ Every discussion bullet, decision, action item and open question ends with the t
 	const material = source === "notes" ? "the notes" : "the transcript";
 	return `You summarize meetings (work, clubs, project teams) for one attendee's own notes.
 ${given}
-Write in markdown, in the language of the meeting, in sentence case (capitalize only the first word of a sentence or bullet, and proper nouns). Include nothing that is not in ${material}. Do not add a title or front matter.${timestamps}
+Write in markdown, in the language of the meeting, in sentence case (capitalize only the first word of a sentence or bullet; names and abbreviations keep the capitals they usually have). Include nothing that is not in ${material}. Do not add a title or front matter.${timestamps}
 Output exactly these sections:
 ### In one sentence
 One plain sentence (at most 25 words, no timestamp) saying what this meeting was about and its main outcome.
@@ -339,7 +339,7 @@ function partPrompt(kind: "lecture" | "meeting", index: number, count: number): 
 	if (kind === "meeting") {
 		return `You take notes on one part of a long meeting (work, clubs, project teams) for one attendee. The meeting is too long to read at once: this is part ${index + 1} of ${count}, and your bullets go into the summary as they are, next to those of the other parts, so each must stand on its own.
 You are given this part of the transcript (speech recognition output, so names and terms may be misspelled, and speakers are not labelled; attribute something to a person only when the transcript makes it clear who).
-Write in markdown, in the language of the meeting, in sentence case (capitalize only the first word of a sentence or bullet, and proper nouns). Include nothing that is not in the transcript. Do not add a title, an introduction or a closing remark.
+Write in markdown, in the language of the meeting, in sentence case (capitalize only the first word of a sentence or bullet; names and abbreviations keep the capitals they usually have). Include nothing that is not in the transcript. Do not add a title, an introduction or a closing remark.
 Every bullet ${PART_TIMESTAMPS}.
 Output these sections, leaving out any that has nothing in this part:
 ### Discussion
@@ -353,7 +353,7 @@ Things left unresolved or to follow up on.`;
 	}
 	return `You take notes on one part of a long university lecture for a student. The lecture is too long to read at once: this is part ${index + 1} of ${count}, and your bullets go into the summary as they are, next to those of the other parts, so each must stand on its own.
 You are given this part of the transcript (speech recognition output, so names and terms may be misspelled; use the slide text to correct them) and, when available, the text of the slides.
-Write in markdown, in the language of the lecture, in sentence case (capitalize only the first word of a sentence, bullet or term, and proper nouns). Do not add a title, an introduction or a closing remark.
+Write in markdown, in the language of the lecture, in sentence case (capitalize only the first word of a sentence, bullet or term; names and abbreviations keep the capitals they usually have). Do not add a title, an introduction or a closing remark.
 The transcript is the only source of what was taught: include nothing that was not said in it. Use the slide text only to spell names and terms correctly and to state precisely what the lecturer was explaining; do not summarize slides the lecturer did not discuss.
 Every bullet ${PART_TIMESTAMPS}, and never cite slides.
 Output these sections, leaving out any that has nothing in this part:

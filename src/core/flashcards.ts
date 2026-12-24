@@ -83,10 +83,13 @@ export function buildFlashcardMessages(input: FlashcardInput, questions: string[
  * without a graphics card reading takes minutes, and a request that begins with other instructions
  * starts over. Not when the student typed notes into the transcript (an answer says what the lecture
  * said, and the conversation holds those lines), nor when the window has no room for one more turn.
+ * The server does read its own answer then, so a lecture not much longer than its summary gains
+ * nothing (measured: 42 s instead of 50 s to ask on its own after ten minutes of lecture) and is asked about on its own.
  */
 export function buildFlashcardFollowUp(input: FlashcardInput, questions: string[], numCtx: number): ChatMessage[] | null {
 	const before = input.conversation;
-	if (!before || before.length === 0 || hasTypedNotes(input.transcript)) return null;
+	const answer = before?.[before.length - 1]?.content ?? "";
+	if (!before || input.transcript.length < MIN_TIMES_ITS_SUMMARY * answer.length || hasTypedNotes(input.transcript)) return null;
 	const ask = [
 		"Now write flashcard answers for the student's own review. These are the questions:",
 		"",
@@ -99,6 +102,8 @@ export function buildFlashcardFollowUp(input: FlashcardInput, questions: string[
 	const messages: ChatMessage[] = [...before, { role: "user", content: ask }];
 	return messages.reduce((n, m) => n + m.content.length, ANSWERS_CHARS) <= numCtx * CHARS_PER_TOKEN ? messages : null;
 }
+
+const MIN_TIMES_ITS_SUMMARY = 3;
 
 /** Room kept for the answers to five questions of at most 40 words. */
 const ANSWERS_CHARS = 1500;
