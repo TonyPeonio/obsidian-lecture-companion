@@ -11,6 +11,7 @@ import * as net from "net";
 import * as os from "os";
 import type { DownloadDeps } from "../core/whisper/models";
 import type { LocateDeps } from "../core/whisper/locate";
+import type { RunResult } from "../core/whisper/run-check";
 import type { ProcessHandle, ServerDeps } from "../core/whisper/server";
 
 export async function exists(path: string): Promise<boolean> {
@@ -29,11 +30,11 @@ export function cpuCount(): number {
 
 /**
  * whisper.cpp runs fastest with one thread per physical core; hyper-threads add contention.
- * Node cannot see physical cores, so assume SMT on x86 with 8+ logical CPUs (Apple silicon has none).
+ * Node cannot see physical cores, so assume SMT on x86 with 8+ logical CPUs (ARM processors have none).
  */
 export function defaultThreads(): number {
 	const logical = cpuCount();
-	if (process.platform === "darwin" || logical < 8) return logical;
+	if (process.platform === "darwin" || process.arch === "arm64" || logical < 8) return logical;
 	return Math.max(4, Math.floor(logical / 2));
 }
 
@@ -119,8 +120,29 @@ export function which(name: string): Promise<string | null> {
 	});
 }
 
+/** Starts a program for its `--help` and says how that ended. One that does not end in time runs. */
+export function tryRun(command: string, args: string[] = ["--help"], timeoutMs = 15_000): Promise<RunResult> {
+	return new Promise((resolve) => {
+		let output = "";
+		try {
+			// Ended by the timeout, the program has no exit code, which says nothing against it.
+			const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs });
+			const add = (d: Buffer): void => {
+				if (output.length < 20_000) output += d.toString();
+			};
+			child.stdout?.on("data", add);
+			child.stderr?.on("data", add);
+			child.on("error", (err) => resolve({ code: null, output, error: err.message }));
+			child.on("close", (code) => resolve({ code, output }));
+		} catch (err) {
+			resolve({ code: null, output, error: (err as Error).message });
+		}
+	});
+}
+
 export function nodeServerDeps(): ServerDeps {
 	return {
+		platform: process.platform,
 		spawn(command, args): ProcessHandle {
 			const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 			const stderrListeners: ((text: string) => void)[] = [];

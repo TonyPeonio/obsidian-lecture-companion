@@ -3,6 +3,7 @@
 // (.github/workflows/setup.yml): it installs programs. scripts/e2e.ts then transcribes with the result.
 //
 //   setup-check install             installs whisper.cpp as the setup does on this system, finds it, runs it
+//   setup-check runtime             after Microsoft's runtime was taken away: the plugin must say so
 //   setup-check model <id>          downloads a model
 //   setup-check speed <id> [...]    downloads each model and times the fixture with it
 //
@@ -14,8 +15,9 @@ import { recommendModels } from "../src/core/hardware";
 import { installerArgs, INSTALL_SCRIPT_WINDOWS } from "../src/core/whisper/installer";
 import { installHint, locateWhisperServer } from "../src/core/whisper/locate";
 import { downloadModel, findModel } from "../src/core/whisper/models";
+import { runProblem } from "../src/core/whisper/run-check";
 import { WhisperServerManager } from "../src/core/whisper/server";
-import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps, nodeServerDeps, ramGb, runWindowsInstaller } from "../src/node/deps";
+import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps, nodeServerDeps, ramGb, runWindowsInstaller, tryRun } from "../src/node/deps";
 
 // A path like a student's: with spaces and an apostrophe.
 const PLUGIN_DIR = path.join(os.tmpdir(), "Jane's Obsidian Vault", ".obsidian", "plugins", "lecture-companion");
@@ -45,14 +47,7 @@ async function install(): Promise<void> {
 	if (process.platform === "win32") {
 		await runWindowsInstaller(PLUGIN_DIR, INSTALL_SCRIPT_WINDOWS, (p) => installerArgs(p, "cpu"));
 	} else {
-		// Linux: what docs/install.md says to do by hand.
-		const manual = [
-			"set -e; cd \"$(mktemp -d)\"",
-			"curl -fsSLO https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-ubuntu-x64.tar.gz",
-			"tar -xzf whisper-bin-ubuntu-x64.tar.gz; find . | head -60",
-			"mkdir -p ~/.local/bin; cp \"$(find . -name whisper-server | head -1)\" ~/.local/bin/",
-		].join("; ");
-		const command = installHint(process.platform).command ?? manual;
+		const command = installHint(process.platform, process.arch).command ?? fail("the setup has no command for this system");
 		console.log(`$ ${command}`);
 		const run = spawnSync("bash", ["-c", command], { stdio: "inherit" });
 		if (run.status !== 0) fail(`the install command ended with ${String(run.status)}`);
@@ -66,10 +61,18 @@ async function install(): Promise<void> {
 		found = binary ? found + 1 : 0;
 	}
 	note(`- Installed in ${((Date.now() - began) / 1000).toFixed(0)} s: \`${String(binary)}\``);
-	const help = spawnSync(String(binary), ["--help"], { encoding: "utf8" });
-	console.log(`--help ended with ${String(help.status)}\n${`${help.stdout}${help.stderr}`.slice(0, 600)}`);
-	if (help.status !== 0) fail(`whisper-server does not run (${String(help.status)} ${help.error?.message ?? ""})`);
+	const help = await tryRun(String(binary));
+	console.log(`--help ended with ${String(help.code)}\n${help.output.slice(0, 600)}`);
+	const problem = runProblem(process.platform, help);
+	if (problem || help.code !== 0) fail(`whisper-server does not run (${String(help.code)} ${help.error ?? ""}): ${problem?.text ?? "no known reason"}`);
 	setEnv("WHISPER_SERVER", String(binary));
+}
+
+async function runtime(): Promise<void> {
+	const result = await tryRun(process.env.WHISPER_SERVER || fail("set WHISPER_SERVER"));
+	const problem = runProblem(process.platform, result);
+	note(`- Without Microsoft's runtime the program ends with ${String(result.code)}; the plugin says: ${problem?.text ?? "nothing"}`);
+	if (!problem?.fix) fail("the plugin does not say what is missing");
 }
 
 async function model(id: string): Promise<string> {
@@ -115,6 +118,7 @@ async function main(): Promise<void> {
 	const [what, ...rest] = process.argv.slice(2);
 	if (what === "install") await install();
 	else if (what === "model" && rest[0]) setEnv("WHISPER_MODEL", await model(rest[0]));
+	else if (what === "runtime") await runtime();
 	else if (what === "speed" && rest.length > 0) await speed(rest);
 	else fail("say what to do: install, model <id> or speed <id> ...");
 	process.exit(0);

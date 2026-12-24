@@ -21,6 +21,8 @@ export type SetupState =
 export interface LocalSetupDeps {
 	/** Whether each part is there already. A check that fails counts as "not there". */
 	ready(step: SetupStep): Promise<boolean>;
+	/** Why a part that is there does not work (a program Windows cannot start), or null. */
+	problem?(step: SetupStep): Promise<string | null>;
 	/** Opens what installs whisper.cpp (Windows) or prepares the command (elsewhere); answers what the student has to do. */
 	installWhisper(): Promise<string>;
 	/** Opens the page Ollama is downloaded from; answers what the student has to do. */
@@ -109,7 +111,9 @@ export class LocalSetup {
 				if (signal.aborted) throw abortError();
 				await work();
 			}
+			const problem = await this.deps.problem?.(step).catch(() => null);
 			if (signal.aborted) throw abortError();
+			if (problem) throw new Error(problem);
 			this.set(step, { kind: "done" });
 			this.deps.partReady?.(step);
 			return true;

@@ -5,7 +5,8 @@ import { downloadModel, findModel, formatBytes, isModelInstalled, modelUrl, type
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { hasOllama, LocalSetup } from "./core/local-setup";
 import { INSTALL_SCRIPT_WINDOWS, installerArgs, type WhisperBuild } from "./core/whisper/installer";
-import { nodeDownloadDeps, nodeLocateDeps, runWindowsInstaller } from "./node/deps";
+import { runProblem, type RunProblem } from "./core/whisper/run-check";
+import { nodeDownloadDeps, nodeLocateDeps, runWindowsInstaller, tryRun } from "./node/deps";
 import { recommendModels, type HardwareInfo, type Recommendation } from "./core/hardware";
 import { defaultThreads, detectGpu, ramGb } from "./node/deps";
 import { LcNotice as Notice, logError } from "./report-modal";
@@ -13,7 +14,7 @@ import { DEFAULT_SETTINGS } from "./settings";
 import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 
-const CPU_BUILD = "whisper-bin-x64.zip (9 MB)";
+const CPU_BUILD = "whisper-bin-x64.zip (9 MB; on an ARM computer whisper-bin-win-cpu-arm64.zip, 4 MB)";
 const GPU_BUILD = "whisper-bin-win-cuda-12.4.0-x64.zip (650 MB; needs an NVIDIA driver from 2024 or later)";
 
 /**
@@ -52,6 +53,12 @@ async function openWindowsInstaller(plugin: LectureCompanionPlugin, build: Whisp
 	plugin.server.stop();
 }
 
+/** Why the whisper-server that is found on this computer does not start; null when it does, or none is found. */
+export async function whisperProblem(plugin: LectureCompanionPlugin): Promise<RunProblem | null> {
+	const found = await locateWhisperServer(plugin.settings.whisperBinaryPath, nodeLocateDeps());
+	return found ? runProblem(process.platform, await tryRun(found)) : null;
+}
+
 /** Speech goes to a service or to a server of the student's own: nothing is set up for it here. */
 function speechElsewhere(plugin: LectureCompanionPlugin): boolean {
 	return plugin.settings.speechProvider === "api" || plugin.settings.remoteWhisperUrl.trim() !== "";
@@ -82,18 +89,19 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 			if (step === "chat") return Promise.race([plugin.ollama.version().then(() => true), new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 4000))]);
 			return (await plugin.ollama.listModels()).some((m) => m.name === s.ollamaModel || m.name === `${s.ollamaModel}:latest`);
 		},
+		problem: async (step) => (step === "whisper" && !elsewhere() ? ((await whisperProblem(plugin))?.text ?? null) : null),
 		installWhisper: async () => {
 			if (process.platform === "win32") {
 				await openWindowsInstaller(plugin, (await machineRecommendation()).hw.gpu.vendor === "nvidia" ? "cuda" : "cpu");
 				return t("setup.doInstaller");
 			}
-			const hint = installHint(process.platform);
+			const hint = installHint(process.platform, process.arch);
 			if (!hint.command) return hint.text;
 			const copied = await navigator.clipboard.writeText(hint.command).then(
 				() => true,
 				() => false,
 			);
-			return t(copied ? "setup.doPaste" : "setup.doRun", { command: hint.command });
+			return t(copied ? "setup.doPaste" : "setup.doRun", { command: copied ? (hint.commandLabel ?? hint.command) : hint.command });
 		},
 		getChatServer: async () => {
 			if (await hasOllama(nodeLocateDeps())) return t("setup.doStartOllama");
@@ -145,9 +153,10 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 	const chatModel = s.ollamaModel === DEFAULT_SETTINGS.ollamaModel && !hasChat ? rec.chatModel : s.ollamaModel;
 	const lines: string[] = [];
 	if (!elsewhere && (await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps())) === null) {
-		const command = installHint(process.platform).command;
+		const hint = installHint(process.platform, process.arch);
 		if (process.platform === "win32") lines.push(t("setup.planWindows", { file: hw.gpu.vendor === "nvidia" ? GPU_BUILD : CPU_BUILD }));
-		else lines.push(command ? t("setup.planCommand", { command }) : t("setup.planManual"));
+		else if (process.platform === "linux" && hint.command) lines.push(t("setup.planLinux", { text: hint.text }));
+		else lines.push(hint.command ? t("setup.planCommand", { command: hint.command }) : t("setup.planManual"));
 	}
 	const entry = findModel(whisperModel);
 	if (!elsewhere && entry && !(await has(whisperModel))) lines.push(t("setup.planModel", { model: entry.id, size: formatBytes(entry.bytes) }));

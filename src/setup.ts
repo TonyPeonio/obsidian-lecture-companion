@@ -10,7 +10,7 @@ import { LMS_LABELS } from "./core/lms";
 import { hostOf } from "./core/whisper/speech-api";
 import { HostedSetupModal } from "./hosted-setup";
 import { SETUP_STEPS, type SetupStep } from "./core/local-setup";
-import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere } from "./whisper-setup";
+import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, whisperProblem } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
 import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
@@ -174,8 +174,9 @@ export class SetupModal extends Modal {
 	private watchWhisper(): void {
 		window.clearInterval(this.watchTimer);
 		this.watchTimer = window.setInterval(() => {
-			void locateWhisperServer(this.plugin.settings.whisperBinaryPath, nodeLocateDeps()).then((found) => {
-				if (!found || this.closed) return;
+			void locateWhisperServer(this.plugin.settings.whisperBinaryPath, nodeLocateDeps()).then(async (found) => {
+				// Also what it needs to start: the student may be installing the runtime at the moment.
+				if (!found || (await whisperProblem(this.plugin)) || this.closed) return;
 				window.clearInterval(this.watchTimer);
 				void this.checkWhisper();
 				this.plugin.servicesChanged();
@@ -226,24 +227,31 @@ export class SetupModal extends Modal {
 		}
 		if (s.remoteWhisperUrl) return this.set("whisper", "ok", `Remote whisper-server: ${s.remoteWhisperUrl}`);
 		const found = await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps());
-		if (found) return this.set("whisper", "ok", t("setup.whisperFound", { path: found }));
-		const hint = installHint(process.platform);
+		const problem = found ? await whisperProblem(this.plugin) : null;
+		if (found && !problem) return this.set("whisper", "ok", t("setup.whisperFound", { path: found }));
+		const hint = installHint(process.platform, process.arch);
 		const { hw } = await machineRecommendation();
 		const actions: { label: string; cta?: boolean; run: () => unknown }[] = [];
+		const fix = problem?.fix;
+		if (fix) actions.push({ label: fix.label, cta: true, run: () => {
+			window.open(fix.url);
+			this.watchWhisper();
+		} });
 		if (process.platform === "win32") {
 			const nvidia = hw.gpu.vendor === "nvidia";
-			actions.push({ label: nvidia ? t("setup.installGpu") : t("setup.installCpu"), cta: true, run: async () => {
+			actions.push({ label: nvidia ? t("setup.installGpu") : t("setup.installCpu"), cta: !fix, run: async () => {
 				if (await installWhisperWindows(this.plugin, nvidia ? "cuda" : "cpu")) this.watchWhisper();
 			} });
 		} else if (hint.command) {
 			const command = hint.command;
-			actions.push({ label: t("setup.copyBrew").replace("brew install whisper-cpp", command), cta: true, run: async () => {
+			actions.push({ label: hint.commandLabel ? t("setup.copyCommand") : t("setup.copyBrew").replace("brew install whisper-cpp", command), cta: true, run: async () => {
 				await navigator.clipboard.writeText(command);
-				new Notice(`Copied: ${command}. Paste it into Terminal.`);
+				new Notice(`Copied ${hint.commandLabel ?? `“${command}”`}. Paste it into a terminal.`);
+				this.watchWhisper();
 			} });
 		}
 		actions.push({ label: t("setup.guide"), run: () => window.open(hint.guideUrl) }, { label: t("setup.detect"), run: () => this.checkWhisper() });
-		this.set("whisper", "missing", `${t("setup.whisperMissing")} ${hint.text}`, actions);
+		this.set("whisper", "missing", problem ? problem.text : `${t("setup.whisperMissing")} ${hint.text}`, actions);
 	}
 
 	private async checkModel(): Promise<void> {

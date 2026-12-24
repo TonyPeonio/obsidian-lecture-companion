@@ -1,6 +1,8 @@
 // Lifecycle of a locally spawned `whisper-server`. Process control, port probing and file
 // checks are injected so this stays Obsidian- and Node-free and unit-testable.
 
+import { runProblem } from "./run-check";
+
 export interface ProcessHandle {
 	pid?: number;
 	kill(): void;
@@ -14,6 +16,8 @@ export interface ServerDeps {
 	probe(url: string): Promise<boolean>;
 	freePort(): Promise<number>;
 	exists(path: string): Promise<boolean>;
+	/** Node's process.platform: what an exit code means depends on it. */
+	platform?: string;
 	/** Injected so tests do not wait; defaults to the window timers. */
 	timers?: Timers;
 }
@@ -210,7 +214,7 @@ export class WhisperServerManager {
 				this.clearIdle();
 				this.setState({
 					status: "error",
-					message: `whisper-server exited (code ${String(exitCode)}). ${this.lastStderrLine()}`.trim(),
+					message: this.whyItEnded(exitCode, `whisper-server exited (code ${String(exitCode)}).`),
 				});
 			}
 		});
@@ -221,7 +225,7 @@ export class WhisperServerManager {
 		const started = Date.now();
 		for (;;) {
 			if (exitCode !== undefined) {
-				throw new WhisperServerError(`whisper-server exited with code ${String(exitCode)} during startup. ${this.lastStderrLine()}`.trim());
+				throw new WhisperServerError(this.whyItEnded(exitCode, `whisper-server exited with code ${String(exitCode)} during startup.`));
 			}
 			if (await this.deps.probe(url)) break;
 			if (Date.now() - started > timeout) {
@@ -247,6 +251,12 @@ export class WhisperServerManager {
 			this.stderrTail.push(line);
 			if (this.stderrTail.length > 50) this.stderrTail.shift();
 		}
+	}
+
+	/** A known reason in words; else what is known, with the last line it printed. */
+	private whyItEnded(code: number | null, otherwise: string): string {
+		const problem = runProblem(this.deps.platform ?? "", { code, output: this.stderrTail.join("\n"), error: this.lastStderrLine() });
+		return problem?.text ?? `${otherwise} ${this.lastStderrLine()}`.trim();
 	}
 
 	private lastStderrLine(): string {

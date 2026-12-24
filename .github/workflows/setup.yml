@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, macos-latest, ubuntu-latest]
+        os: [windows-latest, windows-11-arm, macos-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -54,3 +54,9 @@ jobs:
         run: node .e2e/e2e.cjs
       - name: Time the models the setup recommends
         run: node .e2e/setup-check.cjs speed large-v3-turbo-q5_0 small-q8_0
+      # Last: Windows without Microsoft's Visual C++ runtime, as on many new laptops.
+      - name: Say what is missing without Microsoft's runtime
+        if: runner.os == 'Windows'
+        run: |
+          mv /c/Windows/System32/vcomp140.dll /c/Windows/System32/vcomp140.dll.away
+          node .e2e/setup-check.cjs runtime

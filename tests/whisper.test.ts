@@ -132,7 +132,21 @@ describe("locate", () => {
 		expect(candidatePaths({ ...base, home: "/home/t", platform: "linux", exists: async () => false, which: async () => null })).toContain("/home/t/.local/bin/whisper-server");
 		expect(installHint("win32").command).toBe("scoop install whisper-cpp");
 		expect(installHint("darwin").command).toBe("brew install whisper-cpp");
-		expect(installHint("linux").command).toBeUndefined();
+	});
+
+	it("installs the whole Linux folder, checks it first, and finds it before an older program on the PATH", async () => {
+		const x64 = installHint("linux", "x64").command ?? "";
+		// The program alone does not start: its libraries are beside it. So nothing is copied out of the folder.
+		expect(x64).toMatch(/sha256sum -c && tar -xzf whisper-bin-ubuntu-x64\.tar\.gz/);
+		expect(x64).not.toContain("bin/whisper-server");
+		expect(installHint("linux", "arm64").command).toContain("whisper-bin-ubuntu-arm64.tar.gz");
+		expect(installHint("linux", "riscv64").command).toBeUndefined();
+		const own = "/home/t/.local/share/whisper-bin-ubuntu-x64/whisper-server";
+		const there = new Set(["/home/t/.local/bin/whisper-server", own]);
+		const deps = { ...base, home: "/home/t", platform: "linux", exists: async (p: string) => there.has(p), which: async () => "/home/t/.local/bin/whisper-server" };
+		expect(await locateWhisperServer("", deps)).toBe(own);
+		there.delete(own);
+		expect(await locateWhisperServer("", deps)).toBe("/home/t/.local/bin/whisper-server");
 	});
 });
 
@@ -232,6 +246,26 @@ describe("WhisperServerManager", () => {
 		);
 		await expect(manager.ensureRunning()).rejects.toThrow(/exited with code 1.*failed to load model/);
 		expect(manager.stderrTail).toEqual(["error: failed to load model"]);
+	});
+
+	it("says in words what is missing when Windows cannot start the program", async () => {
+		const manager = new WhisperServerManager(
+			{
+				platform: "win32",
+				spawn: () => {
+					const p = new FakeProcess();
+					queueMicrotask(() => p.exit(3221225781));
+					return p;
+				},
+				probe: async () => false,
+				freePort: async () => 1,
+				exists: async () => true,
+				timers: { setTimeout: (fn) => (queueMicrotask(fn), 0), clearTimeout: () => undefined },
+			},
+			() => ({ binary: "/b", modelPath: "/m", threads: 1, language: "en", idleUnloadMs: 0, pollIntervalMs: 1 }),
+		);
+		await expect(manager.ensureRunning()).rejects.toThrow(/Visual C\+\+ runtime is missing/);
+		expect(manager.state).toMatchObject({ status: "error", message: expect.stringMatching(/Visual C\+\+/) as string });
 	});
 
 	it("spawns nothing once disposed (the plugin unloaded), also when that happens while a start looks for the binary", async () => {

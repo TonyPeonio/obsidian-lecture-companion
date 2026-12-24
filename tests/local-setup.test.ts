@@ -16,7 +16,7 @@ class Computer {
 		say("Downloading: 50% of 1.62 GB");
 		this.there.add("model");
 	};
-	setup = new LocalSetup({
+	deps: LocalSetupDeps = {
 		ready: async (step) => {
 			this.looks++;
 			return this.there.has(step);
@@ -38,7 +38,8 @@ class Computer {
 		},
 		partReady: (step) => this.ready.push(step),
 		ended: (result) => this.ended.push(result),
-	});
+	};
+	setup = new LocalSetup(this.deps);
 
 	states(): string[] {
 		return SETUP_STEPS.map((step) => this.setup.state(step).kind);
@@ -117,6 +118,19 @@ describe("Set it up for me", () => {
 		pc.downloadModel = async () => void pc.there.add("model");
 		await pc.setup.run();
 		expect(pc.ended[1]).toEqual({ speech: true, chat: true });
+	});
+
+	it("a program that is there and does not start is not called done", async () => {
+		const pc = new Computer();
+		for (const step of SETUP_STEPS) pc.there.add(step);
+		let problem: string | null = "Microsoft's Visual C++ runtime is missing";
+		const setup = new LocalSetup({ ...pc.deps, problem: async (step) => (step === "whisper" ? problem : null) });
+		await setup.run();
+		expect(setup.state("whisper")).toEqual({ kind: "failed", reason: problem });
+		expect(pc.ended).toEqual([{ speech: false, chat: true }]);
+		problem = null;
+		await setup.run();
+		expect(setup.state("whisper").kind).toBe("done");
 	});
 
 	it("Stop ends the downloads and the looking, says nothing, and it can be started again", async () => {

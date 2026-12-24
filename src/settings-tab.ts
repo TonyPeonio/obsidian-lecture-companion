@@ -15,7 +15,7 @@ import { describeBattery } from "./core/battery";
 import { lectureCount } from "./core/waiting";
 import { LMS_LABELS, parseLms } from "./core/lms";
 import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
-import { downloadWhisperModel, installWhisperWindows, machineRecommendation } from "./whisper-setup";
+import { downloadWhisperModel, installWhisperWindows, machineRecommendation, whisperProblem } from "./whisper-setup";
 import { HostedSetupModal } from "./hosted-setup";
 import { t, type MessageKey } from "./i18n";
 
@@ -429,12 +429,13 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 		const s = this.s;
 		const local = (): boolean => s.speechProvider === "whisper";
 		const hosted = (): boolean => !local();
-		const hint = installHint(process.platform);
+		const hint = installHint(process.platform, process.arch);
 		let detectResult: HTMLElement | undefined;
 		const detect = async (): Promise<void> => {
 			const found = await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps());
-			detectResult?.setText(found ? `Found: ${found}` : "Not found. Install whisper.cpp (below), then try again.");
-			detectResult?.toggleClass("lc-ok", !!found);
+			const problem = found ? await whisperProblem(this.plugin) : null;
+			detectResult?.setText(problem ? `${problem.text}${problem.fix ? ` ${problem.fix.url}` : ""}` : found ? `Found: ${found}` : "Not found. Install whisper.cpp (below), then try again.");
+			detectResult?.toggleClass("lc-ok", !!found && !problem);
 		};
 		return [
 			{
@@ -517,9 +518,9 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						if (hint.command && process.platform !== "win32") {
 							const command = hint.command;
 							st.addButton((b) =>
-								b.setButtonText(`Copy "${command}"`).onClick(async () => {
+								b.setButtonText(hint.commandLabel ? t("setup.copyCommand") : `Copy "${command}"`).onClick(async () => {
 									await navigator.clipboard.writeText(command);
-									new Notice(`Copied: ${command}${hint.commandNote ? ` (${hint.commandNote})` : ""}`);
+									new Notice(`Copied ${hint.commandLabel ?? `“${command}”`}${hint.commandNote ? ` (${hint.commandNote})` : ""}`);
 								}),
 							);
 						}
