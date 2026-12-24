@@ -13,9 +13,12 @@ type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
 
 async function shot(name: string): Promise<void> {
 	mkdirSync(SHOTS, { recursive: true });
-	// What Obsidian or the test vault's repairs announce is not part of the picture.
+	// What Obsidian or the test vault's repairs announce is not part of the picture. A rule, not a
+	// style on the element: a notice that comes later makes a container of its own.
 	await browser.execute(() => {
-		for (const el of Array.from(document.querySelectorAll<HTMLElement>(".notice-container"))) el.style.display = "none";
+		const rule = document.createElement("style");
+		rule.textContent = ".notice-container { display: none !important; }";
+		document.head.append(rule);
 	});
 	await browser.pause(400); // fonts and transitions
 	await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
@@ -89,7 +92,8 @@ describe("Lecture Companion for the first time", function () {
 						.map((f) => app.vault.read(f)),
 				).then((all) => all.find((text) => text.includes("That is all for today.")) ?? ""),
 			);
-		await browser.waitUntil(async () => (await note()).includes("**[1:05]** That is all for today."), { timeout: 20_000, timeoutMsg: "the transcript is not in the lecture note" });
+		// The first two lines follow each other; the third comes after a pause and has a time of its own.
+		await browser.waitUntil(async () => (await note()).includes("**[0:00]** Today is about graphs. A graph has nodes and edges.\n\n**[1:05]** That is all for today."), { timeout: 20_000, timeoutMsg: "the transcript is not in the lecture note" });
 		await browser.waitUntil(async () => (await note()).includes("youtube.com/watch?v=abc"), { timeout: 10_000, timeoutMsg: "the note does not have the video's address" });
 	});
 
@@ -121,13 +125,18 @@ describe("Lecture Companion for the first time", function () {
 		await openPanel();
 		await browser.executeObsidian(({ app }) => {
 			type Segment = { start: number; end: number; text: string };
-			type Live = Plugin & { session: { course: string; status: string; segments: Segment[]; segmentListeners: Set<(s: Segment[]) => void>; emit(): void } };
+			type Live = Plugin & { server: { state: { status: string } }; session: { course: string; status: string; segments: Segment[]; segmentListeners: Set<(s: Segment[]) => void>; emit(): void } };
 			const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Live;
 			const said: Segment[] = [
 				{ start: 0, end: 38, text: "Good morning everyone. Today is about binary search, which is how you find things fast in sorted data." },
 				{ start: 41, end: 110, text: "Let's start with linear search. You check every element in turn until you find the target." },
 				{ start: 118, end: 180, text: "Now the idea of binary search. You compare the target with the middle element." },
 			];
+			// The picture is of a computer that is set up; this one has no Whisper.
+			plugin.server.state = { status: "ready" };
+			document.querySelector(".lc-root .lc-setup-hint")?.classList.add("is-hidden");
+			const course = document.querySelector<HTMLInputElement>(".lc-root .lc-course");
+			if (course) course.value = "Sample course";
 			plugin.session.course = "Sample course";
 			plugin.session.status = "recording";
 			plugin.session.segments.push(...said);
@@ -135,7 +144,10 @@ describe("Lecture Companion for the first time", function () {
 			plugin.session.emit();
 			plugin.refreshViews();
 			(app.workspace.leftSplit as unknown as { collapse(): void }).collapse();
+			const note = app.vault.getMarkdownFiles().find((f) => f.path.startsWith("Courses/Sample course/") && /\d{4}-\d{2}-\d{2}/.test(f.name));
+			if (note) void app.workspace.openLinkText(`${note.path}#Summary`, note.path);
 		});
+		await browser.pause(3000); // the heading that was jumped to is highlighted for a moment
 		await (await browser.$(".lc-root .lc-transcript")).waitForDisplayed({ timeout: 10_000 });
 		expect(await (await browser.$("//*[contains(@class, 'lc-btn-label') and contains(., 'Stop')]")).isDisplayed()).toBe(true);
 		await shot("panel");

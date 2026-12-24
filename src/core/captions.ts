@@ -68,6 +68,9 @@ function cueBlocks(lines: string[], time: RegExp): Cue[] {
 /** "3 seconds", "1 minute, 5 seconds": what YouTube's panel copies beside each time for screen readers. */
 const SPOKEN_TIME = /^(?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+$/i;
 
+/** The longest a line can take to say, in seconds: a very slow speaker, and a breath. */
+const longestSaid = (text: string): number => 5 + text.split(/\s+/).filter(Boolean).length * 0.6;
+
 /** Lines that begin with, or consist of, a time: `0:00` then the words, or `0:00 the words`. */
 function pastedLines(lines: string[]): Cue[] {
 	const cues: Cue[] = [];
@@ -83,7 +86,9 @@ function pastedLines(lines: string[]): Cue[] {
 		const last = cues[cues.length - 1];
 		if (last) last.text = `${last.text} ${cleanCue(line)}`.trim();
 	}
-	cues.forEach((c, i) => (c.end = Math.max(c.start, cues[i + 1]?.start ?? c.start + 5)));
+	// No end is given. The next line's time is one only when the words can fill the time until then:
+	// after a pause they would otherwise run on into the next paragraph, which has a time of its own.
+	cues.forEach((c, i) => (c.end = Math.max(c.start, Math.min(cues[i + 1]?.start ?? c.start + 5, c.start + longestSaid(c.text)))));
 	return cues;
 }
 

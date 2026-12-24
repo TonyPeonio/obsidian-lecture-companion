@@ -3,9 +3,9 @@
 import { type App, Modal } from "obsidian";
 import { downloadModel, findModel, formatBytes, isModelInstalled, modelUrl, type ModelEntry } from "./core/whisper/models";
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
-import { LocalSetup } from "./core/local-setup";
+import { hasOllama, LocalSetup } from "./core/local-setup";
 import { INSTALL_SCRIPT_WINDOWS, installerArgs, type WhisperBuild } from "./core/whisper/installer";
-import { nodeDownloadDeps, nodeLocateDeps, runWindowsInstaller, which } from "./node/deps";
+import { nodeDownloadDeps, nodeLocateDeps, runWindowsInstaller } from "./node/deps";
 import { recommendModels, type HardwareInfo, type Recommendation } from "./core/hardware";
 import { defaultThreads, detectGpu, ramGb } from "./node/deps";
 import { LcNotice as Notice, logError } from "./report-modal";
@@ -92,7 +92,7 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 			return t(copied ? "setup.doPaste" : "setup.doRun", { command: hint.command });
 		},
 		getChatServer: async () => {
-			if (await which("ollama")) return t("setup.doStartOllama");
+			if (await hasOllama(nodeLocateDeps())) return t("setup.doStartOllama");
 			window.open("https://ollama.com/download");
 			return t("setup.doOllama");
 		},

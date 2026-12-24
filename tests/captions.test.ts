@@ -49,7 +49,8 @@ describe("captions", () => {
 		const own = "0:00\nwelcome back\n0:04\n4 seconds\ntoday is about graphs\n1:02:03\nthat is all";
 		expect(parseCaptions(own)?.segments).toEqual([
 			{ start: 0, end: 4, text: "welcome back" },
-			{ start: 4, end: 3723, text: "today is about graphs" },
+			// Four words do not last an hour: the line ends, and what follows gets a time of its own.
+			{ start: 4, end: 11.4, text: "today is about graphs" },
 			{ start: 3723, end: 3728, text: "that is all" },
 		]);
 		expect(parseCaptions("0:00 welcome back\n0:04 [Music]\n0:09 graphs")?.segments.map((s) => s.text)).toEqual(["welcome back", "graphs"]);

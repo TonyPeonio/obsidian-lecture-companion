@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { abortError } from "../src/core/abort";
-import { LocalSetup, LOOK_EVERY_MS, LOOK_FOR_MS, SETUP_STEPS, type LocalSetupDeps, type SetupStep } from "../src/core/local-setup";
+import { hasOllama, LocalSetup, LOOK_EVERY_MS, LOOK_FOR_MS, SETUP_STEPS, type LocalSetupDeps, type SetupStep } from "../src/core/local-setup";
 
 /** A computer on which parts appear when the test says so. */
 class Computer {
@@ -44,6 +44,19 @@ class Computer {
 		return SETUP_STEPS.map((step) => this.setup.state(step).kind);
 	}
 }
+
+describe("whether Ollama is installed", () => {
+	const on = (platform: string, there: string, path: string | null = null): Promise<boolean> =>
+		hasOllama({ platform, home: "/Users/j/", env: { LOCALAPPDATA: "C:\\Users\\j\\AppData\\Local" }, exists: async (p) => p === there, which: async () => path });
+
+	it("finds it on the PATH and in the usual places", async () => {
+		expect(await on("linux", "", "/usr/bin/ollama")).toBe(true);
+		expect(await on("darwin", "/Applications/Ollama.app")).toBe(true);
+		expect(await on("darwin", "/Users/j/Applications/Ollama.app")).toBe(true);
+		expect(await on("win32", "C:\\Users\\j\\AppData\\Local\\Programs\\Ollama\\ollama.exe")).toBe(true);
+		expect(await on("darwin", "/somewhere/else")).toBe(false);
+	});
+});
 
 describe("Set it up for me", () => {
 	it("gets what is missing, sees the installed programs by itself, and pulls the chat model once Ollama runs", async () => {

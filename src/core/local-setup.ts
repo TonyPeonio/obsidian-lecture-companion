@@ -4,6 +4,7 @@
 // It belongs to the plugin, not to the dialog: closing the dialog cancels no download.
 
 import { abortError, isAbortError } from "./abort";
+import type { LocateDeps } from "./whisper/locate";
 
 export type SetupStep = "whisper" | "model" | "chat" | "chatModel";
 export const SETUP_STEPS: readonly SetupStep[] = ["whisper", "model", "chat", "chatModel"];
@@ -33,6 +34,21 @@ export interface LocalSetupDeps {
 	/** Everything has been tried: whether speech and summaries work now. */
 	ended?(result: { speech: boolean; chat: boolean }): void;
 	log?(message: string): void;
+}
+
+/**
+ * Whether Ollama is on this computer, running or not. Its usual places are looked at as well: an
+ * app started from the Dock does not have the shell's PATH.
+ */
+export async function hasOllama(deps: LocateDeps): Promise<boolean> {
+	if (await deps.which("ollama")) return true;
+	const home = deps.home.replace(/[\\/]+$/, "");
+	const places =
+		deps.platform === "win32"
+			? [`${deps.env.LOCALAPPDATA ?? `${home}\\AppData\\Local`}\\Programs\\Ollama\\ollama.exe`]
+			: ["/Applications/Ollama.app", `${home}/Applications/Ollama.app`, "/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/usr/bin/ollama"];
+	for (const place of places) if (await deps.exists(place)) return true;
+	return false;
 }
 
 /** How often a program the student is installing is looked for, and for how long. */
