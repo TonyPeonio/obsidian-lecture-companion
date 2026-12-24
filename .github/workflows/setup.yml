@@ -53,7 +53,7 @@ jobs:
       - name: Transcribe a lecture with it
         run: node .e2e/e2e.cjs
       - name: Time the models the setup recommends
-        run: node .e2e/setup-check.cjs speed large-v3-turbo-q5_0 large-v3-turbo-q8_0 large-v3-turbo small-q8_0
+        run: node .e2e/setup-check.cjs speed large-v3-turbo-q5_0 large-v3-turbo-q8_0 small-q8_0
       # Last: Windows without Microsoft's Visual C++ runtime, as where no other program has brought it.
       - name: Say what is missing without Microsoft's runtime
         if: runner.os == 'Windows'

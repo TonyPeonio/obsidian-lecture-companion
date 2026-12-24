@@ -26,6 +26,8 @@ describe("whisper client", () => {
 		expect(body).toContain('name="file"; filename="audio.wav"');
 		expect(body).toContain("Content-Type: audio/wav");
 		expect(body).toContain('name="response_format"\r\n\r\nverbose_json');
+		// Without it the server reads the sound in twice.
+		expect(body).toContain('name="no_language_probabilities"\r\n\r\ntrue');
 		expect(body).toContain('name="prompt"\r\n\r\nprevious text');
 		expect(body).toContain('name="language"\r\n\r\nen');
 		expect(body).toContain("RIFF");

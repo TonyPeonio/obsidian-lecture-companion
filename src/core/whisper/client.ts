@@ -46,6 +46,9 @@ export async function transcribeWav(
 		temperature: String(opts.temperature ?? 0),
 		temperature_inc: "0.2",
 		response_format: "verbose_json",
+		// Without this, whisper-server reads the sound in a second time after every request, only to
+		// list how likely each language is: twice the time on a processor. Older servers ignore it.
+		no_language_probabilities: "true",
 	};
 	if (opts.prompt) fields.prompt = opts.prompt;
 	if (opts.language) fields.language = opts.language;

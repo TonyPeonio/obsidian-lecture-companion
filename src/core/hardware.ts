@@ -55,12 +55,10 @@ export function recommendModels(hw: HardwareInfo): Recommendation {
 		} else if (hw.cpuCores >= 8) {
 			whisperModel = "large-v3-turbo";
 			whisperWhy = `${hw.cpuCores} CPU cores keep up with the large turbo model live.`;
-		} else if (hw.cpuCores >= 6) {
-			whisperModel = "large-v3-turbo-q8_0";
-			whisperWhy = `${hw.cpuCores} CPU cores: the 8-bit large turbo model keeps up with nearly the same accuracy.`;
 		} else if (hw.cpuCores >= 4) {
-			whisperModel = "large-v3-turbo-q5_0";
-			whisperWhy = `${hw.cpuCores} CPU cores: the 5-bit large turbo model is the fastest large variant.`;
+			// The 5-bit one was suggested for 4 cores until 0.9.1; measured, it takes 1.4 times as long as the 8-bit one.
+			whisperModel = "large-v3-turbo-q8_0";
+			whisperWhy = `${hw.cpuCores} CPU cores: the 8-bit large turbo model is the quickest large one, with nearly the same accuracy.`;
 		} else {
 			whisperModel = "small-q8_0";
 			whisperWhy = `${hw.cpuCores} CPU cores: a small model keeps up live (more mistakes on technical terms; transcribing a recording afterwards can use a larger one).`;

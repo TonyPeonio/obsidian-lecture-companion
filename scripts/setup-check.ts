@@ -15,6 +15,8 @@ import { recommendModels } from "../src/core/hardware";
 import { installerArgs, INSTALL_SCRIPT_WINDOWS } from "../src/core/whisper/installer";
 import { installHint, locateWhisperServer } from "../src/core/whisper/locate";
 import { downloadModel, findModel } from "../src/core/whisper/models";
+import type { HttpRequest } from "../src/core/http";
+import { transcribeWav } from "../src/core/whisper/client";
 import { runProblem } from "../src/core/whisper/run-check";
 import { keepsUp, testClip } from "../src/core/whisper/speed";
 import { WhisperServerManager } from "../src/core/whisper/server";
@@ -92,7 +94,7 @@ async function speed(ids: string[]): Promise<void> {
 	const wav = readFileSync(FIXTURE);
 	const seconds = (wav.length - 44) / 32000;
 	const gpu = await detectGpu();
-	const rec = recommendModels({ platform: process.platform, arch: process.arch, cpuCores: defaultThreads(), ramGb: ramGb(), gpu });
+	const rec = recommendModels({ platform: process.platform, arch: process.arch, cpuCores: defaultThreads(), logicalCpus: cpuCount(), ramGb: ramGb(), gpu });
 	note(`- ${process.platform} ${process.arch}, ${cpuCount()} logical CPUs (${os.cpus()[0]?.model.trim() ?? "?"}), ${ramGb().toFixed(0)} GB, ${defaultThreads()} threads; recommended: ${rec.whisperModel}`);
 	for (const id of ids) {
 		const modelPath = await model(id);
@@ -101,25 +103,32 @@ async function speed(ids: string[]): Promise<void> {
 			() => ({ binary, modelPath, threads: defaultThreads(), language: "en", idleUnloadMs: 0, startupTimeoutMs: 180_000 }),
 		);
 		const url = await server.ensureRunning();
-		/** The seconds one request takes, sent as the plugin sends it. */
-		const time = async (audio: BlobPart): Promise<number> => {
-			const form = new FormData();
-			form.append("temperature", "0");
-			form.append("temperature_inc", "0.2");
-			form.append("response_format", "verbose_json");
-			form.append("language", "en");
-			form.append("file", new Blob([audio], { type: "audio/wav" }), "audio.wav");
+		/** One request with the plugin's own code: its seconds and what came back. `plain`: as sent up to 0.9.1. */
+		const time = async (audio: ArrayBuffer, plain = false): Promise<{ sec: number; said: string }> => {
+			const http: HttpRequest = async (req) => {
+				let body = req.body as ArrayBuffer;
+				if (plain) {
+					const text = Buffer.from(body).toString("latin1");
+					const without = text.replace("no_language_probabilities", "unknown_field_of_0_9_1___");
+					if (without === text) fail("the plugin no longer sends the field that is compared here");
+					body = new Uint8Array(Buffer.from(without, "latin1")).buffer;
+				}
+				const res = await fetch(req.url, { method: req.method, body, headers: { "Content-Type": req.contentType ?? "" } });
+				return { status: res.status, headers: {}, text: await res.text(), arrayBuffer: new ArrayBuffer(0) };
+			};
 			const began = Date.now();
-			const res = await fetch(`${url}/inference`, { method: "POST", body: form });
-			if (!res.ok) fail(`${id}: HTTP ${String(res.status)}`);
-			await res.text();
-			return (Date.now() - began) / 1000;
+			const result = await transcribeWav(http, url, audio, { language: "en" });
+			return { sec: (Date.now() - began) / 1000, said: JSON.stringify(result.segments) };
 		};
 		// The setup's own test is a few seconds of noise; the lecture shows whether it tells the truth.
 		const first = await time(testClip());
-		const test = Math.min(first, await time(testClip()));
-		const lecture = await time(wav);
+		const test = Math.min(first.sec, (await time(testClip())).sec);
+		const audio = new Uint8Array(wav).buffer;
+		const { sec: lecture, said } = await time(audio);
+		const before = await time(audio, true);
 		server.stop();
+		note(`- ${id}: with the language list of 0.9.1 ${before.sec.toFixed(1)} s, without ${lecture.toFixed(1)} s; the same text and times: ${before.said === said ? "yes" : "NO"}`);
+		if (before.said !== said) console.log(`${before.said}\n${said}`);
 		note(`- ${id}: ${lecture.toFixed(1)} s for ${seconds.toFixed(0)} s of speech; the setup's test says ${test.toFixed(1)} s (${keepsUp(test) ? "keeps up" : "too slow for live"})`);
 	}
 }

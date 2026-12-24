@@ -16,7 +16,7 @@ const W = "ggerganov/whisper.cpp";
 export const WHISPER_MODELS: ModelEntry[] = [
 	{ id: "large-v3-turbo", file: "ggml-large-v3-turbo.bin", repo: W, bytes: 1624555275, sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", note: "Best accuracy that still keeps up live on a fast laptop CPU (1.5 GB)" },
 	{ id: "large-v3-turbo-q8_0", file: "ggml-large-v3-turbo-q8_0.bin", repo: W, bytes: 874188075, sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1", note: "Same model, 8-bit: faster, almost identical accuracy (830 MB)" },
-	{ id: "large-v3-turbo-q5_0", file: "ggml-large-v3-turbo-q5_0.bin", repo: W, bytes: 574041195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", note: "Same model, 5-bit: fastest large variant (550 MB)" },
+	{ id: "large-v3-turbo-q5_0", file: "ggml-large-v3-turbo-q5_0.bin", repo: W, bytes: 574041195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", note: "Same model, 5-bit: the smallest download; on most processors slower than the 8-bit one (550 MB)" },
 	{ id: "medium", file: "ggml-medium.bin", repo: W, bytes: 1533763059, sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208", note: "Accurate but slower than large-v3-turbo on CPU (1.5 GB)" },
 	{ id: "medium-q8_0", file: "ggml-medium-q8_0.bin", repo: W, bytes: 823369779, sha256: "42a1ffcbe4167d224232443396968db4d02d4e8e87e213d3ee2e03095dea6502", note: "Medium, 8-bit (790 MB)" },
 	{ id: "medium.en", file: "ggml-medium.en.bin", repo: W, bytes: 1533774781, sha256: "cc37e93478338ec7700281a7ac30a10128929eb8f427dda2e865faa8f6da4356", note: "Medium, English only (1.5 GB)" },

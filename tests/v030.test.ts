@@ -34,11 +34,11 @@ describe("model recommendations", () => {
 	it("scales with CPU cores without a GPU", () => {
 		expect(recommendModels(base).whisperModel).toBe("large-v3-turbo");
 		expect(recommendModels({ ...base, cpuCores: 6 }).whisperModel).toBe("large-v3-turbo-q8_0");
-		expect(recommendModels({ ...base, cpuCores: 4 }).whisperModel).toBe("large-v3-turbo-q5_0");
+		expect(recommendModels({ ...base, cpuCores: 4 }).whisperModel).toBe("large-v3-turbo-q8_0");
 		expect(recommendModels({ ...base, cpuCores: 2, ramGb: 8 }).whisperModel).toBe("small-q8_0");
 		// Four logical CPUs are two cores: measured, the large models take longer than the speech. Eight are four cores.
 		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 4 }).whisperModel).toBe("small-q8_0");
-		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 8 }).whisperModel).toBe("large-v3-turbo-q5_0");
+		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 8 }).whisperModel).toBe("large-v3-turbo-q8_0");
 		expect(recommendModels({ ...base, cpuCores: 4, logicalCpus: 4, gpu: { vendor: "nvidia", vramGb: 6 } }).whisperModel).toBe("large-v3-turbo");
 		expect(recommendModels({ ...base, ramGb: 12 }).chatModel).toBe("qwen3.5:4b");
 	});
