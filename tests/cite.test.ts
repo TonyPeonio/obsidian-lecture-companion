@@ -36,6 +36,7 @@ describe("times for the points of a summary that has none", () => {
 		for (const text of [
 			"- **Topological sort** — orders the vertices of an acyclic graph.",
 			"- Bellman-Ford relaxes every edge. [1:45]",
+			"- Bellman-Ford relaxes every edge. [2:10]",
 			"- The professor recommends a book on cooking [0:52]",
 			"- Bellman-Ford handles negative edges\n  - it relaxes every edge [1:40]",
 			"### Questions to review\n1. How often does Bellman-Ford relax every edge?",

@@ -3,10 +3,10 @@
 // and 0 of 46 points). The transcript says when everything was said, so the paragraph a point comes
 // from is found by its words: no second request, and no time that is not in the transcript. A point
 // no paragraph stands out for stays without one. The next larger models cite, and now and then the
-// wrong paragraph (qwen3.5:4b: 24 of 132 on lectures of 50 minutes, 11 of 184 on short ones); a time
+// wrong paragraph (qwen3.5:4b: 23 of 316 times in six summaries); a time
 // where nothing of the point was said is corrected the same way. Pure.
 
-import { checkCitation, cleanSentence, contentWords, extractCitations, parseTranscriptLines, wordsMatch } from "./faithfulness";
+import { checkCitation, cleanSentence, contentWords, extractCitations, parseTranscriptLines, sharesContentWord, wordsMatch, type Citation } from "./faithfulness";
 import { formatTimestamp } from "./notes";
 import { indentOf } from "./sectioned";
 
@@ -76,6 +76,11 @@ export function citeFromTranscript(summary: string, transcript: string): CitedSu
 		const said = named.length > 0 ? bestOf((i) => named.every((at) => at.has(i))) : -1;
 		return said >= 0 && (words[said] ?? 0) >= MIN_WORDS ? (paragraphs[said]?.sec ?? null) : null;
 	};
+	/** Nothing of the point is said around the time, nor in the paragraph the time falls into. */
+	const isWrong = (c: Citation): boolean => {
+		const during = paragraphs.reduce<string>((text, p) => (p.sec <= c.sec ? p.text : text), "");
+		return !checkCitation(c, paragraphs).supported && !sharesContentWord(c.sentence, during);
+	};
 	let added = 0;
 	let corrected = 0;
 	let skip = false;
@@ -88,7 +93,7 @@ export function citeFromTranscript(summary: string, transcript: string): CitedSu
 		while (end < lines.length && (lines[end] ?? "").trim() && indentOf(lines[end] ?? "") > indentOf(line) && !HEADING.test(lines[end] ?? "")) end++;
 		const point = lines.slice(i, end);
 		const cited = extractCitations(point.join("\n"));
-		const wrong = cited.length === 1 && cited[0] && !checkCitation(cited[0], paragraphs).supported ? cited[0].raw : null;
+		const wrong = cited.length === 1 && cited[0] && isWrong(cited[0]) ? cited[0].raw : null;
 		if (cited.length === 0 || wrong) {
 			const sec = timeOf(point.map(cleanSentence).join(" "), TERM.exec(line)?.[1] ?? "");
 			if (sec !== null && wrong) {
