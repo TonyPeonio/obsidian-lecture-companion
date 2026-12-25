@@ -149,7 +149,8 @@ describe("Lecture Companion in Obsidian's language", function () {
 			expect(idle).toContain(words["panel.transcriptPlaceholder"]);
 			await browser.execute(() => document.querySelector<HTMLElement>(".lc-root button[aria-haspopup='menu']")?.click());
 			await fits(".menu", "menu");
-			expect(await press(".menu .menu-item-title", words["panel.captions"])).toBe(true);
+			// A menu wants the mouse, not a click made by a script.
+			await (await browser.$(`//div[contains(@class, 'menu-item') and contains(., "${words["panel.captions"]}")]`)).click();
 			const captions = await fits(".modal", "captions");
 			expect(captions).toContain(words["captions.go"]);
 			await closeModals();
