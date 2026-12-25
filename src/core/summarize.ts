@@ -3,7 +3,7 @@ import { languageOf } from "./language";
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { formatTimestamp, sectionBody } from "./notes";
-import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withThousands, type TranscriptPart } from "./sectioned";
+import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withListMarks, withThousands, type TranscriptPart } from "./sectioned";
 import { hasButtonMarks, hasQuestions, hasTypedNotes, typedNoteOfLine } from "./transcript";
 
 /**
@@ -431,7 +431,7 @@ One plain sentence (at most 25 words) saying what this lecture covered, from its
  * left out; an answer without headings is taken as the sentence.
  */
 export function assembleSummary(written: string, body: string, kind: "lecture" | "meeting"): string {
-	const answer = stripOuterFence(written);
+	const answer = withListMarks(stripOuterFence(written));
 	const given = answer.split(/^\s*#{1,6}\s+/m).slice(1);
 	const asked = ["In one sentence", kind === "meeting" ? "Overview" : "Questions to review"];
 	const section = (heading: string): string => {
@@ -677,9 +677,9 @@ export async function summarizeLectureDetailed(
 	return { text: withNote(assembleSummary(written, body, kind), omissions), calls, parts: count, omissions, partNotes, askedAgain };
 }
 
-/** The model's timestamps in the form the plugin reads, and a time for the points it gave none or a wrong one. */
+/** The model's timestamps in the form the plugin reads, points as lists, and a time for the points it gave none or a wrong one. */
 export function withTimes(text: string, transcript: string): string {
-	return citeFromTranscript(normalizeCitations(text, transcript), transcript).text;
+	return citeFromTranscript(withListMarks(normalizeCitations(text, transcript)), transcript).text;
 }
 
 /** `summarizeLectureDetailed`, returning only the summary text. */

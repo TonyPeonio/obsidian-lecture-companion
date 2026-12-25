@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { checkSummary } from "../src/core/faithfulness";
 import { formatTimestamp } from "../src/core/notes";
 import type { ChatClient, ChatRequest } from "../src/core/ollama";
-import { betterNotes, contextBudgetChars, judgeNotes, LEFT_OUT_HEADING, leftOutNote, mergePartNotes, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, splitLongParagraph, splitTranscript, stripOuterFence, termKey, trimNotesToBudget, withThousands } from "../src/core/sectioned";
+import { betterNotes, contextBudgetChars, judgeNotes, LEFT_OUT_HEADING, leftOutNote, mergePartNotes, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, splitLongParagraph, splitTranscript, stripOuterFence, termKey, trimNotesToBudget, withThousands, withListMarks } from "../src/core/sectioned";
+import { deadlineBullets } from "../src/core/deadlines";
 import { assembleSummary, buildMergeMessages, buildPartMessages, buildPartRetryMessages, buildSummaryMessages, partReminder, planSummary, progressLabel, summarizeLecture, summarizeLectureDetailed, type SummaryInput, type SummaryProgress } from "../src/core/summarize";
 
 /** A transcript with one paragraph every `everySec` seconds, about 290 characters each (15 characters per second at 20 s). */
@@ -164,6 +165,15 @@ describe("mergePartNotes and assembleSummary", () => {
 		expect(assembleSummary("### In one sentence\nS.\n### Questions to review\n- Q?", body, "lecture")).toBe("### In one sentence\nS.\n\n### Key points\n- a [0:00]\n\n### Questions to review\n- Q?");
 		expect(assembleSummary("Just a sentence.", body, "lecture")).toBe("### In one sentence\nJust a sentence.\n\n### Key points\n- a [0:00]");
 		expect(assembleSummary("", body, "lecture")).toBe(body);
+		// Written in German, the headings too: the two sections are taken in the order they were asked for.
+		const german = "### In one sentence\nEin Satz.\n\n### Key points\n- a [0:00]\n\n### Questions to review\n- Was ist a?";
+		expect(assembleSummary("### In einem Satz\nEin Satz.\n\n### Fragen zur Wiederholung\n- Was ist a?", body, "lecture")).toBe(german);
+		expect(assembleSummary("### In one sentence\nEin Satz.\n\n### Fragen zur Wiederholung\n- Was ist a?", body, "lecture")).toBe(german);
+		expect(assembleSummary("```markdown\n### In one sentence\nEin Satz.\n\n### Questions to review\n- Was ist a?\n```", body, "lecture")).toBe(german);
+		// Questions without list marks: nothing reads them, flashcards neither.
+		expect(assembleSummary("### In one sentence\nEin Satz.\n### Questions to review\nWas ist a?\nUnd b?", body, "lecture")).toMatch(/### Questions to review\n- Was ist a\?\n- Und b\?$/);
+		// Another number of sections than two: nobody knows which is which.
+		expect(assembleSummary("### Eins\nA.\n### Zwei\nB.\n### Drei\nC.", body, "lecture")).toBe(body);
 		expect(assembleSummary("### In one sentence\nS.\n### Overview\nO.\n### Questions to review\n- Q?", "### Discussion\n- d [0:00]", "meeting")).toBe("### In one sentence\nS.\n\n### Overview\nO.\n\n### Discussion\n- d [0:00]");
 	});
 });
@@ -666,5 +676,25 @@ describe("planSummary, slides left out for a short transcript", () => {
 		expect(result.text).toBe(`### In one sentence\nHeaps.\n\n${LEFT_OUT_HEADING}\n- ${plan.omissions[0] ?? ""}`);
 		// A deck within the limit is given whole and nothing is noted.
 		expect(planSummary({ ...BASE, transcript, slideText: deck.slice(0, cap - 10) }, CFG.numCtx).omissions).toEqual([]);
+	});
+});
+
+describe("withListMarks", () => {
+	it("makes a list of points that were written as plain lines, so that deadlines are found", () => {
+		const text = "### In one sentence\nEin Satz.\n\n### Announcements and deadlines\nLesen Sie Kapitel 17 [2:50].\nDas Übungsblatt 5 ist bis Freitag abzugeben [1:02:50]";
+		expect(withListMarks(text)).toBe("### In one sentence\nEin Satz.\n\n### Announcements and deadlines\n- Lesen Sie Kapitel 17 [2:50].\n- Das Übungsblatt 5 ist bis Freitag abzugeben [1:02:50]");
+		expect(deadlineBullets(withListMarks(text))).toHaveLength(2);
+	});
+
+	it("leaves alone what is a list already, no point, or no section", () => {
+		for (const text of [
+			"### Key points\n- a [0:00]\nwrapped onto the next line [0:10]",
+			"### Key points\n1. a [0:00]",
+			"### Announcements and deadlines\nKeine Informationen zu Hausaufgaben oder Prüfungen.",
+			"### In one sentence\nWhat is a cell? [0:00]",
+			"What is a cell?",
+			"### Key points\n> quoted [0:00]\n| a | b? |",
+			"",
+		]) expect(withListMarks(text)).toBe(text);
 	});
 });

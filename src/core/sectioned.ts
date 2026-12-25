@@ -187,6 +187,26 @@ export function stripOuterFence(text: string): string {
 	return inner.join("\n").trim();
 }
 
+/** What is a point though it has no list mark: a line that ends with a time, or with a question mark. */
+const POINT = /(?:\[\d{1,2}:\d{2}(?::\d{2})?\]\s*[.。]?|[?？؟])\s*$/;
+
+/**
+ * Gives the points of a section their list marks where the model wrote them as plain lines (gemma4:e4b
+ * the review questions of a long lecture; qwen3.5:4b everything about one in German). Deadlines and
+ * flashcards are read from lists, and Obsidian shows lines without marks as one block of text. A section
+ * with any list in it stays as it is, and so does a line that is no point ("No deadlines were mentioned.").
+ */
+export function withListMarks(text: string): string {
+	return text
+		.split(/^(?=[ \t]*#{1,6}\s)/m)
+		.map((section) => {
+			const [heading = "", ...lines] = section.split("\n");
+			if (!/^\s*#{1,6}\s/.test(heading) || /^[\s#]*(?:in one sentence|overview)\b/i.test(heading) || lines.some((l) => BULLET.test(l))) return section;
+			return [heading, ...lines.map((l) => (POINT.test(l) && !/^\s*[>|`]/.test(l) ? `- ${l.trim()}` : l))].join("\n");
+		})
+		.join("");
+}
+
 // ------------------------------------------------------------ judging the notes on a part
 
 /** A citation in the form the note view and the citation checker read: [m:ss], [mm:ss] or [h:mm:ss]. */
