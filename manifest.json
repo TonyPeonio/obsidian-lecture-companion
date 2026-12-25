@@ -1,7 +1,7 @@
 {
 	"id": "lecture-companion",
 	"name": "Lecture Companion",
-	"version": "0.11.2",
+	"version": "0.11.3",
 	"minAppVersion": "1.8.7",
 	"description": "Record lectures and watch the transcript appear live, then get a summary with clickable timestamps, matched slides, deadlines and flashcards. Runs fully on your computer, or with your own API key.",
 	"author": "Tony Peonio",

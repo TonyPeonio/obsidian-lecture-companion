@@ -15,6 +15,17 @@ Lecture Companion → *Where speech is transcribed*.
 | Your audio and transcripts | Stay on your computer | Are sent to the service you choose |
 | Speed | Depends on the computer: good on Apple silicon and NVIDIA cards, fine on most recent laptops | Does not depend on the computer |
 
+## The language of your lectures
+
+The first question in the setup checklist is which language your lectures are in. Whisper is told it
+with every request, on your computer and at a service, so choose it before the first lecture. It is English
+until you change it. For lectures in more than one language there is **Several languages**: Whisper
+then recognizes the language of each stretch of speech. You can change the answer at any time, in the
+checklist or in the settings (*Language*, where it is a code such as `de`, or `auto` for several).
+
+The Whisper models whose name ends in `.en` know English only. If you use one and choose another
+language, the checklist offers a model that knows it.
+
 ## With an API key
 
 1. Run **Setup checklist** (or open Settings → Lecture Companion) and press **Set up with a key**.

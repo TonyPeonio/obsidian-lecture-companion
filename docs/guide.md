@@ -169,7 +169,8 @@ to set it up, [Installing](install.md).
 
 ## First run
 
-Open the panel (microphone in the ribbon). The **setup checklist** opens once and shows, live,
+Open the panel (microphone in the ribbon). The **setup checklist** opens once. It asks which language
+your lectures are in, which is what speech is then written down in, and shows, live,
 what is installed and what is missing. **Set it up for me** gets all of it after one question that
 names every download: it opens the whisper.cpp installer (Windows) or copies the command for
 Terminal (macOS), downloads the Whisper model, and has Ollama download the chat model. It sees by
@@ -673,8 +674,8 @@ another matter; the larger ones do better.
 
 The section headings (*Key points*, *Announcements and deadlines* …) stay in English in every language:
 the course TODO list, flashcards and the course note find the parts of a summary by them. The speech
-model has a setting of its own (**Language**, `en` unless you change it): set it to the lecture's
-language or to `auto`, or the transcript itself is wrong.
+model has to be told the language too, or the transcript itself is wrong. The setup checklist
+[asks for it](install.md#the-language-of-your-lectures); it is English until you answer.
 
 ### Where the times come from
 

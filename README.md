@@ -38,8 +38,8 @@ set anything up, run the command **Try a sample lecture**.
 ## Get started
 
 1. In Obsidian: Settings → Community plugins → Browse → **Lecture Companion** → Install → Enable.
-2. Click the microphone in the ribbon. The setup checklist opens the first time. Press **Set it up for
-   me** (this computer) or **Set up with a key** (a service):
+2. Click the microphone in the ribbon. The setup checklist opens the first time. Choose the language
+   your lectures are in, and press **Set it up for me** (this computer) or **Set up with a key** (a service):
 
 | | On this computer | With an API key |
 |---|---|---|

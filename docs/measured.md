@@ -231,3 +231,41 @@ What this does not say: the lectures are written, not spoken, so nothing about r
 languages. The summaries were counted, and a few in each model's output read; `qwen3.5:2b` wrote some odd
 words and one wrong result in Polish. The other 24 languages the plugin recognizes are tested for being recognized
 in about fifty words, not with a chat model.
+
+## The language Whisper is told (0.11.3)
+
+`.github/workflows/speech-language.yml` (by hand) has the same eight lectures read aloud by the voices of macOS and
+transcribed with the plugin's own code, on Linux without a graphics card: with `small-q8_0` for about two minutes
+each, with `large-v3-turbo-q8_0` for 25 to 44 seconds of four of them. Whisper was told the right language, told English
+(the setting until 0.11.2, unless it was changed), and left to recognize the language (`auto`, *Several languages*
+in the setup).
+
+Words that are wrong, missing or too many, for every 100 said (letters in Chinese and Japanese; more than 100 when
+the text is longer than what was said):
+
+| Spoken | Model | Right language | *Several languages* | English | Written in, when told English |
+|---|---|---|---|---|---|
+| German | `small-q8_0` | 12 | 12 | 91 | English |
+| Spanish | `small-q8_0` | 3 | 3 | 97 | English |
+| French | `small-q8_0` | 8 | 8 | 96 | English |
+| Portuguese | `small-q8_0` | 9 | 9 | 98 | English |
+| Italian | `small-q8_0` | 3 | 3 | 6 | Italian |
+| Polish | `small-q8_0` | 6 | 6 | 126 | English |
+| Chinese | `small-q8_0` | 36 | 36 | 246 | English |
+| Japanese | `small-q8_0` | 5 | 5 | 198 | English |
+| German | `large-v3-turbo-q8_0` | 3 | 3 | 3 | German |
+| Spanish | `large-v3-turbo-q8_0` | 10 | 10 | 93 | English |
+| Polish | `large-v3-turbo-q8_0` | 3 | 3 | 58 | English |
+| Japanese | `large-v3-turbo-q8_0` | 0 | 0 | 186 | English |
+
+- Told English, Whisper wrote a rough translation in 10 of 12: "Boten-RNA" became "botanical RNA".
+- *Several languages* was as good as the right language, and took 1.5 to 2 times as long: Whisper reads the sound in
+  once more to recognize the language. **Test** in the setup has taken that into account since 0.11.3.
+- `small.en`, which knows English only, was told German: 89 wrong for every 100 words, and what it wrote makes no
+  sense ("We are going to the next room, and today we are going to the next room").
+- The Chinese was said and compared in simplified characters; the model wrote traditional ones, which count as wrong.
+
+What this does not say: these are clear synthetic voices without noise, one for each language and one language in
+each recording. A lecture hall, an accent, or a change of language in the middle of a sentence is harder, for
+*Several languages* above all. That whisper.cpp takes the codes of all 57 languages the setup offers was
+checked; how well it writes the other 48 (without English) was not.

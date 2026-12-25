@@ -79,7 +79,7 @@ export async function testWhisper(plugin: LectureCompanionPlugin): Promise<numbe
 	// Twice, because the first request also warms the model up; not when that would take a minute.
 	for (let i = 0; i < 2 && (i === 0 || best < 30); i++) {
 		const began = performance.now();
-		// As in a lecture: with a language to recognize, a request takes 1.5 to 1.9 times as long (docs/measured.md).
+		// As in a lecture: with a language to recognize, a request takes 1.5 to 2 times as long (docs/measured.md).
 		await sendWav(plugin, url, clip, { language: speechCode(plugin.settings.language) === SEVERAL_LANGUAGES ? undefined : "en" });
 		best = Math.min(best, (performance.now() - began) / 1000);
 	}
