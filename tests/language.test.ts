@@ -109,7 +109,7 @@ describe("a lecture in a language that is not recognized by its words", () => {
 		for (const [code, paragraphs] of Object.entries(SHORT_LECTURES)) {
 			const text = paragraphs.flat().join(" ");
 			// Serbian in the script that the transcript is in.
-			const name = code === "sr" ? "Serbian (српски, ћирилица)" : `${nameOf(code)} (${NOT_RECOGNIZED[nameOf(code)]?.own ?? "?"})`;
+			const name = code === "sr" ? "Serbian in Cyrillic script (српски, ћирилица)" : `${nameOf(code)} (${NOT_RECOGNIZED[nameOf(code)]?.own ?? "?"})`;
 			expect(lectureLanguage(text, nameOf(code))).toBe(name);
 			const pieces = text.split(/(?<=\s)/);
 			for (let i = 0; i + 45 <= pieces.length; i += 5) expect(lectureLanguage(pieces.slice(i, i + 45).join(""), nameOf(code))).toBe(name);

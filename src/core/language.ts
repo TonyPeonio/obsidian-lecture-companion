@@ -125,5 +125,5 @@ export function lectureLanguage(text: string, chosen = ""): string {
 	// With its own name: told only the English one, qwen3.5:4b wrote half of its summaries in Icelandic in
 	// English, and gemma4:e4b a Cyrillic transcript's in Latin letters (docs/measured.md).
 	const cyrillic = chosen === "Serbian" && count(text, /\p{Script=Cyrillic}/gu) > count(text, /\p{Script=Latin}/gu);
-	return `${chosen} (${cyrillic ? "српски, ћирилица" : language.own})`;
+	return cyrillic ? "Serbian in Cyrillic script (српски, ћирилица)" : `${chosen} (${language.own})`;
 }
