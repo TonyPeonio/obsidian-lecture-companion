@@ -1321,6 +1321,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		const canvasCourse = this.canvasCourseFor(from);
 		const aliased = renameCourseInSettings(this.settings, from, to);
 		if (!aliased && canvasCourse) setCourseAlias(this.settings, canvasCourse, to);
+		this.reminders.courseRenamed(from, to);
 		await this.saveSettings();
 		let notes = 0;
 		if (folder instanceof TFolder) {

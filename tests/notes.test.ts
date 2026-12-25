@@ -35,6 +35,8 @@ import {
 } from "../src/core/notes";
 import { buildSummaryMessages, capSlideText, fitToContext, MIN_TRANSCRIPT_CHARS, MIN_TRANSCRIPT_SEC, SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO, stripThinkTags, tooShortToSummarize, transcriptLength } from "../src/core/summarize";
 import { addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, hiddenCourseIds, meetingList, parseCourseNotes, parseKeyValueLines, renameCourseInSettings, setCourseAlias, setCourseHidden, vaultCourseName, visibleCourses } from "../src/settings";
+import { parseWeeklySchedule } from "../src/core/schedule";
+import { extraVocabulary } from "../src/core/vocab";
 
 describe("one-sentence summaries in the course note", () => {
 	it("takes the In one sentence section, else the first key point or overview sentence", () => {
@@ -179,6 +181,48 @@ describe("paths and formatting", () => {
 		expect(s.courseNotes).toBe("Advanced Software Engineering (ASE) = Notes/ase.md");
 		expect(s.meetings).toBe("Robotics Club");
 		expect(renameCourseInSettings(s, "Nope", "Other")).toBe(false);
+	});
+
+	it("renames a course in the class schedule and the extra vocabulary, and leaves every other line as it is", () => {
+		const s = {
+			...DEFAULT_SETTINGS,
+			classSchedule: "# Bio = the old times\nBIO = Mon Wed 10:00-10:50\n  bio=TTh 2pm-3:15pm\nBio Lab = Fri 10:00-12:00\nBio = lunes 10:00\nE = mc2 = Tue 9:00-9:50\n",
+			vocabularyExtra: "Bio = Krebs, E = mc2\nBio, TA Priya\nChem = Bio, mol\nbio lab = pipette",
+		};
+		renameCourseInSettings(s, " bio ", "Biology 2");
+		expect(s.classSchedule).toBe("# Bio = the old times\nBiology 2 = Mon Wed 10:00-10:50\nBiology 2 = TTh 2pm-3:15pm\nBio Lab = Fri 10:00-12:00\nBiology 2 = lunes 10:00\nE = mc2 = Tue 9:00-9:50\n");
+		expect(s.vocabularyExtra).toBe("Biology 2 = Krebs, E = mc2\nBio, TA Priya\nChem = Bio, mol\nbio lab = pipette");
+		// What reads them finds the course under its new name, and nothing under the old one.
+		expect(parseWeeklySchedule(s.classSchedule).classes.map((c) => c.course)).toEqual(["Biology 2", "Biology 2", "Bio Lab", "E = mc2"]);
+		expect(extraVocabulary(s.vocabularyExtra, "Biology 2")).toEqual(["Krebs", "E = mc2", "Bio", "TA Priya"]);
+		expect(extraVocabulary(s.vocabularyExtra, "Bio")).toEqual(["Bio", "TA Priya"]);
+		// The schedule's course ends at the last "=", so one with a "=" in its name is found, too.
+		renameCourseInSettings(s, "E = mc2", "Physics");
+		expect(parseWeeklySchedule(s.classSchedule).classes.at(-1)).toMatchObject({ course: "Physics", days: [2], start: 540, end: 590 });
+	});
+
+	it("takes neither a line for all courses nor a comment nor a course of the same folder for the renamed course", () => {
+		// "Intro to C" and "Intro to C#" are one folder, but two courses with their own times and words.
+		const s = {
+			...DEFAULT_SETTINGS,
+			classSchedule: "Intro to C = Mon 10:00-11:00\nIntro to C# = Tue 10:00-11:00\n = Wed 9:00-10:00",
+			vocabularyExtra: "Intro to C = malloc\nIntro to C# = LINQ\nIntro to C#s\n = Turing",
+		};
+		renameCourseInSettings(s, "Intro to C#", "C Sharp");
+		expect(s.classSchedule).toBe("Intro to C = Mon 10:00-11:00\nC Sharp = Tue 10:00-11:00\n = Wed 9:00-10:00");
+		expect(s.vocabularyExtra).toBe("Intro to C = malloc\nC Sharp = LINQ\nIntro to C#s\n = Turing");
+		// The name of a course can begin with "#"; in these settings such a line is a comment and stays one.
+		const comments = { ...DEFAULT_SETTINGS, classSchedule: "#Bio = Mon 10:00-11:00", vocabularyExtra: "#Bio = Krebs" };
+		renameCourseInSettings(comments, "#Bio", "Biology");
+		expect(comments).toMatchObject({ classSchedule: "#Bio = Mon 10:00-11:00", vocabularyExtra: "#Bio = Krebs" });
+	});
+
+	it("a new name with a \"=\" does not give a course's extra words to another one", () => {
+		const s = { ...DEFAULT_SETTINGS, classSchedule: "Physics = Mon 10:00-11:00", vocabularyExtra: "Physics = Lorentz\nE = Euler" };
+		renameCourseInSettings(s, "Physics", "E = mc2");
+		expect(parseWeeklySchedule(s.classSchedule).classes[0]?.course).toBe("E = mc2");
+		expect(extraVocabulary(s.vocabularyExtra, "E")).toEqual(["Euler"]);
+		expect(extraVocabulary(s.vocabularyExtra, "Chem")).toEqual([]);
 	});
 
 	it("timestamps and dates", () => {

@@ -112,7 +112,8 @@ class Vault {
 				this.backups.push({ paths: [...new Set(paths)].sort(), reason });
 				return "backup";
 			},
-			// What renameCourse needs around the recordings: no Canvas, no recording, no waiting list.
+			// What renameCourse needs around the recordings: no Canvas, no recording, no waiting list, no class asked about.
+			reminders: { courseRenamed: () => undefined },
 			settings: { ...DEFAULT_SETTINGS },
 			courses: [],
 			session: { isBusy: false, course: "" },

@@ -87,6 +87,99 @@ describe("when a class begins", () => {
 		expect(app.modals).toEqual([]);
 	});
 
+	it("of a course that was renamed, asks for it by its new name, and Whisper still gets its extra words", async () => {
+		monday("09:50:00");
+		haveWhisper();
+		const app = await startPlugin({ files: { [NOTE]: lectureOnDisk() }, settings: { ...schedule, vocabularyExtra: "Bio = Krebs, oxaloacetate", summarizeOnStop: false } });
+		const renamed = app.plugin.renameCourse("Bio", "Biology");
+		await advance(5);
+		await renamed;
+		expect(app.saved()).toMatchObject({ classSchedule: "Biology = Mon 10:00-11:00", vocabularyExtra: "Biology = Krebs, oxaloacetate" });
+		await advance(8 * 60);
+		expect(app.modal.titleEl.textContent).toMatch(/^Biology starts in \d+ min\. Record\?$/);
+		await app.press("Record");
+		await advance(1);
+		expect(app.plugin.session.course).toBe("Biology");
+		machine.recorder?.hear(speech(61));
+		await advance(30);
+		expect(machine.requests.filter((r) => r.url.includes("/inference")).some((r) => String(r.body).includes("oxaloacetate"))).toBe(true);
+		expect(app.has("Courses/Biology/2026-03-02.md")).toBe(true);
+		expect(app.paths().filter((path) => path.startsWith("Courses/Bio/"))).toEqual([]);
+	});
+
+	it("dismissed, does not ask again because the course gets a new name; the week after it does", async () => {
+		monday();
+		const app = await startPlugin({
+			files: { "Courses/Bio/2026-02-23.md": lectureOnDisk() },
+			settings: { classSchedule: "Bio = Mon 10:00-11:00\nChem = Mon 10:03-11:00" },
+		});
+		await advance(6);
+		expect(app.modal.titleEl.textContent).toBe("Bio starts in 2 min. Record?");
+		await app.press("Dismiss");
+		const renamed = app.plugin.renameCourse("Bio", "Biology");
+		await advance(5);
+		await renamed;
+		await advance(60);
+		expect(app.modals).toEqual([]);
+		// Another class is still asked about.
+		await advance(150);
+		expect(app.modal.titleEl.textContent).toMatch(/^Chem /);
+		await app.press("Dismiss");
+		vi.setSystemTime(new Date("2026-03-09T09:58:00"));
+		await advance(31);
+		expect(app.modal.titleEl.textContent).toMatch(/^Biology starts in/);
+	});
+
+	it("renamed while a slow calendar that has it, too, is on its way, is not asked about by the old name afterwards", async () => {
+		monday();
+		haveCanvas([{ id: 5, name: "Bio", code: "BIO1" }]);
+		let arrives = (): void => undefined;
+		const onItsWay = new Promise<void>((resolve) => (arrives = resolve));
+		const at = (h: number): string => new Date(2026, 2, 2, h, 0).toISOString();
+		answer(/calendar_events/, async () => {
+			await onItsWay;
+			return { json: [{ title: "Lecture", start_at: at(10), end_at: at(11), context_code: "course_5" }] };
+		});
+		const app = await startPlugin({ files: { [NOTE]: lectureOnDisk() }, settings: { ...CANVAS, ...schedule, classRemindersCanvas: true } });
+		await advance(6);
+		const renamed = app.plugin.renameCourse("Bio", "Biology");
+		await advance(5);
+		await renamed;
+		// The next check does not wait for the calendar.
+		await advance(30);
+		expect(app.modal.titleEl.textContent).toMatch(/^Biology starts in/);
+		await app.press("Dismiss");
+		arrives();
+		await advance(120);
+		expect(app.modals).toEqual([]);
+		// The calendar's own classes have the new name.
+		expect((await app.plugin.reminders.todaysClasses()).map((c) => `${c.course} (${c.source})`)).toEqual(["Biology (schedule)", "Biology (canvas)"]);
+	});
+
+	it("renamed while the calendar is on its way, asks once, by the new name", async () => {
+		monday();
+		haveCanvas([{ id: 5, name: "Chem", code: "CHEM1" }]);
+		let arrives = (): void => undefined;
+		const onItsWay = new Promise<void>((resolve) => (arrives = resolve));
+		answer(/calendar_events/, async () => {
+			await onItsWay;
+			return { json: [] };
+		});
+		const app = await startPlugin({ files: { [NOTE]: lectureOnDisk() }, settings: { ...CANVAS, ...schedule, classRemindersCanvas: true } });
+		await advance(6);
+		expect(machine.requests.some((r) => r.url.includes("calendar_events"))).toBe(true);
+		expect(app.modals).toEqual([]);
+		const renamed = app.plugin.renameCourse("Bio", "Biology");
+		await advance(5);
+		await renamed;
+		arrives();
+		await advance(1);
+		expect(app.modal.titleEl.textContent).toMatch(/^Biology starts in/);
+		await app.press("Dismiss");
+		await advance(120);
+		expect(app.modals).toEqual([]);
+	});
+
 	it("knows class times from the course calendar, too, and asks Canvas for them only now and then", async () => {
 		monday();
 		haveCanvas([{ id: 5, name: "Bio", code: "BIO1" }]);

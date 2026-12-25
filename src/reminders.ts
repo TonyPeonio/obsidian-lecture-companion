@@ -28,10 +28,18 @@ export class ClassReminders {
 		});
 	}
 
+	/** A class that was asked about is not asked about again under its course's new name. */
+	courseRenamed(from: string, to: string): void {
+		for (const key of [...this.shown]) {
+			const at = key.lastIndexOf("@");
+			if (key.slice(0, at) === from.trim().toLowerCase()) this.shown.add(`${to.trim().toLowerCase()}${key.slice(at)}`);
+		}
+	}
+
 	/** Today's classes from both sources (Canvas events fetched at most every 3 hours). */
 	async todaysClasses(now = new Date()): Promise<ClassOccurrence[]> {
 		const s = this.plugin.settings;
-		const out = occurrencesOn(parseWeeklySchedule(s.classSchedule).classes, now);
+		const calendar: ClassOccurrence[] = [];
 		const lms = this.plugin.lms();
 		if (s.classRemindersCanvas && lms.configured && lms.calendarEvents) {
 			const today = toISODate(now);
@@ -42,8 +50,9 @@ export class ClassReminders {
 				this.fetching = true;
 				try {
 					if (this.plugin.courses.length === 0) await this.plugin.refreshCourses();
-					const byCode = new Map(this.plugin.courses.map((c) => [`course_${c.id}`, vaultCourseName(s, c)]));
 					const events = await lms.calendarEvents([...this.plugin.courses.map((c) => c.id)], today, today);
+					// Named once they are here, like the schedule below.
+					const byCode = new Map(this.plugin.courses.map((c) => [`course_${c.id}`, vaultCourseName(s, c)]));
 					this.canvasClasses = classesFromCanvas(events, (code) => byCode.get(code));
 					this.canvasFetchedFor = today;
 				} catch {
@@ -53,9 +62,10 @@ export class ClassReminders {
 					this.fetching = false;
 				}
 			}
-			out.push(...this.canvasClasses);
+			calendar.push(...this.canvasClasses);
 		}
-		return out;
+		// The schedule is read last: a course can get a new name while the calendar is on its way.
+		return [...occurrencesOn(parseWeeklySchedule(s.classSchedule).classes, now), ...calendar];
 	}
 
 	private async tick(): Promise<void> {

@@ -46,7 +46,9 @@ to set it up, [Installing](install.md).
 - **Rename a course** without touching files yourself: the command renames the course folder and
   its course note (`ADVANCED SOFTWARE ENGINEERING-…` → `Advanced Software Engineering`), sets
   `course:` in its notes, keeps links working, and remembers the new name for the Canvas course,
-  so new lectures and slide pulls use it. Recordings named after the course are renamed too, and
+  so new lectures and slide pulls use it. The weekly class schedule and the extra vocabulary follow
+  the new name as well (the vocabulary not to a name with a `=` in it: that setting cannot hold
+  one). Recordings named after the course are renamed too, and
   every note in the vault that embeds or links one follows it: `![[name]]`, `[[folder/name|label]]`,
   `[[name#t=90]]`, `[[name\|label]]` in a table, and markdown links (`![](name%20x.webm)`,
   `[text](<name x.webm>)`), in any letter case. A name inside a code block or inline code is left
@@ -420,7 +422,7 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Stop recording and write the note | |
 | Pull today's course slides | Fetches today's new PDF/PPTX files from every active course |
 | Pull course slides for a date… | Same, for a date you choose |
-| Rename a course | Renames the course folder and course note, updates `course:` in its notes, renames recordings named after the course (`<course> <date> <time>.webm`) and repoints their embeds, keeps links working, and saves the new name for the Canvas course |
+| Rename a course | Renames the course folder and course note, updates `course:` in its notes, renames recordings named after the course (`<course> <date> <time>.webm`) and repoints their embeds, keeps links working, and saves the new name for the Canvas course, the weekly class schedule and the extra vocabulary |
 | Repair links that still point at a course's old folder name | In notes inside course and meeting folders, points broken links to `<old folder>/<name>` at the note's own course folder when `<name>` exists there (backed up first). Runs once by itself after updating to 0.3.2 |
 | Mark this moment as important / as confusing | While recording: adds `**[m:ss]** ⭐ Important` or `❓ Confusing` to the transcript (give them hotkeys in Settings → Hotkeys) |
 | Insert the current recording time | While recording (or paused), in a note you are editing: writes `**[23:10]** ` at the cursor, a timestamp you can click later to play the recording from there. Give it a hotkey in Settings → Hotkeys. Without a recording it says so and writes nothing |

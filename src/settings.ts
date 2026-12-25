@@ -387,8 +387,9 @@ export function addMeeting(settings: LectureCompanionSettings, name: string): bo
 
 /**
  * Renames a course everywhere the settings mention it by name: the value of a Canvas alias
- * (`id = name`), the meeting list, the manual course list and the keys of course-note overrides.
- * Comparison ignores case. Returns true when an alias pointed at the old name.
+ * (`id = name`), the meeting list, the manual course list, the keys of course-note overrides, and
+ * the courses of the class schedule and of the extra vocabulary. Comparison ignores case. Returns
+ * true when an alias pointed at the old name.
  */
 export function renameCourseInSettings(settings: LectureCompanionSettings, oldName: string, newName: string): boolean {
 	const from = oldName.trim().toLowerCase();
@@ -410,6 +411,15 @@ export function renameCourseInSettings(settings: LectureCompanionSettings, oldNa
 		if (idx <= 0 || line.slice(0, idx).trim().toLowerCase() !== from) return line;
 		return `${to} = ${line.slice(idx + 1).trim()}`;
 	});
+	// `course = …`, where the course ends at `idx`. A line that starts with "#" is a comment in both.
+	const renameCourseOf = (line: string, idx: number) => {
+		if (idx <= 0 || line.trim().startsWith("#") || line.slice(0, idx).trim().toLowerCase() !== from) return line;
+		return `${to} = ${line.slice(idx + 1).trim()}`;
+	};
+	// A class's days and time stand after the last "=" (`parseWeeklySchedule`), the words after the
+	// first (`extraVocabulary`): there a new name with a "=" would give the words to another course.
+	settings.classSchedule = mapLines(settings.classSchedule, (line) => renameCourseOf(line, line.lastIndexOf("=")));
+	if (!to.includes("=")) settings.vocabularyExtra = mapLines(settings.vocabularyExtra, (line) => renameCourseOf(line, line.indexOf("=")));
 	const rename = (line: string) => (line.trim().toLowerCase() === from ? to : line);
 	settings.meetings = mapLines(settings.meetings, rename);
 	settings.manualCourses = mapLines(settings.manualCourses, rename);
