@@ -209,7 +209,7 @@ describe("summary language", () => {
 			expect(text).toContain("Write your whole answer in Macedonian");
 			expect(text).not.toContain("Bulgarian");
 		}
-		expect(user(input)).toContain("Write your answer in Macedonian, from the first line on.");
+		expect(user(input)).toContain("Write your answer in Macedonian (македонски), from the first line on.");
 		// Not for what is recognized, and the Summary language still wins.
 		expect(system({ ...base, spoken: "Macedonian" })).toContain("Write your whole answer in German");
 		expect(system({ ...input, language: "English" })).not.toContain("Macedonian");

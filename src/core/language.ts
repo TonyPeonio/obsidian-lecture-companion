@@ -81,46 +81,49 @@ export function languageOf(text: string): string {
 }
 
 /**
- * The languages that Whisper writes and that have no list above, each with the ones it can be taken for:
- * short lectures in Macedonian and in Serbian were read as Bulgarian, in Malay as Indonesian, in Galician
- * as Portuguese, stretches of one in Afrikaans as Dutch. The others are close relatives of theirs.
+ * The languages that Whisper writes and that have no list above: what they call themselves, and the ones
+ * each can be taken for. Short lectures in Macedonian and in Serbian were read as Bulgarian, in Malay as
+ * Indonesian, in Galician as Portuguese, stretches of one in Afrikaans as Dutch; the others are close
+ * relatives of theirs.
  */
-export const NOT_RECOGNIZED: Readonly<Record<string, readonly string[]>> = {
-	Afrikaans: ["Dutch"],
-	Armenian: [],
-	Azerbaijani: ["Turkish"],
-	Belarusian: ["Russian", "Ukrainian", "Bulgarian"],
-	Bosnian: ["Czech", "Slovak", "Bulgarian"],
-	Croatian: ["Czech", "Slovak"],
-	Estonian: ["Finnish"],
-	Galician: ["Portuguese", "Spanish", "Catalan"],
-	Icelandic: ["Danish", "Norwegian", "Swedish"],
-	Kannada: [],
-	Kazakh: [],
-	Latvian: [],
-	Lithuanian: [],
-	Macedonian: ["Bulgarian", "Russian", "Ukrainian"],
-	Malay: ["Indonesian"],
-	Maori: [],
-	Marathi: ["Hindi"],
-	Nepali: ["Hindi"],
-	Serbian: ["Bulgarian", "Russian", "Ukrainian", "Czech", "Slovak"],
-	Slovenian: ["Czech", "Slovak"],
-	Swahili: [],
-	Tagalog: [],
-	Tamil: [],
-	Welsh: [],
+export const NOT_RECOGNIZED: Readonly<Record<string, { own: string; takenFor: readonly string[] }>> = {
+	Afrikaans: { own: "die Afrikaanse taal", takenFor: ["Dutch"] },
+	Armenian: { own: "հայերեն", takenFor: [] },
+	Azerbaijani: { own: "azərbaycanca", takenFor: ["Turkish"] },
+	Belarusian: { own: "беларуская", takenFor: ["Russian", "Ukrainian", "Bulgarian"] },
+	Bosnian: { own: "bosanski", takenFor: ["Czech", "Slovak", "Bulgarian"] },
+	Croatian: { own: "hrvatski", takenFor: ["Czech", "Slovak"] },
+	Estonian: { own: "eesti keel", takenFor: ["Finnish"] },
+	Galician: { own: "galego", takenFor: ["Portuguese", "Spanish", "Catalan"] },
+	Icelandic: { own: "íslenska", takenFor: ["Danish", "Norwegian", "Swedish"] },
+	Kannada: { own: "ಕನ್ನಡ", takenFor: [] },
+	Kazakh: { own: "қазақ тілі", takenFor: [] },
+	Latvian: { own: "latviešu valoda", takenFor: [] },
+	Lithuanian: { own: "lietuvių kalba", takenFor: [] },
+	Macedonian: { own: "македонски", takenFor: ["Bulgarian", "Russian", "Ukrainian"] },
+	Malay: { own: "Bahasa Melayu", takenFor: ["Indonesian"] },
+	Maori: { own: "te reo Māori", takenFor: [] },
+	Marathi: { own: "मराठी", takenFor: ["Hindi"] },
+	Nepali: { own: "नेपाली", takenFor: ["Hindi"] },
+	Serbian: { own: "srpski, latinica", takenFor: ["Bulgarian", "Russian", "Ukrainian", "Czech", "Slovak"] },
+	Slovenian: { own: "slovenščina", takenFor: ["Czech", "Slovak"] },
+	Swahili: { own: "Kiswahili", takenFor: [] },
+	Tagalog: { own: "Filipino", takenFor: [] },
+	Tamil: { own: "தமிழ்", takenFor: [] },
+	Welsh: { own: "Cymraeg", takenFor: [] },
 };
 
 /**
- * The language a lecture was given in: by its words, or `chosen`, the English name of the language that
- * speech recognition is set to, where the words cannot tell. A transcript that is clearly in another
- * language (captions that were imported, notes typed in English) keeps its own.
+ * The language a lecture was given in, as a chat model is told it: by its words, or `chosen`, the English
+ * name of the language that speech recognition is set to, where the words cannot tell. A transcript that
+ * is clearly in another language (captions that were imported, notes typed in English) keeps its own.
  */
 export function lectureLanguage(text: string, chosen = ""): string {
 	const found = languageOf(text);
-	const takenFor = NOT_RECOGNIZED[chosen];
-	if (!takenFor || (found !== "" && !takenFor.includes(found))) return found;
-	// Written in both scripts: told only "Serbian", qwen3.5:4b and gemma4:e4b answered a Cyrillic transcript in Latin letters.
-	return chosen === "Serbian" ? `Serbian (${count(text, /\p{Script=Cyrillic}/gu) > count(text, /\p{Script=Latin}/gu) ? "Cyrillic" : "Latin"} script)` : chosen;
+	const language = NOT_RECOGNIZED[chosen];
+	if (!language || (found !== "" && !language.takenFor.includes(found))) return found;
+	// With its own name: told only the English one, qwen3.5:4b wrote half of its summaries in Icelandic in
+	// English, and gemma4:e4b a Cyrillic transcript's in Latin letters (docs/measured.md).
+	const cyrillic = chosen === "Serbian" && count(text, /\p{Script=Cyrillic}/gu) > count(text, /\p{Script=Latin}/gu);
+	return `${chosen} (${cyrillic ? "српски, ћирилица" : language.own})`;
 }

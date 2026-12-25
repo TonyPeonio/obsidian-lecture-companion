@@ -100,7 +100,7 @@ describe("a lecture in a language that is not recognized by its words", () => {
 		const others = Object.values(SPEECH_LANGUAGES).filter((name) => !recognized.includes(name));
 		expect(Object.keys(NOT_RECOGNIZED).sort()).toEqual(others.sort());
 		expect([...new Set(short.map(([name]) => name))].sort()).toEqual(others);
-		for (const takenFor of Object.values(NOT_RECOGNIZED)) for (const name of takenFor) expect(recognized).toContain(name);
+		for (const { takenFor } of Object.values(NOT_RECOGNIZED)) for (const name of takenFor) expect(recognized).toContain(name);
 	});
 
 	it("is in the language chosen in the setup, also where its words look like another one's", () => {
@@ -109,7 +109,7 @@ describe("a lecture in a language that is not recognized by its words", () => {
 		for (const [code, paragraphs] of Object.entries(SHORT_LECTURES)) {
 			const text = paragraphs.flat().join(" ");
 			// Serbian in the script that the transcript is in.
-			const name = code === "sr" ? "Serbian (Cyrillic script)" : code === "sr-Latn" ? "Serbian (Latin script)" : nameOf(code);
+			const name = code === "sr" ? "Serbian (српски, ћирилица)" : `${nameOf(code)} (${NOT_RECOGNIZED[nameOf(code)]?.own ?? "?"})`;
 			expect(lectureLanguage(text, nameOf(code))).toBe(name);
 			const pieces = text.split(/(?<=\s)/);
 			for (let i = 0; i + 45 <= pieces.length; i += 5) expect(lectureLanguage(pieces.slice(i, i + 45).join(""), nameOf(code))).toBe(name);
