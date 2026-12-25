@@ -6,6 +6,7 @@
 // a Google OAuth client. A plugin cannot ship those credentials, and a pasted short-lived OAuth
 // token would stop working within the hour.
 
+import { said } from "../i18n-en";
 import type { CanvasCourse, CanvasFile, ListFilesOptions } from "./canvas";
 
 export type LmsKind = "none" | "canvas" | "moodle";
@@ -46,23 +47,23 @@ export interface CourseFilesProvider {
 	calendarEvents?(courseIds: number[], startDate: string, endDate: string): Promise<CalendarEvent[]>;
 }
 
-const NO_LMS = "No course site is set up. Choose Canvas or Moodle under Settings → Course files, or keep using the plugin without slides.";
+const noSite = (): Error => said((message) => new Error(message), "slides.noSite");
 
 /** The provider when no course site is set up: never configured, every call explains what to do. */
 export class NoLms implements CourseFilesProvider {
 	readonly kind = "none" as const;
 	readonly configured = false;
 	self(): Promise<{ id: number; name: string }> {
-		return Promise.reject(new Error(NO_LMS));
+		return Promise.reject(noSite());
 	}
 	listCourses(): Promise<LmsCourse[]> {
-		return Promise.reject(new Error(NO_LMS));
+		return Promise.reject(noSite());
 	}
 	listFiles(): Promise<LmsFile[]> {
-		return Promise.reject(new Error(NO_LMS));
+		return Promise.reject(noSite());
 	}
 	download(): Promise<{ bytes: ArrayBuffer; contentType: string }> {
-		return Promise.reject(new Error(NO_LMS));
+		return Promise.reject(noSite());
 	}
 }
 

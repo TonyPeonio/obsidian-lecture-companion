@@ -75,6 +75,7 @@ export function diagnosticSettings(plugin: Pick<LectureCompanionPlugin, "setting
 		summaryLanguage: s.summaryLanguage,
 		flashcards: s.flashcards,
 		alignSlides: s.alignSlides,
+		readOwnSlides: s.readOwnSlides,
 		detectQuestions: s.detectQuestions,
 		classReminders: s.classReminders,
 		batterySaver: s.batterySaver,

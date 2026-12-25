@@ -659,6 +659,8 @@ export class LectureSession {
 			} catch (err) {
 				new Notice(t("notice.slidesFailed", { reason: reasonOf(err) }), 8000);
 			}
+			// A deck the student put into the note: the links and the summary need its text.
+			if (!this.disposed) await this.plugin.readOwnDecks(this.target, () => !this.disposed);
 			// Unloaded while the slides were being matched: the transcript is not linked to them either,
 			// because that writes into the note again.
 			if (this.plugin.settings.alignSlides && !this.disposed) {
@@ -1075,13 +1077,16 @@ export class LectureSession {
 			transcript = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_MY_NOTES)) ?? "", false);
 			source = "notes";
 		}
-		const slideText = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
 		if (!transcript.trim()) {
 			throw new Error(t("err.nothingToSummarize"));
 		}
 		// A few seconds of speech next to pages of slide text would become a summary of the slides.
 		const tooShort = source === "transcript" ? tooShortToSummarize(transcript, t) : null;
 		if (tooShort) return { text: "", tooShort };
+		// A deck the student added after the lecture has no text under it yet. (For a lecture of the
+		// waiting list, its slides were the step before this one.)
+		if (!background) await this.plugin.readOwnDecks(target);
+		const slideText = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
 		const settings = this.plugin.settings;
 		// The live session's course, else whatever the note itself says (the command runs on any open note).
 		const series = meta?.course ?? (target === this.target && this.course ? this.course : await this.plugin.seriesOfNote(target.path));

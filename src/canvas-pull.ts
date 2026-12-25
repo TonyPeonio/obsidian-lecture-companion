@@ -7,6 +7,8 @@ import type { PdfJsLike } from "./core/extract/pdf";
 import { addDays, safeFileName, SECTION_SLIDES, slidesToMarkdown, startOfDay, type SlideAttachment } from "./core/notes";
 import type LectureCompanionPlugin from "./main";
 import { vaultCourseName } from "./settings";
+import { reasonOf, t } from "./i18n";
+import { english, said, type Translate } from "./i18n-en";
 
 export interface PullResult {
 	course: string;
@@ -25,20 +27,20 @@ export interface PullOptions {
 
 export async function pullSlides(plugin: LectureCompanionPlugin, opts: PullOptions): Promise<PullResult[]> {
 	const canvas = plugin.lms();
-	if (!canvas.configured) throw new Error("No course site is set up. Choose Canvas or Moodle under Settings → Course files.");
+	if (!canvas.configured) throw said((m) => new Error(m), "slides.noSite");
 	const until = addDays(startOfDay(opts.date), 1);
 	const since = addDays(until, -Math.max(1, plugin.settings.lookbackDays));
 	const courses = opts.course ? [opts.course] : await plugin.refreshCourses();
 	const results: PullResult[] = [];
 	for (const course of courses) {
-		opts.onStatus?.(`Checking ${course.name}…`);
+		opts.onStatus?.(t("slides.checking", { course: course.name }));
 		const result: PullResult = { course: course.name, added: [], skipped: 0, errors: [] };
 		results.push(result);
 		let files;
 		try {
 			files = await canvas.listFiles(course.id, { since, until });
 		} catch (err) {
-			result.errors.push((err as Error).message);
+			result.errors.push(reasonOf(err));
 			continue;
 		}
 		if (files.length === 0) continue;
@@ -51,7 +53,7 @@ export async function pullSlides(plugin: LectureCompanionPlugin, opts: PullOptio
 				result.skipped++;
 				continue;
 			}
-			opts.onStatus?.(`Downloading ${file.displayName} (${course.name})…`);
+			opts.onStatus?.(t("slides.downloading", { file: `${file.displayName} (${course.name})` }));
 			try {
 				const { bytes, contentType } = await canvas.download(file);
 				const saved = await plugin.saveDeck(bytes, safeName, target.path);
@@ -62,7 +64,7 @@ export async function pullSlides(plugin: LectureCompanionPlugin, opts: PullOptio
 					try {
 						text = (await extractSlideText(file.displayName, bytes, { loadPdfJs: () => loadPdfJs() as Promise<PdfJsLike> }, contentType)) ?? undefined;
 					} catch (err) {
-						result.errors.push(`${file.displayName}: text extraction failed (${(err as Error).message})`);
+						result.errors.push(t("slides.notRead", { file: file.displayName, reason: reasonOf(err) }));
 					}
 				}
 				attachments.push({
@@ -73,7 +75,7 @@ export async function pullSlides(plugin: LectureCompanionPlugin, opts: PullOptio
 				});
 				result.added.push(file.displayName);
 			} catch (err) {
-				result.errors.push(`${file.displayName}: ${(err as Error).message}`);
+				result.errors.push(`${file.displayName}: ${reasonOf(err)}`);
 			}
 		}
 		if (attachments.length > 0) {
@@ -83,12 +85,13 @@ export async function pullSlides(plugin: LectureCompanionPlugin, opts: PullOptio
 	return results;
 }
 
-export function describePull(results: PullResult[]): string {
+/** What a pull did, in one line; the first thing that went wrong is named, the rest is counted. */
+export function describePull(results: PullResult[], tr: Translate = english): string {
 	const added = results.reduce((n, r) => n + r.added.length, 0);
 	const errors = results.flatMap((r) => r.errors);
-	const parts = [`${added} slide file${added === 1 ? "" : "s"} added`];
+	const parts = [tr(added === 1 ? "slides.addedOne" : "slides.added", { count: added })];
 	const touched = results.filter((r) => r.added.length > 0).map((r) => r.course);
 	if (touched.length) parts.push(`(${touched.join(", ")})`);
-	if (errors.length) parts.push(`· ${errors.length} error${errors.length === 1 ? "" : "s"}: ${errors[0]}`);
+	if (errors.length) parts.push(`· ${tr(errors.length === 1 ? "slides.errorOne" : "slides.errors", { count: errors.length, first: errors[0] ?? "" })}`);
 	return parts.join(" ");
 }

@@ -56,7 +56,7 @@ export class OpenAiClient implements ChatClient {
 			text = await res.text();
 		} catch (err) {
 			if (!this.fallback) throw this.unreachable(err);
-			({ status, text } = await this.fallback(url, "GET", undefined, this.headers()));
+			({ status, text } = await this.reached(this.fallback(url, "GET", undefined, this.headers())));
 		}
 		if (status >= 400) throw new OpenAiError(errorText(text, status), status);
 		const json = parse(text);
@@ -94,7 +94,7 @@ export class OpenAiClient implements ChatClient {
 		} catch (err) {
 			if (req.signal?.aborted) throw err;
 			if (!this.fallback) throw this.unreachable(err);
-			const r = await this.fallback(url, "POST", JSON.stringify({ ...body, stream: false }), this.headers());
+			const r = await this.reached(this.fallback(url, "POST", JSON.stringify({ ...body, stream: false }), this.headers()));
 			if (r.status >= 400) {
 				const retried = await again(r.status, r.text, null);
 				if (retried !== null) return retried;
@@ -124,6 +124,15 @@ export class OpenAiClient implements ChatClient {
 			}
 		}
 		return text;
+	}
+
+	/** The fallback's answer. `requestUrl` throws when nothing answers: the server is not there, which a lecture waits for (see service-errors). */
+	private async reached<T>(answer: Promise<T>): Promise<T> {
+		try {
+			return await answer;
+		} catch (err) {
+			throw this.unreachable(err);
+		}
 	}
 
 	private unreachable(err: unknown): OpenAiError {

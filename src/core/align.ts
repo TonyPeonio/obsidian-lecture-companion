@@ -14,6 +14,29 @@ export interface SlidePage {
 	text: string;
 }
 
+const DECK = "\\.(?:pdf|pptx|ppt)";
+const WIKI_DECK = new RegExp(`^!?\\[\\[([^\\]|#]+${DECK})(?:[|#][^\\]]*)?\\]\\]`, "i");
+const MARKDOWN_DECK = new RegExp(`^!?\\[[^\\]]*\\]\\((?:<([^>#]+${DECK})(?:#[^>]*)?>|((?:[^()\\s#]|\\([^()\\s]*\\))+${DECK})(?:#[^)]*)?)\\)`, "i");
+
+/**
+ * The deck a line of the Slides section shows or links to, as the link names it: `![[Lecture 5.pdf]]`,
+ * `- [[Lecture 5.pdf|week 5]]`, or `![](files/Lecture%205.pdf)` where Obsidian writes Markdown links.
+ */
+export function deckOfLine(line: string): string | null {
+	const text = line.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "");
+	const wiki = WIKI_DECK.exec(text)?.[1];
+	if (wiki) return wiki.trim();
+	const match = MARKDOWN_DECK.exec(text);
+	const path = match?.[1] ?? match?.[2];
+	// An address on the web is not a file of the vault.
+	if (!path || /^[a-z][a-z\d+.-]*:/i.test(path)) return null;
+	try {
+		return decodeURIComponent(path);
+	} catch {
+		return path;
+	}
+}
+
 /**
  * Pages of the decks in a Slides section: each `![[deck.pdf]]` embed followed by its folded
  * "Slide text" callout, whose `--- Page N ---` (PDF) or `--- Slide N ---` (PowerPoint) lines
@@ -25,11 +48,11 @@ export function parseSlidePages(slidesSection: string): SlidePage[] {
 	let current: SlidePage | null = null;
 	for (const raw of slidesSection.split("\n")) {
 		const line = raw.trim();
-		const embed = /^!\[\[([^\]|#]+\.(?:pdf|pptx|ppt))(?:[|#][^\]]*)?\]\]$/i.exec(line);
-		if (embed) {
+		const here = deckOfLine(line);
+		if (here) {
 			if (current) pages.push(current);
 			current = null;
-			deck = (embed[1] ?? "").trim();
+			deck = here;
 			continue;
 		}
 		if (!line.startsWith(">") || !deck) continue;

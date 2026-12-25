@@ -8,9 +8,9 @@ export type AudioSource = "microphone" | "system" | "both";
 export const AUDIO_SOURCES: AudioSource[] = ["microphone", "system", "both"];
 
 export const AUDIO_SOURCE_LABELS: Record<AudioSource, string> = {
-	microphone: "Microphone",
-	system: "This computer's audio (Zoom, Teams, YouTube)",
-	both: "Both: microphone and this computer's audio",
+	microphone: EN["sourceLong.microphone"],
+	system: EN["sourceLong.system"],
+	both: EN["sourceLong.both"],
 };
 
 /** The same three, short enough for the panel's toolbar. */

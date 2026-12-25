@@ -111,7 +111,7 @@ export class OllamaClient implements ChatClient {
 		} catch (err) {
 			if (req.signal?.aborted) throw err;
 			if (!this.fallback) throw this.unreachable(err);
-			const r = await this.fallback(url, "POST", JSON.stringify({ ...body, stream: false }));
+			const r = await this.reached(this.fallback(url, "POST", JSON.stringify({ ...body, stream: false })));
 			if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 			const json = parseJson(r.text);
 			if (typeof json.error === "string") throw new OllamaError(json.error);
@@ -143,7 +143,7 @@ export class OllamaClient implements ChatClient {
 		} catch (err) {
 			if (err instanceof OllamaError) throw err;
 			if (!this.fallback) throw this.unreachable(err);
-			const r = await this.fallback(url, "GET");
+			const r = await this.reached(this.fallback(url, "GET"));
 			if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 			return parseJson(r.text);
 		}
@@ -173,6 +173,15 @@ export class OllamaClient implements ChatClient {
 			const now = `${status} ${Math.floor(fraction * 100)}`;
 			if (now !== last) onProgress?.(status, fraction);
 			last = now;
+		}
+	}
+
+	/** The fallback's answer. `requestUrl` throws when nothing answers: the server is not there, which a lecture waits for (see service-errors). */
+	private async reached<T>(answer: Promise<T>): Promise<T> {
+		try {
+			return await answer;
+		} catch (err) {
+			throw this.unreachable(err);
 		}
 	}
 

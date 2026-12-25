@@ -107,7 +107,7 @@ export function installHint(platform: string, arch = "x64", tr: Translate = engl
 	if (platform === "win32") {
 		return {
 			command: "scoop install whisper-cpp",
-			commandNote: "only if Scoop is installed",
+			commandNote: tr("setup.noteScoop"),
 			url: WHISPER_RELEASES_URL,
 			guideUrl: INSTALL_GUIDE_URL,
 			text: tr("setup.hintWindows"),
@@ -116,7 +116,7 @@ export function installHint(platform: string, arch = "x64", tr: Translate = engl
 	if (platform === "darwin") {
 		return {
 			command: "brew install whisper-cpp",
-			commandNote: "needs Homebrew",
+			commandNote: tr("setup.noteBrew"),
 			url: WHISPER_RELEASES_URL,
 			guideUrl: INSTALL_GUIDE_URL,
 			text: tr("setup.hintMac"),
@@ -135,7 +135,7 @@ export function installHint(platform: string, arch = "x64", tr: Translate = engl
 		// The checksum is the one GitHub publishes for the file; nothing is unpacked when it differs.
 		command: `mkdir -p ~/.local/share && cd ~/.local/share && curl -fLO ${WHISPER_RELEASES_URL}/download/${WHISPER_RELEASE}/${file} && echo "${build.sha256}  ${file}" | sha256sum -c && tar -xzf ${file} && rm ${file}`,
 		commandLabel: tr("setup.installCommand"),
-		commandNote: "needs curl",
+		commandNote: tr("setup.noteCurl"),
 		url: WHISPER_RELEASES_URL,
 		guideUrl: INSTALL_GUIDE_URL,
 		text: tr("setup.hintLinux", { file, size: build.size, folder: `~/.local/share/${build.name}` }),

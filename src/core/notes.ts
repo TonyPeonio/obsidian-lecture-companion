@@ -220,6 +220,11 @@ function needsSpace(a: string, b: string): boolean {
 	return !/\s$/.test(a) && !/^[,.;:!?)]/.test(b);
 }
 
+/** A deck's text as the folded callout under it: what the summary and the slide links read. */
+export function slideTextCallout(title: string, text: string): string[] {
+	return [`> [!note]- Slide text: ${title}`, ...text.trim().split("\n").map((l) => `> ${l}`)];
+}
+
 /** Embed + link for each slide file, with the extracted text in a folded callout. */
 export function slidesToMarkdown(slides: SlideAttachment[]): string {
 	return slides
@@ -227,8 +232,7 @@ export function slidesToMarkdown(slides: SlideAttachment[]): string {
 			const name = s.vaultPath.split("/").pop() ?? s.vaultPath;
 			const lines = [`![[${name}]]`, `[[${name}|${s.title}]]${s.source ? ` — ${s.source}` : ""}`];
 			if (s.text && s.text.trim()) {
-				lines.push("", `> [!note]- Slide text: ${s.title}`);
-				for (const l of s.text.trim().split("\n")) lines.push(`> ${l}`);
+				lines.push("", ...slideTextCallout(s.title, s.text));
 			}
 			return lines.join("\n");
 		})

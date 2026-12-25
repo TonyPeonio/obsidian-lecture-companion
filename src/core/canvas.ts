@@ -1,6 +1,7 @@
 // Canvas LMS REST client (https://canvas.instructure.com/doc/api/). Only what the plugin needs:
 // who am I, my courses, recent files (from the Files area and from Modules), and downloads.
 
+import { said } from "../i18n-en";
 import { header, type HttpRequest } from "./http";
 import type { CourseFilesProvider } from "./lms";
 
@@ -354,15 +355,15 @@ export class CanvasClient implements CourseFilesProvider {
 
 	private async request(url: string): Promise<{ status: number; headers: Record<string, string>; text: string }> {
 		const token = this.getToken().trim();
-		if (!this.baseUrl) throw new CanvasError("Canvas URL is not set.");
-		if (!token) throw new CanvasError("Canvas access token is not set.");
+		if (!this.baseUrl) throw said((m) => new CanvasError(m), "err.siteUrl", { site: "Canvas" });
+		if (!token) throw said((m) => new CanvasError(m), "err.canvasToken");
 		let res;
 		try {
 			res = await this.http({ url, method: "GET", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
 		} catch (err) {
-			throw new CanvasError(`Cannot reach Canvas at ${this.baseUrl}: ${(err as Error).message}`);
+			throw said((m) => new CanvasError(m), "err.siteUnreachable", { site: "Canvas", url: this.baseUrl, why: (err as Error).message });
 		}
-		if (res.status >= 400) throw new CanvasError(describeError(res.status, res.text), res.status);
+		if (res.status >= 400) throw httpError(res.status, res.text);
 		return res;
 	}
 
@@ -467,7 +468,8 @@ function parseJson(text: string, status: number): unknown {
 	}
 }
 
-function describeError(status: number, text: string): string {
+/** What Canvas answered, with its own words where it gave some. */
+function httpError(status: number, text: string): CanvasError {
 	let detail = "";
 	try {
 		const json = JSON.parse(text.replace(/^while\(1\);/, "")) as Json;
@@ -477,8 +479,10 @@ function describeError(status: number, text: string): string {
 	} catch {
 		detail = text.slice(0, 200);
 	}
-	if (status === 401) return `Canvas rejected the access token (401). ${detail}`.trim();
-	if (status === 403) return `Canvas refused the request (403): ${detail || "no permission"}`;
-	if (status === 404) return `Canvas: not found (404). Check the Canvas URL and that you are enrolled. ${detail}`.trim();
-	return `Canvas returned HTTP ${status}: ${detail}`;
+	const make = (message: string): CanvasError => new CanvasError(message, status);
+	const after = detail ? ` ${detail}` : "";
+	if (status === 401) return said(make, "err.canvasRejected", { detail: after });
+	if (status === 403) return detail ? said(make, "err.canvasRefused", { detail }) : said(make, "err.canvasNoPermission");
+	if (status === 404) return said(make, "err.canvasNotFound", { detail: after });
+	return said(make, "err.siteHttp", { site: "Canvas", status, detail: detail ? `: ${detail}` : "" });
 }

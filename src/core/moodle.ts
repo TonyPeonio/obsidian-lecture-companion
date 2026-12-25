@@ -3,6 +3,7 @@
 // allows the mobile app), or the site admin issues one. Uses only read-only functions:
 // core_webservice_get_site_info, core_enrol_get_users_courses, core_course_get_contents.
 
+import { said } from "../i18n-en";
 import { header, type HttpRequest } from "./http";
 import type { CanvasFile, ListFilesOptions } from "./canvas";
 import { isSlideFile, type CourseFilesProvider, type LmsCourse, type LmsFile } from "./lms";
@@ -42,28 +43,30 @@ export class MoodleClient implements CourseFilesProvider {
 	}
 
 	private async call(fn: string, params: Record<string, string | number> = {}): Promise<unknown> {
-		if (!this.baseUrl) throw new MoodleError("Moodle URL is not set.");
+		if (!this.baseUrl) throw said((m) => new MoodleError(m), "err.siteUrl", { site: "Moodle" });
 		const token = this.getToken().trim();
-		if (!token) throw new MoodleError("Moodle token is not set.");
+		if (!token) throw said((m) => new MoodleError(m), "err.moodleToken");
 		const qs = [`wstoken=${encodeURIComponent(token)}`, `wsfunction=${encodeURIComponent(fn)}`, "moodlewsrestformat=json", ...Object.entries(params).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)];
 		let res;
 		try {
 			res = await this.http({ url: `${this.baseUrl}/webservice/rest/server.php?${qs.join("&")}`, method: "GET" });
 		} catch (err) {
-			throw new MoodleError(`Cannot reach Moodle at ${this.baseUrl}: ${(err as Error).message}`);
+			throw said((m) => new MoodleError(m), "err.siteUnreachable", { site: "Moodle", url: this.baseUrl, why: (err as Error).message });
 		}
-		if (res.status >= 400) throw new MoodleError(`Moodle returned HTTP ${res.status}`, res.status);
+		if (res.status >= 400) throw said((m) => new MoodleError(m, res.status), "err.siteHttp", { site: "Moodle", status: res.status, detail: "" });
 		let json: unknown;
 		try {
 			json = JSON.parse(res.text);
 		} catch {
-			throw new MoodleError(`Moodle returned something that is not JSON (is the URL the site's address, and are web services enabled?): ${res.text.slice(0, 120)}`);
+			throw said((m) => new MoodleError(m), "err.moodleNotJson", { answer: res.text.slice(0, 120) });
 		}
 		if (json && typeof json === "object" && !Array.isArray(json) && typeof (json as Json).exception === "string") {
 			const e = json as Json;
 			const code = typeof e.errorcode === "string" ? e.errorcode : "";
-			const hint = code === "invalidtoken" ? " Check the token (Preferences → Security keys)." : code === "accessexception" ? " The token's service does not allow this function; use the Moodle mobile web service token." : "";
-			throw new MoodleError(`${typeof e.message === "string" ? e.message : code || "Moodle error"}.${hint}`);
+			const message = typeof e.message === "string" ? e.message : code || "Moodle error";
+			if (code === "invalidtoken") throw said((m) => new MoodleError(m), "err.moodleRejected", { message });
+			if (code === "accessexception") throw said((m) => new MoodleError(m), "err.moodleService", { message });
+			throw new MoodleError(`${message}.`);
 		}
 		return json;
 	}

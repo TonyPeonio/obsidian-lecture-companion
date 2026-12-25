@@ -14,6 +14,7 @@ import { cleanTranscript } from "./session";
 import { withoutTypedNotes } from "./core/transcript";
 import type { SlideMatching } from "./settings";
 import type { NoteTarget } from "./vault";
+import { reasonOf, t } from "./i18n";
 import { SlidePickerModal } from "./slide-picker";
 
 const MAX_CANDIDATES = 120;
@@ -79,7 +80,7 @@ export class SlideMatcher {
 		const previousNames = await this.previousDeckNames(req.course, req.target.path);
 		// Decks are matched against what was said: a note the student typed is their words, not the lecture's.
 		const transcript = withoutTypedNotes(cleanTranscript(req.transcript, false));
-		const ranked = rankSlides(transcript, candidates, { previousNames });
+		const ranked = rankSlides(transcript, candidates, { previousNames }, t);
 		const hasTranscript = transcript.length > 0;
 
 		let chosen: RankedSlide[];
@@ -117,7 +118,7 @@ export class SlideMatcher {
 			if (!file) continue;
 			const safeName = safeFileName(file.displayName || file.filename);
 			if (existing.includes(`[[${safeName}`) || existing.includes(`[[${safeName.replace(/\.pptx$/i, ".pdf")}`)) continue;
-			req.onStatus?.(`Downloading ${file.displayName}…`);
+			req.onStatus?.(t("slides.downloading", { file: file.displayName }));
 			try {
 				const { bytes } = await this.plugin.lms().download(file);
 				const saved = await this.plugin.saveDeck(bytes, safeName, req.target.path);
@@ -130,7 +131,7 @@ export class SlideMatcher {
 				});
 				result.attached.push(file.displayName);
 			} catch (err) {
-				result.errors.push(`${file.displayName}: ${(err as Error).message}`);
+				result.errors.push(`${file.displayName}: ${reasonOf(err)}`);
 			}
 		}
 		// The decks took a while to download: the note may be gone, or the plugin unloaded, by now.
@@ -170,7 +171,7 @@ export class SlideMatcher {
 			if (hit && hit.updatedAt === file.updatedAt) {
 				text = hit.text;
 			} else {
-				req.onStatus?.(`Reading ${file.displayName}…`);
+				req.onStatus?.(t("slides.reading", { file: file.displayName }));
 				text = await this.extract(file);
 				cache.entries[key] = { updatedAt: file.updatedAt, name: file.displayName, text };
 				dirty = true;
@@ -187,7 +188,7 @@ export class SlideMatcher {
 			const { bytes, contentType } = await this.plugin.lms().download(file);
 			return (await extractSlideText(file.displayName, bytes, { loadPdfJs: () => loadPdfJs() as Promise<PdfJsLike> }, contentType)) ?? "";
 		} catch (err) {
-			new Notice(`Could not read ${file.displayName}: ${(err as Error).message}`, 6000);
+			new Notice(t("slides.notRead", { file: file.displayName, reason: reasonOf(err) }), 6000);
 			return "";
 		}
 	}

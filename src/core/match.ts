@@ -3,6 +3,8 @@
 // worksheet or syllabus. Upload dates play no part. Pure functions; the plugin gathers
 // candidates and shows the picker.
 
+import { english, type Translate } from "../i18n-en";
+
 export interface SlideCandidate {
 	id: number;
 	name: string;
@@ -123,7 +125,7 @@ export function slideLikeness(name: string, text: string, linkText = ""): number
 	return Math.max(-1, Math.min(1, score));
 }
 
-export function rankSlides(transcript: string, candidates: SlideCandidate[], opts: RankOptions): RankedSlide[] {
+export function rankSlides(transcript: string, candidates: SlideCandidate[], opts: RankOptions, tr: Translate = english): RankedSlide[] {
 	const sims = tfidfSimilarities(transcript, candidates.map((c) => c.text));
 	const previous = new Set(opts.previousNames.map((n) => n.toLowerCase()));
 	const hasTranscript = tokenize(transcript).length >= 20;
@@ -131,13 +133,13 @@ export function rankSlides(transcript: string, candidates: SlideCandidate[], opt
 	const ranked: RankedSlide[] = candidates.map((c, i) => {
 		const reasons: string[] = [];
 		const similarity = sims[i] ?? 0;
-		if (!c.text.trim()) reasons.push("no text in file");
-		else if (hasTranscript) reasons.push(`${Math.round(similarity * 100)}% match with transcript`);
+		if (!c.text.trim()) reasons.push(tr("pick.noText"));
+		else if (hasTranscript) reasons.push(tr("pick.match", { percent: Math.round(similarity * 100) }));
 		const likeness = slideLikeness(c.name, c.text, c.linkText);
-		if (c.linkText) reasons.push(`linked as “${c.linkText}”`);
-		if (likeness <= -0.5) reasons.push("does not look like a deck");
-		else if (likeness >= 0.5) reasons.push("looks like a deck");
-		if (previous.has(c.name.toLowerCase())) reasons.push("used in an earlier lecture");
+		if (c.linkText) reasons.push(tr("pick.linked", { text: c.linkText }));
+		if (likeness <= -0.5) reasons.push(tr("pick.notDeck"));
+		else if (likeness >= 0.5) reasons.push(tr("pick.deck"));
+		if (previous.has(c.name.toLowerCase())) reasons.push(tr("pick.used"));
 		const n = sequenceNumber(c.name);
 		if (n !== null && likeness > 0) reasons.push(`#${n} in its series`);
 		return { ...c, similarity, slideLikeness: likeness, score: similarity + 0.1 * likeness, reasons, selected: false };

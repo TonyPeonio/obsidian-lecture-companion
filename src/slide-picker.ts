@@ -1,6 +1,7 @@
 import { type App, Modal } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
 import type { RankedSlide } from "./core/match";
+import { reasonOf, t } from "./i18n";
 
 /** Lets the user confirm which decks belong to a lecture. Resolves with the chosen decks, or null when dismissed. */
 export class SlidePickerModal extends Modal {
@@ -27,18 +28,16 @@ export class SlidePickerModal extends Modal {
 	}
 
 	onOpen(): void {
-		this.titleEl.setText(`Slides for ${this.course} — ${this.date}`);
+		this.titleEl.setText(t("pick.title", { course: this.course, date: this.date }));
 		this.modalEl.addClass("lc-picker-modal");
 		this.contentEl.createEl("p", {
 			cls: "lc-picker-hint",
-			text: this.hasTranscript
-				? "Ranked by how much each file's text overlaps the transcript, and whether it looks like a deck rather than a worksheet. The best match is checked; tick another only if the lecture used two decks."
-				: "No transcript yet, so these are ranked only by how much they look like a deck. Check the deck for this lecture.",
+			text: t(this.hasTranscript ? "pick.hint" : "pick.hintNoTranscript"),
 		});
 		if (this.onAutoAccept) {
 			this.contentEl.createEl("p", {
 				cls: "lc-picker-hint",
-				text: "Usually right? \"Attach and stop asking\" switches Match slides to the lecture to Automatic (no dialog whenever one deck clearly wins). \"Always take the best match\" never asks again and attaches the top-ranked deck even when the ranking is close. Both can be changed back in settings.",
+				text: t("pick.hintAuto"),
 			});
 		}
 		const list = this.contentEl.createDiv({ cls: "lc-picker-list" });
@@ -55,10 +54,10 @@ export class SlidePickerModal extends Modal {
 			body.createDiv({ cls: "lc-picker-meta", text: meta.join(" · ") });
 			const bar = row.createEl("progress", { cls: "lc-picker-score", attr: { max: "1" } });
 			bar.value = Math.min(1, r.similarity);
-			bar.title = `${Math.round(r.similarity * 100)}% transcript match`;
+			bar.title = t("pick.match", { percent: Math.round(r.similarity * 100) });
 		}
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
-		const attach = buttons.createEl("button", { text: "Attach selected", cls: "mod-cta" });
+		const attach = buttons.createEl("button", { text: t("pick.attach"), cls: "mod-cta" });
 		attach.addEventListener("click", () => this.finish(this.selected()));
 		if (this.onAutoAccept) {
 			const stop = (mode: "auto" | "always", label: string, done: string) => {
@@ -66,17 +65,17 @@ export class SlidePickerModal extends Modal {
 				btn.addEventListener("click", () => {
 					btn.disabled = true;
 					void this.onAutoAccept?.(mode)
-						.then(() => new Notice(`${done} Change this under Settings → Course files → Match slides to the lecture.`, 8000))
-						.catch((err: unknown) => new Notice(`Could not save the setting: ${(err as Error).message}`, 8000))
+						.then(() => new Notice(`${done} ${t("pick.changeIt")}`, 8000))
+						.catch((err: unknown) => new Notice(t("pick.saveFailed", { reason: reasonOf(err) }), 8000))
 						.finally(() => this.finish(this.selected()));
 				});
 			};
-			stop("auto", "Attach and stop asking", "Slides are now attached automatically when one deck clearly wins.");
-			stop("always", "Always take the best match", "The top-ranked deck is now attached without asking.");
+			stop("auto", t("pick.auto"), t("pick.autoDone"));
+			stop("always", t("pick.always"), t("pick.alwaysDone"));
 		}
-		buttons.createEl("button", { text: "Select all" }).addEventListener("click", () => this.checks.forEach((c) => (c.checked = true)));
-		buttons.createEl("button", { text: "None" }).addEventListener("click", () => this.checks.forEach((c) => (c.checked = false)));
-		buttons.createEl("button", { text: "Skip" }).addEventListener("click", () => this.finish(null));
+		buttons.createEl("button", { text: t("pick.all") }).addEventListener("click", () => this.checks.forEach((c) => (c.checked = true)));
+		buttons.createEl("button", { text: t("pick.none") }).addEventListener("click", () => this.checks.forEach((c) => (c.checked = false)));
+		buttons.createEl("button", { text: t("pick.skip") }).addEventListener("click", () => this.finish(null));
 	}
 
 	onClose(): void {

@@ -21,7 +21,11 @@ export class ClassReminders {
 
 	register(): void {
 		this.plugin.registerInterval(window.setInterval(() => void this.tick(), 30_000));
-		this.plugin.app.workspace.onLayoutReady(() => window.setTimeout(() => void this.tick(), 5_000));
+		this.plugin.app.workspace.onLayoutReady(() => {
+			const first = window.setTimeout(() => void this.tick(), 5_000);
+			// Switched off right after the start: it does not ask any more.
+			this.plugin.register(() => window.clearTimeout(first));
+		});
 	}
 
 	/** Today's classes from both sources (Canvas events fetched at most every 3 hours). */

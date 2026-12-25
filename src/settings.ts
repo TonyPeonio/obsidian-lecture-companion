@@ -87,6 +87,8 @@ export interface LectureCompanionSettings {
 	vocabularyExtra: string;
 	/** After slides are matched, link transcript paragraphs to the slide being discussed. */
 	alignSlides: boolean;
+	/** Put the text of a deck the student added to the Slides section under it, for the summary and the links (see core/own-slides). */
+	readOwnSlides: boolean;
 	/** Mark short questions from the room with **Q:** in the transcript. */
 	detectQuestions: boolean;
 	/** "Catch me up" summarizes this many minutes of the live transcript. */
@@ -197,6 +199,7 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	whisperVocabulary: true,
 	vocabularyExtra: "",
 	alignSlides: true,
+	readOwnSlides: true,
 	detectQuestions: true,
 	catchUpMinutes: 5,
 	classReminders: true,

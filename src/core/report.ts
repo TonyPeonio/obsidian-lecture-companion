@@ -42,15 +42,15 @@ export class LogBuffer {
 const FAILURE_WORDS: readonly RegExp[] = [
 	/\b(fail(?:ed|s|ure)?|could not|cannot|can't|error|unable|not found|refused|timed out|crash)/i,
 	// German
-	/fehler|fehlgeschlagen|konnten? (?:[^.:]+ )?nicht|nicht (?:erreichbar|gefunden|starten)|verweigert/i,
+	/fehler|fehlgeschlagen|konnten? (?:[^.:]+ )?nicht|nicht (?:erreichbar|gefunden|starten)|verweigert|abgelehnt/i,
 	// Spanish
 	/\bno (?:se )?(?:pud|puede|supo|respond|encontr)|\bcon error|denegó/i,
 	// French
-	/échec|erreur|impossible d|introuvable|ne (?:répond|peut) pas|a pas (?:répondu|trouvé)|pas accessible|a été refusé/i,
+	/échec|échoué|erreur|impossible d|introuvable|ne (?:répond|peut) pas|a pas (?:répondu|trouvé)|pas accessible|a (?:été )?refusé/i,
 	// Portuguese
-	/falha|\berro\b|não (?:foi possível|respondeu|responde|consegue|conseguiu|pôde|foi encontrado)|negad[oa]/i,
+	/falh(?:a|ou)|\berros?\b|recusou|não (?:encontrad|foi possível|respondeu|responde|consegue|conseguiu|pôde|foi encontrado)|negad[oa]/i,
 	// Chinese
-	/失败|错误|无法|连接不上|没有找到|没能|被拒绝/,
+	/失败|错误|无法|连接不上|没有找到|没能|拒绝/,
 ];
 
 /** Notice text that reads as a failure (these get a "Report" link). */

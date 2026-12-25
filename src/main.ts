@@ -1,10 +1,13 @@
-import { FileSystemAdapter, Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, loadPdfJs, Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 import { LcNotice as Notice, logError } from "./report-modal";
 import { describePull, pullSlides } from "./canvas-pull";
 import { conventionsBlock, upsertConventions } from "./core/agent-bridge";
 import { CanvasClient, resolveCourse, type CanvasCourse } from "./core/canvas";
 import type { HttpRequest } from "./core/http";
 import { alignTranscriptToSlides } from "./core/align";
+import { extractSlideText } from "./core/extract";
+import type { PdfJsLike } from "./core/extract/pdf";
+import { addDeckText, decksWithoutText, usableDeckText } from "./core/own-slides";
 import { buildReviewNote, buildReviewOverviewMessages, lecturesInRange, reviewNotePath } from "./core/review";
 import { addDeadlines, deadlineBullets, lectureLinkTarget, type DeadlineSource } from "./core/deadlines";
 import { buildVocabulary, definedTerms, extraVocabulary, requestPrompt } from "./core/vocab";
@@ -34,6 +37,7 @@ import { VIDEO_PROPERTY } from "./core/video-link";
 import { REPO_URL } from "./core/report";
 import { serviceNotReady } from "./core/service-errors";
 import { reasonOf, t } from "./i18n";
+import { said } from "./i18n-en";
 import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
 import { buildTranslateMessages, cleanTranslation, translatedHeading, translationChunks } from "./core/translate";
@@ -366,15 +370,15 @@ export default class LectureCompanionPlugin extends Plugin {
 				const file = this.app.workspace.getActiveFile();
 				if (!(file instanceof TFile) || file.extension !== "md") return false;
 				if (!checking) {
-					const notice = new Notice("Converting…", 0);
+					const notice = new Notice(t("slides.converting"), 0);
 					this.convertPptxInNote(file.path).then(
 						(r) => {
 							notice.hide();
-							new Notice(`${r.converted} deck${r.converted === 1 ? "" : "s"} converted to PDF.${r.errors.length ? ` ${r.errors.join("; ")}` : ""}`, 8000);
+							new Notice(`${t(r.converted === 1 ? "slides.convertedOne" : "slides.converted", { count: r.converted })}${r.errors.length ? ` ${r.errors.join("; ")}` : ""}`, 8000);
 						},
 						(err: Error) => {
 							notice.hide();
-							new Notice(err.message, 8000);
+							new Notice(reasonOf(err), 8000);
 						},
 					);
 				}
@@ -443,7 +447,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			checkCallback: (checking) => {
 				const file = this.app.workspace.getActiveFile();
 				if (!(file instanceof TFile) || file.extension !== "md" || this.session.isBusy) return false;
-				if (!checking) void this.alignSlidesInNote(this.targetForExistingNote(file.path), true).catch((err: Error) => new Notice(`Linking failed: ${err.message}`, 8000));
+				if (!checking) void this.linkSlidesCommand(this.targetForExistingNote(file.path)).catch((err: Error) => new Notice(t("notice.linkSlidesFailed", { reason: reasonOf(err) }), 8000));
 				return true;
 			},
 		});
@@ -871,6 +875,8 @@ export default class LectureCompanionPlugin extends Plugin {
 			}
 		}
 		await this.session.targetSettled();
+		if (ctx.canWrite()) await this.readOwnDecks(target, () => ctx.canWrite());
+		await this.session.targetSettled();
 		if (this.settings.alignSlides && ctx.canWrite()) await this.alignSlidesInNote(target, false);
 	}
 
@@ -892,7 +898,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (!this.settings.agentBridge && !verbose) return;
 		const file = this.vault.file("AGENT.md");
 		if (!file) {
-			if (verbose) new Notice("No AGENT.md in the vault root. Create one with Local Vault Agent (Settings → Conventions note → Create) first.", 8000);
+			if (verbose) new Notice(t("notice.agentMissing"), 8000);
 			return;
 		}
 		const block = conventionsBlock({
@@ -909,10 +915,10 @@ export default class LectureCompanionPlugin extends Plugin {
 				return res.text;
 			});
 		} catch (err) {
-			if (verbose) new Notice(`Could not update AGENT.md: ${(err as Error).message}`, 8000);
+			if (verbose) new Notice(t("notice.agentFailed", { reason: reasonOf(err) }), 8000);
 			return;
 		}
-		if (verbose) new Notice(changed ? "Lecture conventions written to AGENT.md." : "AGENT.md already has the current lecture conventions.");
+		if (verbose) new Notice(t(changed ? "notice.agentWritten" : "notice.agentCurrent"));
 	}
 
 	// ----------------------------------------------------------------- settings
@@ -1608,6 +1614,41 @@ export default class LectureCompanionPlugin extends Plugin {
 	}
 
 	/**
+	 * Puts the text of the decks the student added to the Slides section under them, where it is
+	 * missing (see core/own-slides). Returns the files no text could be read from; it never fails:
+	 * the lecture is finished without that text.
+	 */
+	async readOwnDecks(target: NoteTarget, canWrite: () => boolean = () => true): Promise<string[]> {
+		if (!this.settings.readOwnSlides) return [];
+		const unread: string[] = [];
+		const slides = await this.vault.readSection(target, SECTION_SLIDES).catch(() => null);
+		for (const link of decksWithoutText(slides ?? "")) {
+			const file = this.app.metadataCache.getFirstLinkpathDest(link, target.path);
+			if (!file) continue;
+			try {
+				const text = await extractSlideText(file.name, await this.app.vault.readBinary(file), { loadPdfJs: () => loadPdfJs() as Promise<PdfJsLike> });
+				if (!usableDeckText(text)) {
+					unread.push(file.name);
+					continue;
+				}
+				// Reading a long deck takes a moment: the note may be another one's by now, or gone.
+				if (!canWrite()) return unread;
+				await this.vault.rewriteSection(target, SECTION_SLIDES, (section) => addDeckText(section(SECTION_SLIDES) ?? "", link, file.basename, text));
+			} catch {
+				unread.push(file.name);
+			}
+		}
+		return unread;
+	}
+
+	/** "Link transcript paragraphs to slides in this note": reads the student's own decks first, then says how it went. */
+	async linkSlidesCommand(target: NoteTarget): Promise<void> {
+		const unread = await this.readOwnDecks(target);
+		if (unread.length > 0) new Notice(t("slides.unread", { list: unread.join(", ") }), 10_000);
+		await this.alignSlidesInNote(target, true);
+	}
+
+	/**
 	 * Adds slide links to the note's transcript paragraphs (see core/align). Returns how many.
 	 * The note is read and written in one step and is never created: the waiting list calls this
 	 * right after it asked whether it may write, and a note that is deleted or renamed in that
@@ -1625,10 +1666,10 @@ export default class LectureCompanionPlugin extends Plugin {
 		});
 		const links = found.links;
 		if (links === null) {
-			if (verbose) new Notice("No slide text in this note's Slides section to link to (attach a PDF or PowerPoint deck first).", 8000);
+			if (verbose) new Notice(t("slides.noText"), 8000);
 			return 0;
 		}
-		if (verbose) new Notice(links ? `${links} transcript paragraph${links === 1 ? "" : "s"} linked to the slide being discussed.` : "No paragraph matched a slide closely enough to link.", 6000);
+		if (verbose) new Notice(links === 0 ? t("slides.linkedNone") : t(links === 1 ? "slides.linkedOne" : "slides.linked", { count: links }), 6000);
 		return links;
 	}
 
@@ -2098,7 +2139,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				} catch (err) {
 					const vaultPath = await this.vault.attachmentPath(fileName, forNotePath);
 					await this.vault.createBinary(vaultPath, bytes);
-					return { vaultPath, converted: false, note: `PDF conversion failed (${(err as Error).message}); kept the .pptx` };
+					return { vaultPath, converted: false, note: t("slides.convertFailed", { reason: reasonOf(err) }) };
 				}
 			}
 		}
@@ -2110,7 +2151,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** Converts every .pptx embedded in a note to PDF and repoints the links. Returns how many were converted. */
 	async convertPptxInNote(path: string): Promise<{ converted: number; errors: string[] }> {
 		const converter = await this.pptxConverter();
-		if (!converter) throw new Error("No converter found: install PowerPoint or LibreOffice.");
+		if (!converter) throw said((m) => new Error(m), "slides.noConverter");
 		const md = await this.vault.read(path);
 		const names = [...new Set([...md.matchAll(/\[\[(?:[^\]|]*\/)?([^\]|/]+\.pptx)(?:\||\]\])/gi)].map((m) => m[1] ?? "").filter(Boolean))];
 		let converted = 0;
@@ -2118,7 +2159,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		for (const name of names) {
 			const file = this.app.metadataCache.getFirstLinkpathDest(name, path);
 			if (!file) {
-				errors.push(`${name}: file not found`);
+				errors.push(`${name}: ${t("notice.fileUnreachable")}`);
 				continue;
 			}
 			try {
@@ -2172,7 +2213,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (this.courses.length === 0) await this.refreshCourses();
 		const canvasCourse = this.canvasCourseFor(course);
 		if (!canvasCourse) {
-			new Notice(`No course on ${this.lmsName()} matches "${course}"; slides not matched. Add a course name under Settings → Course files if the names differ.`, 8000);
+			new Notice(t("slides.noCourse", { site: this.lmsName(), course }), 10_000);
 			return;
 		}
 		const notice = new Notice(t("notice.matchingSlides"), 0);
@@ -2180,7 +2221,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			const result = await this.matcher.run({ canvasCourse, course, date, target, transcript: text, windowOnly: false, mode, replace: false, offerAutoAccept: true, onStatus: (m) => notice.setMessage(m) });
 			notice.hide();
 			if (result.attached.length) new Notice(t("notice.slidesAttached", { list: result.attached.join(", ") }), 6000);
-			else if (!result.skipped && result.candidates === 0) new Notice(`No slide files found in that ${this.lmsName()} course.`, 6000);
+			else if (!result.skipped && result.candidates === 0) new Notice(t("slides.noFiles", { site: this.lmsName() }), 6000);
 			for (const e of result.errors) new Notice(e, 8000);
 		} catch (err) {
 			notice.hide();
@@ -2298,7 +2339,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** "Choose slides for this lecture note": re-pick from the whole course and replace the Slides section. */
 	async chooseSlidesForNote(path: string): Promise<void> {
 		if (!this.lms().configured) {
-			new Notice("No course site is set up (optional): choose Canvas or Moodle under Settings → Course files to download slides. Recording and summaries work without it.", 8000);
+			new Notice(t("slides.noSite"), 10_000);
 			return;
 		}
 		const md = await this.vault.read(path);
@@ -2309,49 +2350,49 @@ export default class LectureCompanionPlugin extends Plugin {
 		const date = /^date:\s*(\d{4}-\d{2}-\d{2})/m.exec(fm)?.[1] ?? /(\d{4}-\d{2}-\d{2})\.md$/.exec(path)?.[1] ?? toISODate();
 		const target = this.targetForExistingNote(path);
 		if (this.isMeeting(course)) {
-			new Notice(`"${course}" is a meeting series, so it has no course-site slides. Remove it from the meeting list in settings if it is a course.`, 8000);
+			new Notice(t("slides.meeting", { name: course }), 8000);
 			return;
 		}
 		await this.learnCourseAlias(course);
 		const canvasCourse = this.canvasCourseFor(course);
 		if (!canvasCourse) {
-			new Notice(`No course on ${this.lmsName()} matches "${course}". Add a course name under Settings → Course files (course id = ${course}).`, 8000);
+			new Notice(t("slides.noCourse", { site: this.lmsName(), course }), 10_000);
 			return;
 		}
 		const transcript = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
-		const notice = new Notice("Reading the course's slide decks…", 0);
+		const notice = new Notice(t("slides.readingAll"), 0);
 		try {
 			const result = await this.matcher.run({ canvasCourse, course, date, target, transcript, windowOnly: false, mode: "ask", replace: true, onStatus: (m) => notice.setMessage(m) });
 			notice.hide();
 			if (result.skipped) return;
 			if (this.settings.alignSlides && result.attached.length) await this.alignSlidesInNote(target, false).catch(() => 0);
-			new Notice(result.attached.length ? `Slides replaced: ${result.attached.join(", ")}. Run "Summarize this lecture note" to refresh the summary.` : "Slides section cleared.", 8000);
+			new Notice(result.attached.length ? t("slides.replaced", { list: result.attached.join(", "), command: t("cmd.summarize") }) : t("slides.cleared"), 8000);
 			for (const e of result.errors) new Notice(e, 8000);
 		} catch (err) {
 			notice.hide();
-			new Notice(`Choosing slides failed: ${(err as Error).message}`, 8000);
+			new Notice(t("notice.slidesFailed", { reason: reasonOf(err) }), 8000);
 		}
 	}
 
 	async pullSlidesCommand(date: string, courseQuery?: string): Promise<void> {
 		if (!this.lms().configured) {
-			new Notice("No course site is set up (optional): choose Canvas or Moodle under Settings → Course files to download slides. Recording and summaries work without it.", 8000);
+			new Notice(t("slides.noSite"), 10_000);
 			return;
 		}
-		const notice = new Notice(`Pulling slides from ${this.lmsName()}…`, 0);
+		const notice = new Notice(t("slides.pulling", { site: this.lmsName() }), 0);
 		try {
 			if (this.courses.length === 0) await this.refreshCourses();
 			let courses = this.courses;
 			if (courseQuery && this.isMeeting(courseQuery)) {
 				notice.hide();
-				new Notice(`"${courseQuery}" is a meeting series; there are no course-site slides to pull. Clear the course box to pull for every course.`, 8000);
+				new Notice(t("slides.meetingPull", { name: courseQuery }), 8000);
 				return;
 			}
 			if (courseQuery) {
 				const course = this.canvasCourseFor(courseQuery);
 				if (!course) {
 					notice.hide();
-					new Notice(`No active ${this.lmsName()} course matches "${courseQuery}".`);
+					new Notice(t("slides.noCourse", { site: this.lmsName(), course: courseQuery }), 10_000);
 					return;
 				}
 				courses = [course];
@@ -2359,13 +2400,13 @@ export default class LectureCompanionPlugin extends Plugin {
 			if (this.settings.slideMatching === "off") {
 				const results = await pullSlides(this, { date, course: courseQuery ? courses[0] : undefined, onStatus: (m) => notice.setMessage(m) });
 				notice.hide();
-				new Notice(describePull(results), 8000);
+				new Notice(describePull(results, t), 8000);
 			} else {
 				const attached: string[] = [];
 				const errors: string[] = [];
 				for (const canvasCourse of courses) {
 					const course = vaultCourseName(this.settings, canvasCourse);
-					notice.setMessage(`Checking ${course}…`);
+					notice.setMessage(t("slides.checking", { course }));
 					// Only create a lecture note when the window actually holds files.
 					const probe = await this.matcher.candidateCount(canvasCourse, date, true);
 					if (probe === 0) continue;
@@ -2376,14 +2417,17 @@ export default class LectureCompanionPlugin extends Plugin {
 					errors.push(...result.errors);
 				}
 				notice.hide();
-				new Notice(attached.length ? `Attached ${attached.length}: ${attached.join(", ")}` : "No new slide files in that window.", 8000);
+				new Notice(attached.length ? t("notice.slidesAttached", { list: attached.join(", ") }) : t("slides.noneNew"), 8000);
 				for (const e of errors) new Notice(e, 8000);
 			}
-			this.settings.lastCanvasPull = toISODate();
-			await this.saveSettings();
+			// One course, or another day's files, is not the day's pull: that is still to come.
+			if (!courseQuery && date === toISODate()) {
+				this.settings.lastCanvasPull = date;
+				await this.saveSettings();
+			}
 		} catch (err) {
 			notice.hide();
-			new Notice(`Slide pull from ${this.lmsName()} failed: ${(err as Error).message}`, 8000);
+			new Notice(t("slides.pullFailed", { site: this.lmsName(), reason: reasonOf(err) }), 8000);
 		}
 	}
 
