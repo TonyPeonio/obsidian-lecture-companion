@@ -522,7 +522,7 @@ export class LectureView extends ItemView {
 			const target = await this.plugin.importCaptions(course, this.dateInput.value || toISODate(), choice.captions.segments, choice.video);
 			if (target) new Notice(t("notice.captionsWritten", { path: target.path }));
 		} catch (err) {
-			new Notice(t("notice.captionsFailed", { reason: (err as Error).message }), 10_000);
+			new Notice(t("notice.captionsFailed", { reason: reasonOf(err) }), 10_000);
 		}
 	}
 

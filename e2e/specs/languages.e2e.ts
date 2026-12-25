@@ -147,7 +147,9 @@ describe("Lecture Companion in Obsidian's language", function () {
 			const idle = await fits(".lc-root", "panel");
 			expect(idle).toContain(words["panel.recordShort"]);
 			expect(idle).toContain(words["panel.transcriptPlaceholder"]);
-			await browser.execute(() => document.querySelector<HTMLElement>(".lc-root button[aria-haspopup='menu']")?.click());
+			// Without a course the menu's entries ask for one.
+			await (await browser.$(".lc-root .lc-course")).setValue("Algo");
+			await (await browser.$(".lc-root button[aria-haspopup='menu']")).click();
 			await fits(".menu", "menu");
 			// A menu wants the mouse, not a click made by a script.
 			await (await browser.$(`//div[contains(@class, 'menu-item') and contains(., "${words["panel.captions"]}")]`)).click();
