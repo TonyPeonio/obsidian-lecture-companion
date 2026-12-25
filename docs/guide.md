@@ -140,7 +140,8 @@ to set it up, [Installing](install.md).
 - **Ollama or any OpenAI-compatible server.** Summaries, flashcards, catch-ups, review notes and
   translations run on Ollama (default) or on LM Studio, llama.cpp's `llama-server`, Jan, vLLM or
   LocalAI through `/v1/chat/completions`, streamed.
-- **Languages.** Summaries in the lecture's language or one you choose (*Summary language*), and
+- **Languages.** Summaries [in the lecture's language](#the-language-of-a-summary) or one you choose
+  (*Summary language*), and
   **Translate the transcript of this note** adds a translated copy with the same timestamps
   under its own heading, to read side by side. The interface follows Obsidian's language; only
   English is translated so far (see `src/i18n-en.ts` to contribute one).
@@ -658,6 +659,23 @@ Such a summary is longer than one of a short lecture: each part is asked for 5 t
 points. Because the notes are joined as written, what the model gets wrong in a part stays;
 only the times are checked (see [Measured](measured.md)).
 
+### The language of a summary
+
+With **Summary language** left empty, a summary is in the language the lecture was given in. Chat
+models answer in English when they are only told "the language of the lecture", so the plugin
+recognizes the language by the frequent words of the transcript and names it in the request. That
+happens on your computer. It knows Arabic, Bulgarian, Catalan, Chinese (simplified and traditional),
+Czech, Danish, Dutch, English, Finnish, French, German, Greek, Hebrew, Hindi, Hungarian, Indonesian,
+Italian, Japanese, Korean, Norwegian, Persian, Polish, Portuguese, Romanian, Russian, Slovak, Spanish,
+Swedish, Thai, Turkish, Ukrainian, Urdu and Vietnamese. For another language, or a lecture held in two,
+write the language into **Summary language**. Whether a chat model writes a language well is
+another matter; the larger ones do better.
+
+The section headings (*Key points*, *Announcements and deadlines* …) stay in English in every language:
+the course TODO list, flashcards and the course note find the parts of a summary by them. The speech
+model has a setting of its own (**Language**, `en` unless you change it): set it to the lecture's
+language or to `auto`, or the transcript itself is wrong.
+
 ### Where the times come from
 
 The chat model is asked to end every point with the time of the paragraph it comes from. Models
@@ -666,7 +684,8 @@ wrong paragraph now and then. So the plugin compares each point that has no time
 transcript and gives it the time of the paragraph that holds its words, rare words counting for
 more than common ones. A time that the model wrote stays, unless the transcript around it shares no
 word with the point and another paragraph does hold its words. This takes a moment, needs no
-further call to the model, and works for summaries in the language of the lecture. A point no
+further call to the model, and works for summaries in the language of the lecture, if that is
+written with spaces between the words (not for Chinese, Japanese or Thai). A point no
 paragraph stands out for keeps no time, and the plugin adds none to the sentence at the top or to
 the review questions. As with everything in a summary: the time is there so that you can check it.
 
@@ -797,8 +816,8 @@ What follows from that:
   them for offered, as above.
 - A note with two recordings has two sets of times that both start at 0:00, so rule 2 can take
   an announcement of the second for one of the first.
-- The section is found by its English heading. If the model writes the heading in another
-  language, nothing is added. "None" is recognized in English and as a single word in a few
+- The section is found by its English heading, which the model is told to keep. If it writes the
+  heading in another language all the same, nothing is added. "None" is recognized in English and as a single word in a few
   other languages.
 - In the "Sections in the course note" layout the list is the *TODO* section of the note that
   holds the lecture's date section, and the link back points at that date heading.
@@ -822,7 +841,8 @@ everything, as it did.
   `http://localhost:1337`, vLLM `http://localhost:8000`), the model name as the server lists it
   (**Test** shows them) and, only if the server needs one, an API key. Set the context length when
   you load the model in that server; *Context window* applies to Ollama only.
-- **Summary language / Translate transcripts to** — empty summary language keeps the lecture's.
+- **Summary language / Translate transcripts to** — empty summary language keeps the lecture's, see
+  [The language of a summary](#the-language-of-a-summary).
 - **Add deadlines to the course TODO list** (Summaries) — on by default. After a lecture's
   summary, also one written later by the waiting list, its *Announcements and deadlines* go to
   the course note's TODO list; see [Limits of the deadline list](#limits-of-the-deadline-list).

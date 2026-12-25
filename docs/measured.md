@@ -177,7 +177,7 @@ after the other) and a German one, read against what was said:
   anemia, lazy deletion, base editors) that Qwen usually had.
 - **4 minutes, two each.** Here Gemma was the less complete one: it missed the reading for next time once.
 - All six summaries of the German lecture came out in English, although the request asks for the language of
-  the lecture. That is not new in this version and not fixed in it.
+  the lecture. Fixed in 0.11.2, see [below](#the-language-of-a-summary-0112).
 
 **Tried and not used.** More threads or a larger batch made no difference beyond that between two runs.
 The builds of `qwen3.5:4b` that draft words ahead were slower with drafting than without (267 and 324 s against
@@ -193,3 +193,41 @@ times as long as its summary. The same five questions, both answered in full:
 | `qwen3.5:4b`, Linux x64, 45 minutes | 280 s | 91 s |
 | `gemma4:e4b-it-qat`, Linux x64, 50 minutes | 120 s | 26 s |
 | `gemma4:e4b-it-qat`, Windows ARM, 50 minutes | 339 s | 37 s |
+
+## The language of a summary (0.11.2)
+
+`.github/workflows/language.yml` (by hand) has short lectures in German, Spanish, French, Portuguese, Italian,
+Polish, Chinese and Japanese (`scripts/lectures.ts`, two to four minutes each, written for this test)
+summarized with the plugin's own code by the four chat models the setup suggests, on Linux without a graphics card.
+A line counts as English when it has more frequent English words than words of the lecture's language.
+
+The first 450 tokens of a summary, one for each model and lecture, 32 for each way to ask:
+
+| What the request says | In the lecture's language | Section headings translated |
+|---|---|---|
+| "in the language of the lecture" (until 0.11.1) | 0 of 32 | 0 |
+| the same once more after the transcript | 6 of 32 | 0 |
+| the language by name, after the transcript | 23 of 32 | 0 |
+| the language by name, in the instructions (*Summary language* filled in, until 0.11.1) | 31 of 32 | 2 (`gemma4:e4b-it-qat`, Spanish and Portuguese) |
+
+The plugin now names the language in the instructions, says that the headings stay, and repeats the name after the
+transcript. Without the repetition `qwen3.5:9b` began one Japanese and one Italian summary of eight in English.
+
+Whole summaries with 0.11.2, two for each model and lecture: 64 of 64 in the lecture's language, 2 of their
+1,598 lines read as English, every heading as asked. Also in their language were
+the summaries of 50 minutes, of a lecture read in parts and of a meeting, one each in German and Portuguese by
+`qwen3.5:4b` and `gemma4:e4b-it-qat`.
+With "Write the summary in English." in the student's own instructions, the summary was in English.
+
+Two things went wrong on the way and are repaired by the plugin, not left to the model. Asked for the last two sections
+of a German lecture read in parts, `qwen3.5:4b` translated their headings, and both were lost (two runs); they are
+now taken in the order they were asked for, and were there in the next run. And some sections came as plain lines
+without list marks. In 159 summaries from these runs, 7 had deadlines and 9 had review questions that the plugin
+could not read. With the marks put back 0 and 2 are left, the 2 being the lost sections. Of 17
+summaries of lectures that announced nothing, one had a deadline that was made up: `qwen3.5:2b` wrote in Japanese
+that details would follow.
+
+What this does not say: the lectures are written, not spoken, so nothing about recognizing speech in these
+languages. The summaries were counted, and a few in each model's output read; `qwen3.5:2b` wrote some odd
+words and one wrong result in Polish. The other 24 languages the plugin recognizes are tested for being recognized
+in about fifty words, not with a chat model.
