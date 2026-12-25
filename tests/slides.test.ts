@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { startPlugin, tick, until, type AppUnderTest } from "./plugin-app";
-import { haveOllama, haveWhisper, machine, requestsTo, speech } from "./fake-machine";
+import { answer, haveOllama, haveWhisper, machine, requestsTo, speech } from "./fake-machine";
 import { CANVAS, haveCanvas, haveMoodle, MOODLE, pdf, PHOTOSYNTHESIS, readablePdfs, SORTING } from "./fake-campus";
 import { lectureOnDisk, LONG_TRANSCRIPT, section } from "./notes-on-disk";
 import { toISODate } from "../src/core/notes";
@@ -63,6 +63,32 @@ describe("Choose slides for this lecture note", () => {
 			await settled(app);
 		}
 		expect(requestsTo("/download/")).toHaveLength(2);
+	});
+
+	it("a damaged list of decks that were read is made anew", async () => {
+		haveCanvas([BIO]);
+		const cache = ".obsidian/plugins/lecture-companion/slide-cache.json";
+		const app = await startPlugin({ files: { [NOTE]: lectureOnDisk({ transcript: LONG_TRANSCRIPT }) }, settings: CANVAS });
+		await app.app.vault.adapter.write(cache, "{ not json");
+		app.open(NOTE);
+		await app.command("choose-slides");
+		await until("the picker", () => app.modals.length === 1);
+		await app.press(t("pick.attach"));
+		await until("the slides", () => section(app.read(NOTE), "Slides").includes("Week 3 Sorting.pdf"));
+		expect(Object.keys((JSON.parse(await app.app.vault.adapter.read(cache)) as { entries: object }).entries)).toHaveLength(2);
+	});
+
+	it("a deck that cannot be downloaded again is named, and the note says that it has no slides", async () => {
+		haveCanvas([BIO]);
+		const app = await startPlugin({ files: { [NOTE]: lectureOnDisk({ transcript: LONG_TRANSCRIPT }) }, settings: CANVAS });
+		app.open(NOTE);
+		await app.command("choose-slides");
+		await until("the picker", () => app.modals.length === 1);
+		answer(/school\.example\/download/, () => ({ status: 500, text: "Internal error" }));
+		await app.press(t("pick.attach"));
+		await until("the reason", () => app.notices().includes("Week 3 Sorting.pdf:"));
+		expect(section(app.read(NOTE), "Slides")).toBe("_No slides yet._");
+		expect(section(app.read(NOTE), "Transcript")).toBe(LONG_TRANSCRIPT);
 	});
 
 	it("without a course site, or for a course the site does not know, says what to do", async () => {
@@ -179,6 +205,17 @@ describe("Pull today's slides", () => {
 		await until("the reason", () => /failed/.test(wrong.notices()));
 		await settled(wrong);
 		expect(wrong.saved().lastCanvasPull ?? "").toBe("");
+	});
+
+	it("pulled twice, attaches each deck once", async () => {
+		haveCanvas([{ ...BIO, decks: [fresh] }]);
+		const app = await startPlugin({ settings: { ...CANVAS, slideMatching: "off" } });
+		for (let i = 0; i < 2; i++) {
+			app.clearNotices();
+			await app.command("pull-canvas-slides");
+			await until("the end", () => app.notices() !== "" && app.stuckNotices().length === 0);
+		}
+		expect(section(app.read(`Courses/Bio/${TODAY}.md`), "Slides").split("![[Week 3 Sorting.pdf")).toHaveLength(2);
 	});
 
 	it("by itself once a day when that is switched on", async () => {

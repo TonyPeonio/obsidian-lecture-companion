@@ -3,7 +3,8 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { MANIFEST, page, startPlugin, tick, until, type AppUnderTest } from "./plugin-app";
-import { haveWhisper, machine, speech } from "./fake-machine";
+import { answer, haveWhisper, machine, speech } from "./fake-machine";
+import { CANVAS, haveCanvas } from "./fake-campus";
 import { environment, type Notice } from "./obsidian-mock";
 import { lectureOnDisk, section } from "./notes-on-disk";
 import { t } from "../src/i18n";
@@ -84,6 +85,36 @@ describe("when a class begins", () => {
 		expect(app.has(NOTE)).toBe(true);
 		await advance(60);
 		expect(app.modals).toEqual([]);
+	});
+
+	it("knows class times from the course calendar, too, and asks Canvas for them only now and then", async () => {
+		monday();
+		haveCanvas([{ id: 5, name: "Bio", code: "BIO1" }]);
+		const at = (h: number, m: number): string => new Date(2026, 2, 2, h, m).toISOString();
+		answer(/calendar_events/, () => ({
+			json: [
+				{ title: "Lecture", start_at: at(10, 0), end_at: at(11, 0), context_code: "course_5" },
+				{ title: "Exam week", start_at: at(9, 59), end_at: at(18, 0), context_code: "course_5" },
+				{ title: "Holiday", start_at: at(0, 0), all_day: true, context_code: "course_5" },
+				{ title: "Somebody else's", start_at: at(10, 0), end_at: at(11, 0), context_code: "course_9" },
+			],
+		}));
+		const app = await startPlugin({ settings: { ...CANVAS, classRemindersCanvas: true } });
+		await advance(6);
+		expect(app.modals).toHaveLength(1);
+		expect(app.modal.titleEl.textContent).toBe("Bio starts in 2 min. Record?");
+		app.modal.close();
+		await advance(600);
+		expect(machine.requests.filter((r) => r.url.includes("calendar_events"))).toHaveLength(1);
+		expect(app.modals).toEqual([]);
+	});
+
+	it("a calendar that cannot be reached costs nothing: the weekly schedule still asks", async () => {
+		monday();
+		const app = await startPlugin({ settings: { ...CANVAS, classRemindersCanvas: true, ...schedule } });
+		await advance(6);
+		expect(app.modal.titleEl.textContent).toBe("Bio starts in 2 min. Record?");
+		expect(app.notices()).toBe("");
 	});
 
 	it("dismissed, does not ask again for this class", async () => {
