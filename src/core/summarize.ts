@@ -431,8 +431,17 @@ One plain sentence (at most 25 words) saying what this lecture covered, from its
  * left out; an answer without headings is taken as the sentence.
  */
 export function assembleSummary(written: string, body: string, kind: "lecture" | "meeting"): string {
-	const section = (heading: string): string => sectionBody(written, heading)?.trim() ?? "";
-	const bare = /^\s*#{1,6}\s/m.test(written) ? "" : (written.split("\n").find((l) => l.trim())?.trim() ?? "");
+	const answer = stripOuterFence(written);
+	const given = answer.split(/^\s*#{1,6}\s+/m).slice(1);
+	const asked = ["In one sentence", kind === "meeting" ? "Overview" : "Questions to review"];
+	const section = (heading: string): string => {
+		const named = sectionBody(answer, heading)?.trim();
+		if (named || given.length !== asked.length) return named ?? "";
+		// Two sections were asked for and two were written, this one under another heading (a translated one).
+		const [title = "", ...lines] = given[asked.indexOf(heading)]?.split("\n") ?? [];
+		return asked.some((h) => h.toLowerCase() === title.trim().toLowerCase()) ? "" : lines.join("\n").trim();
+	};
+	const bare = given.length > 0 ? "" : (answer.split("\n").find((l) => l.trim())?.trim() ?? "");
 	const sentence = section("In one sentence") || bare;
 	const out: string[] = [];
 	if (sentence) out.push(`### In one sentence\n${sentence}`);

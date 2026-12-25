@@ -21,6 +21,8 @@ import { patientFetch } from "./patient-fetch";
 interface Case {
 	/** How often the lecture is read, one after the other. */
 	times?: number;
+	/** Or until it is this long. */
+	chars?: number;
 	numCtx?: number;
 	input?: Partial<SummaryInput>;
 	/** Without the last paragraph, which has the announcements. */
@@ -28,6 +30,8 @@ interface Case {
 	cards?: boolean;
 	/** The request says nothing about the language but "in the language of the lecture", as before 0.11.2. */
 	unnamed?: boolean;
+	/** Print the last answer as the model wrote it. */
+	raw?: boolean;
 	english?: boolean;
 }
 
@@ -37,7 +41,7 @@ const CASES: Record<string, Case> = {
 	/** Fifty minutes: the instruction is far from the end of what the model reads. */
 	long: { times: 17, cards: true },
 	/** Too long for the window: read in parts. */
-	parts: { times: 14, numCtx: 8192, cards: true },
+	parts: { chars: 26000, numCtx: 8192, cards: true, raw: true },
 	quiet: { noEnd: true },
 	meeting: { input: { kind: "meeting" } },
 	english: { input: { extraInstructions: "Write the summary in English." }, english: true },
@@ -95,7 +99,7 @@ async function main(): Promise<void> {
 			if (!it) throw new Error(`no case ${name}`);
 			unnamed = it.unnamed ? lecture.language : "";
 			asked = "";
-			const transcript = transcriptOf(it.noEnd ? lecture.paragraphs.slice(0, -1) : lecture.paragraphs, it.times ?? 1);
+			const transcript = transcriptOf(it.noEnd ? lecture.paragraphs.slice(0, -1) : lecture.paragraphs, it.times ?? Math.ceil((it.chars ?? 1) / lecture.paragraphs.flat().join(" ").length));
 			const input: SummaryInput = { course: "BIO 101", date: "2026-12-24", transcript, kind: "lecture", ...it.input };
 			const cfg = { model, numCtx: it.numCtx ?? DEFAULT_SETTINGS.numCtx, temperature: 0.2, think: false };
 			const start = Date.now();
@@ -116,6 +120,7 @@ async function main(): Promise<void> {
 				note(
 					`| ${code} | ${name} | **${spokenIn(said, own, other)}/${said.length}** | ${it.english ? "–" : spokenIn(said, ENGLISH, lecture.common)} | ${headings.filter((h) => headingsAsked.has(h)).length} | ${headings.filter((h) => !headingsAsked.has(h)).join("; ") || "none"} | ${points.cited}/${points.items} | ${deadlines.length} | ${found}/${lecture.announced.length} | ${terms}/${lecture.terms.length} | ${it.cards ? `${spokenIn(cards.map((c) => c.answer), own, other)}/${cards.length}` : "–"} | ${calls} | ${sec.toFixed(0)} |`,
 				);
+				if (it.raw) texts.push(`\n--- the last answer of ${code}, ${name}\n${written}`);
 				texts.push(`\n===== ${code}, ${name}\n${text}${cards.length ? `\n--- cards\n${cards.map((c) => `${c.question}::${c.answer}`).join("\n")}` : ""}${answer === written ? "" : `\n--- the answer they were read from\n${answer}`}`);
 			} catch (err) {
 				note(`| ${code} | ${name} | failed: ${(err as Error).message.replaceAll("|", "/").slice(0, 200)} |`);

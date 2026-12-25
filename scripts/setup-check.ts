@@ -15,7 +15,6 @@ import { appendFileSync, mkdirSync, readFileSync } from "fs";
 import { request } from "http";
 import * as os from "os";
 import * as path from "path";
-import { Readable } from "stream";
 import type { TranscriptSegment } from "../src/core/audio/pipeline";
 import { LECTURE_SCRIPTS, writtenForm } from "../src/core/bench/scripts";
 import { checkSummary } from "../src/core/faithfulness";
@@ -36,6 +35,7 @@ import { runProblem } from "../src/core/whisper/run-check";
 import { keepsUp, testClip } from "../src/core/whisper/speed";
 import { WhisperServerManager } from "../src/core/whisper/server";
 import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps, nodeServerDeps, ramGb, runWindowsInstaller, tryRun } from "../src/node/deps";
+import { patientFetch } from "./patient-fetch";
 
 // A path like a student's: with spaces and an apostrophe.
 const PLUGIN_DIR = path.join(os.tmpdir(), "Jane's Obsidian Vault", ".obsidian", "plugins", "lecture-companion");
@@ -196,17 +196,6 @@ function sender(old: boolean): HttpRequest {
 }
 
 const OLLAMA_URL = "http://localhost:11434";
-
-/** fetch as a browser has it: Node's own gives up on an answer that takes more than five minutes to begin. */
-const patientFetch = ((input: string, init: RequestInit = {}) =>
-	new Promise<Response>((resolve, reject) => {
-		const req = request(input, { method: init.method ?? "GET", headers: init.headers as Record<string, string> }, (res) => {
-			resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status: res.statusCode }));
-		});
-		req.on("error", reject);
-		if (init.body) req.write(init.body);
-		req.end();
-	})) as unknown as typeof fetch;
 
 /** The benchmark's lecture scripts read one after the other at 150 words a minute, as the plugin writes a transcript. */
 function lecture(minutes: number): string {
