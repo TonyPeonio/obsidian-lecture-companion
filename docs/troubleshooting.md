@@ -28,7 +28,7 @@
 | Summary fails with *"Cannot reach Ollama"* | Ollama is not running (`ollama serve`), or the URL points to another machine that is not reachable. Click **Test** next to the Ollama URL. |
 | Summary fails with *"Model … is not installed"* | The model in Settings → Summaries is not pulled on that Ollama. Run the command in the message, e.g. `ollama pull qwen3.5:9b`, or pick one of the models **Test** lists. |
 | Pull says *unauthorized* / *no permission* for a course | The course hides its Files tab from students. The plugin then falls back to files attached to Modules and files linked from the course's Pages (e.g. a "slides" link on a weekly page), which are readable when published. Slides posted only in Announcements are not collected yet. |
-| Pull finds nothing although slides were posted | The file was uploaded on another day than you pulled for. Raise *Look back (days)* in the Canvas settings, or use *Pull course slides for a date…*. |
+| Pull finds nothing although slides were posted | The file was uploaded on another day than you pulled for. Raise *Look back (days)* under Settings → Slides, or use *Pull course slides for a date…*. |
 | Summary says the transcript is empty | The Transcript section holds only placeholders or an audio embed. Record first; a very short test recording with no speech produces no transcript. |
 | Canvas **Test** says *rejected the access token (401)* | The token was pasted incompletely or has expired. Generate a new one in Canvas and paste it again. |
 | Canvas **Test** says *not found (404)* | The Canvas URL is wrong. It must be the address you log in at, e.g. `https://school.instructure.com`, with no path after it. |

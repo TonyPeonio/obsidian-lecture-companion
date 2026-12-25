@@ -68,6 +68,7 @@ describe("whisper client", () => {
 			text: "a",
 			segments: [{ start: 1.5, end: 2.5, text: "a" }],
 		});
+		expect(parseWhisperResponse('{"segments":[{"start":"01:02:03,500","end":"01:02:04.250","text":"a"}]}').segments).toEqual([{ start: 3723.5, end: 3724.25, text: "a" }]);
 		expect(() => parseWhisperResponse('{"error":"no model"}')).toThrow(WhisperError);
 		expect(() => parseWhisperResponse("<html>")).toThrow(/non-JSON/);
 	});

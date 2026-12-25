@@ -25,6 +25,12 @@ describe("CanvasClient", () => {
 		expect(seen[0]?.headers?.Authorization).toBe("Bearer tok");
 	});
 
+	it.each([400, 401, 403, 404, 500])("an answer with status %s is an error, not an empty list", async (status) => {
+		const { client, routes } = fakeCanvas();
+		routes.set("/api/v1/users/self", { status, body: { id: 7, name: "Not this" } });
+		await expect(client.self()).rejects.toThrow(CanvasError);
+	});
+
 	it("follows Link pagination for courses and skips restricted ones", async () => {
 		const { client, routes } = fakeCanvas();
 		routes.set("/api/v1/courses?enrollment_state=active&include%5B%5D=term&include%5B%5D=teachers&per_page=50", {

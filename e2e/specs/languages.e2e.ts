@@ -1,4 +1,4 @@
-// The setup and the panel in the languages they are translated into, in a real Obsidian: that they
+// The setup, the panel and the settings in the languages they are translated into, in a real Obsidian: that they
 // follow the language chosen in Obsidian, that no English is left in them, and that the longer (or
 // shorter) texts still fit. English goes through the same measurements first.
 
@@ -99,7 +99,7 @@ describe("Lecture Companion in Obsidian's language", function () {
 	});
 
 	for (const [code, words, german] of LANGUAGES) {
-		it(`${code}: the setup and the panel`, async function () {
+		it(`${code}: the setup, the panel and the settings`, async function () {
 			await useLanguage(code);
 			/** English that stayed: a text of the plugin that has a translation, or a sentence with English words. */
 			const english = (texts: string[]): string[] => {
@@ -174,6 +174,22 @@ describe("Lecture Companion in Obsidian's language", function () {
 				const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Live;
 				plugin.session.status = "idle";
 				plugin.session.emit();
+			});
+
+			// Every setting, with a course site chosen: its rows are hidden without one.
+			type Settings = { setting: { open(): void; openTabById(id: string): void; close(): void } };
+			await browser.executeObsidian(({ app }) => {
+				(app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("settingsPopoutWindow", false);
+				Object.assign((app as unknown as WithPlugins).plugins.plugins["lecture-companion"]!.settings, { showAdvanced: true, lms: "canvas" });
+				const { setting } = app as unknown as Settings;
+				setting.open();
+				setting.openTabById("lecture-companion");
+			});
+			const settings = await fits(".vertical-tab-content", "settings");
+			for (const key of ["set.where", "set.match", "set.own", "set.threads", "set.showAll"] as const) expect(settings).toContain(words[key].trim());
+			await browser.executeObsidian(({ app }) => {
+				(app as unknown as WithPlugins).plugins.plugins["lecture-companion"]!.settings.lms = "none";
+				(app as unknown as Settings).setting.close();
 			});
 		});
 	}

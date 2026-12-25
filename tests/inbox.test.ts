@@ -556,6 +556,16 @@ describe("InboxTracker", () => {
 		expect(inbox.tracker.active).toBe(false);
 	});
 
+	it("a file that was complete may still be read right after it was renamed", async () => {
+		const inbox = fakeInbox();
+		inbox.write("Phone/rec.m4a", 100);
+		await inbox.wait(STABLE_MS);
+		inbox.files.delete("Phone/rec.m4a");
+		inbox.put("Phone/Monday.m4a", 100);
+		inbox.tracker.renamed("Phone/rec.m4a", "Phone/Monday.m4a", 100);
+		expect(await inbox.tracker.changedSince(inbox.files.get("Phone/Monday.m4a") as InboxFile)).toBeNull();
+	});
+
 	it("a file that arrives while it is renamed is offered under its new name only", async () => {
 		const inbox = fakeInbox();
 		inbox.write("Phone/rec.m4a", 100);

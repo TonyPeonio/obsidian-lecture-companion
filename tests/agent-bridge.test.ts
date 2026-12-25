@@ -45,5 +45,7 @@ describe("AGENT.md bridge", () => {
 		expect(res.text).toBe(`# Conventions\n\n${block}\n\n<!-- meeting-companion:start -->\nmeetings\n<!-- meeting-companion:end -->\n`);
 		expect(res.text).not.toContain("old text");
 		expect(upsertConventions("", block)).toEqual({ text: `${block}\n`, changed: true });
+		// Also when the block is the first thing in the file, as after the line above.
+		expect(upsertConventions(`${MARK_START}\nold text\n${MARK_END}\nmine\n`, block).text).toBe(`${block}\nmine\n`);
 	});
 });

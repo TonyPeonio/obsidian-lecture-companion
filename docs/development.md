@@ -26,16 +26,65 @@ To release: bump `version` in `manifest.json` and `package.json`, add the versio
 `i18n-pt-br.ts` and `i18n-zh.ts`. To correct one, change the text in its file. To add a language:
 
 1. Copy `src/i18n-de.ts` to `src/i18n-<code>.ts` and translate the values. Leave `{placeholders}`,
-   commands and file names as they are, and name settings and headings of a note by their English
-   names. The type `Translation` has every key; a missing one is a type error.
+   commands, file names and the headings of a note (*My notes*, *Transcript*) as they are. A text that names a
+   setting or a command names it by its translation: the tests compare them. The type `Translation` has every
+   key; a missing one is a type error.
 2. Register it in `LOCALES` in `src/i18n.ts`, under the code Obsidian uses.
 3. Add what a failure is called to `FAILURE_WORDS` in `src/core/report.ts`: these words give a
    message its **Report** link.
 4. Add the language to `LANGUAGES` in `tests/i18n.test.ts` (placeholders, commands, names of
-   buttons) and in `e2e/specs/languages.e2e.ts`, which opens the setup and the panel in a real
-   Obsidian and fails where English is left or a text does not fit.
+   buttons) and in `e2e/specs/languages.e2e.ts`, which opens the setup, the panel and the settings in a
+   real Obsidian and fails where English is left or a text does not fit.
 
-A new English text needs a translation in every file, too; the headings of the settings (`h.`) do not.
+A new English text needs a translation in every file, too.
+
+## Tests
+
+Run `npm test` after every change, and `npm run build`, which also type-checks and runs the check Obsidian's
+community site makes. The site looks at `e2e/` as well: a rule broken in a test fails the plugin's review.
+
+There are two kinds of unit tests. Those named after a module of `src/core/` give it input and look at what
+comes back. The others start the whole plugin and do what a person does:
+
+| File | What it guards |
+| --- | --- |
+| `recording.test.ts`, `recorder.test.ts` | A lecture from Record to the finished note; no microphone, no Whisper, a crash, a full disk, a low battery |
+| `panel.test.ts`, `commands.test.ts`, `settings-tab.test.ts` | Every button, menu entry, command and setting |
+| `setup-dialogs.test.ts` | The first start, the checklist, *Set it up for me*, a service with a key, the report without secrets |
+| `slides.test.ts`, `campus-clients.test.ts` | Canvas, Moodle, decks of one's own, the picker |
+| `waiting-list.test.ts`, `unattended.test.ts` | What happens by itself: waiting lectures, reminders, the recording inbox, start and unload |
+| `playback-api.test.ts` | Timestamps, and the API other plugins use |
+| `contracts.test.ts` | What must not change for those who have the plugin: the form of a note, names and defaults of settings, stored lists, styles |
+| `node-contract.test.ts` | Programs, files and downloads for real, and that the stand-ins have the same functions |
+
+```ts
+import { startPlugin, until } from "./plugin-app";      // before anything from ../src
+import { haveOllama, haveWhisper, machine, speech } from "./fake-machine";
+
+haveWhisper("Bubble sort compares neighbours.");        // Whisper is installed and hears this
+haveOllama("### Overview\nSorting.");                    // the chat model writes this
+const app = await startPlugin({ files: { "Diary.md": "Hello" }, settings: { flashcards: true } });
+const panel = await app.panel();
+await panel.type("Bio", "2026-03-02");
+await panel.press("Start recording");
+await until("the recording", () => app.plugin.session.status === "recording");
+machine.recorder?.hear(speech(90));                     // ninety seconds of sound
+await panel.press("Stop and write the note");
+await until("the note", () => app.plugin.session.status === "done");
+expect(app.read("Courses/Bio/2026-03-02.md")).toContain("Bubble sort");
+```
+
+Nothing real is touched: `obsidian-mock.ts` stands in for Obsidian with a vault in memory, `fake-dom.ts` for
+the page, `fake-machine.ts` for the computer (programs, downloads, microphone, network), `fake-campus.ts` for a
+course site. A request nobody answers fails as on a computer without a network. If the plugin starts to use
+something a stand-in does not have, add it there in the way the real one behaves.
+
+- A test that fails after a change is right until shown otherwise. Change what it expects only when the new
+  behaviour is what was asked for, and say so in the commit.
+- `contracts.test.ts` fails when notes, settings or names of an installed version would stop working. Carry
+  the old form over (`migrateSettings`) before changing it.
+- A fixed bug gets a test that failed before the fix.
+- The tests in `e2e/` open windows of a real Obsidian; GitHub runs them for every push to `main`.
 
 ## Beta versions (BRAT)
 

@@ -1,4 +1,5 @@
 import { browser, expect } from "@wdio/globals";
+import { samplePdf } from "../../src/core/sample";
 
 /** The plugin instance (plugin ids are camel-cased by wdio-obsidian-service). */
 type Lc = { renameCourse(from: string, to: string): Promise<unknown>; settings: Record<string, unknown> };
@@ -509,6 +510,51 @@ describe("Lecture Companion in Obsidian", function () {
 		const note = await read("Courses/Algorithms/2026-11-02.md");
 		expect(note).toContain("Hash tables map keys to buckets");
 		expect(note).toContain("## My notes");
+	});
+
+	// Obsidian's own PDF reader and link index are at work here: the unit tests have stand-ins for both.
+	it("reads a deck the student put into the Slides section, and links the transcript to its pages", async function () {
+		const deck = samplePdf([
+			["Sorting", "We compare bubble sort and merge sort today"],
+			["Bubble sort", "Neighbours are compared and swapped until nothing moves"],
+			["Merge sort", "Split the list into halves, then merge the sorted halves"],
+		]);
+		await browser.executeObsidian(async ({ app, obsidian }, pdf) => {
+			const dir = "Courses/Own Slides";
+			await app.vault.createFolder(`${dir}/attachments`);
+			await app.vault.createBinary(`${dir}/attachments/Week 3.pdf`, new TextEncoder().encode(pdf).buffer);
+			const transcript = [
+				"**[0:00]** Welcome, today we compare two ways of sorting, bubble sort and merge sort.",
+				"**[1:10]** In bubble sort neighbours are compared and swapped, again and again, until nothing moves.",
+				"**[4:55]** Merge sort splits the list into halves, and then merges the sorted halves.",
+			].join("\n\n");
+			const note = await app.vault.create(`${dir}/2026-11-04.md`, `---\ncourse: Own Slides\ndate: 2026-11-04\n---\n\n## Slides\n\n![[Week 3.pdf]]\n\n## Summary\n\n_No summary yet._\n\n## Transcript\n\n${transcript}\n\n## My notes\n`);
+			if (note instanceof obsidian.TFile) await app.workspace.getLeaf(true).openFile(note);
+		}, deck);
+		await browser.waitUntil(() => browser.executeObsidian(({ app }) => app.metadataCache.getFirstLinkpathDest("Week 3.pdf", "Courses/Own Slides/2026-11-04.md") !== null), { timeout: 10_000, timeoutMsg: "Obsidian does not know the deck" });
+		await browser.executeObsidianCommand("lecture-companion:align-slides");
+		await browser.waitUntil(async () => (await read("Courses/Own Slides/2026-11-04.md")).includes("#page=3|slide 3]]"), { timeout: 30_000, timeoutMsg: "the transcript has no link to the third page" });
+		const note = await read("Courses/Own Slides/2026-11-04.md");
+		expect(note).toContain("> [!note]- Slide text: Week 3");
+		expect(note).toContain("--- Page 2 ---");
+		expect(note).toMatch(/\*\*\[4:55\]\*\*.*#page=3\|slide 3\]\]/);
+	});
+
+	// The way every request takes in the plugin: the window's, and Obsidian's own when that fails.
+	it("says that the chat server cannot be reached, where nothing answers", async function () {
+		const said = await browser.executeObsidian(async ({ plugins }) => {
+			type Plugin = Lc & { llm(): { version(): Promise<string> } };
+			const plugin = (plugins as unknown as { lectureCompanion: Plugin }).lectureCompanion;
+			const out: string[] = [];
+			for (const provider of ["ollama", "openai"]) {
+				Object.assign(plugin.settings, { llmProvider: provider, ollamaUrl: "http://127.0.0.1:9", openaiUrl: "http://127.0.0.1:9" });
+				out.push(await plugin.llm().version().then(() => "it answered", (err: Error) => err.message));
+			}
+			return out;
+		});
+		expect(said[0]).toContain("Cannot reach Ollama at http://127.0.0.1:9");
+		expect(said[1]).toContain("http://127.0.0.1:9");
+		expect(said[1]).not.toMatch(/^(?:Failed to fetch|net::)/);
 	});
 
 	// No Whisper and no model: the summary and the transcript are written by the test, and the

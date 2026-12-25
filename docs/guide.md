@@ -144,10 +144,11 @@ to set it up, [Installing](install.md).
   (*Summary language*), and
   **Translate the transcript of this note** adds a translated copy with the same timestamps
   under its own heading, to read side by side.
-- **The plugin in your language.** The setup, the panel, their dialogs and messages, and the names of the
-  commands follow the language Obsidian is in: German, Spanish, French, Portuguese (Brazil), Chinese
-  (simplified) or English. The settings, the slide picker, the messages of a few other commands and the headings in a note
-  (*My notes*, *Transcript*, *Summary*) are English in every language. Corrections and further
+- **The plugin in your language.** The setup, the panel, the settings, the slide picker, most messages, and
+  the names of the commands follow the language Obsidian is in: German, Spanish, French, Portuguese (Brazil),
+  Chinese (simplified) or English. The messages of a few commands (renaming a course, review notes,
+  translating a transcript), the report and the headings in a note (*My notes*, *Transcript*, *Summary*) are
+  English in every language. This guide names settings by their English names. Corrections and further
   languages are welcome: [how to](development.md#translations).
 - **Transcribe from a link.** Paste a direct link to an audio or video file (a lecture-capture
   download, an `.mp4` on a course page) and it is downloaded and transcribed like a file. Streaming
@@ -230,10 +231,16 @@ Click the microphone in the ribbon or run **Lecture Companion: Open panel**.
      *Pull slides automatically once a day* does this at startup.
    - **PowerPoint decks become PDFs** when PowerPoint (Windows) or LibreOffice is installed,
      because Obsidian renders PDFs inline but only links a `.pptx`. Text is still extracted from
-     the original. Turn it off, or keep the `.pptx` too, under *Canvas* settings; **Convert
+     the original. Turn it off, or keep the `.pptx` too, under Settings → Slides; **Convert
      PowerPoint decks in this note to PDF** converts decks attached earlier.
    - Decks are downloaded once for matching and their text is cached in the plugin folder
      (`slide-cache.json`), so later matches are instant.
+   - **Slides you have yourself** work without any course site: drag a PDF or PowerPoint file into the
+     *Slides* section of the lecture note, during the lecture or later. Before the summary its text is read
+     and put under it, folded up, so that the summary can use it and the transcript is linked to its pages.
+     For a note that is finished already, run **Link transcript paragraphs to slides in this note**. A deck
+     that is only pictures (a scan) has no text to read, and the command says so. Turn it off with *Read
+     slides you add yourself* (Settings → Slides).
 
 ## Remote and recorded lectures
 
@@ -842,9 +849,9 @@ A new install shows the settings most people need. **Show all settings** (Settin
 rest: threads, thresholds, chunk lengths, folders and overrides. An install from before 0.9.0 shows
 everything, as it did.
 
-- **Where speech is transcribed** (Whisper section) — *On this computer*, or *By a speech service*
+- **Where speech is transcribed** (Transcription) — *On this computer*, or *By a speech service*
   with an API key. See [Installing](install.md#with-an-api-key).
-- **Course files (optional)** — choose *None*, *Canvas LMS* or *Moodle*. Moodle needs your site
+- **Course site** — choose *None*, *Canvas* or *Moodle*. Moodle needs your site
   address and a token: Moodle → your profile → Preferences → **Security keys** → the key of
   *Moodle mobile web service* (present when your school allows the Moodle app); otherwise ask
   the Moodle administrator for a web service token. Only read-only functions are used (site info,
@@ -910,15 +917,18 @@ everything, as it did.
   Change a name later and new notes follow it; existing folders are not renamed (rename them in
   Obsidian's file explorer, which updates the links). The raw list underneath holds the same
   mapping as `canvas id = name` lines, for copying between machines.
-- **Course vocabulary** (Whisper section) — on by default. *Extra vocabulary* takes lines like
+- **Course vocabulary** (Transcription) — on by default. *Extra vocabulary* takes lines like
   `Machine Learning = Prof. Nguyen, Kullback-Leibler`; a line without `=` applies to every course.
 - **Class reminders** — *Weekly class schedule* takes one class per line, `Course = days
   start-end`: `Machine Learning = Mon Wed Fri 10:00-10:50`, `Algorithms = TTh 2pm-3:15pm`
-  (`MWF`, `TR`, `Tue/Thu` work too). *Use the Canvas calendar* adds timed events of 20 minutes to
+  (`MWF`, `TR`, `Tue/Thu` work too). *Use the course calendar* adds timed events of 20 minutes to
   4 hours from your courses' Canvas calendars (many courses do not put class meetings there).
   The prompt shows a couple of minutes before the start (*Ask this many minutes before*), once per
   class, and not while something is recording.
-- **Link the transcript to the slides** (Canvas section) — on by default; runs after slides are
+- **Match slides to the lecture** (Slides) — the line below the choice says what it means for the next
+  recording, also for one that is finished later in the background.
+- **Read slides you add yourself** (Slides) — on by default, see [Recording a lecture](#recording-a-lecture).
+- **Link the transcript to the slides** (Slides) — on by default; runs after slides are
   matched or chosen. A paragraph too unlike every slide gets no link, and going back to an
   earlier slide is allowed but costs more than moving on, so one passing mention does not
   produce a link to an old slide.

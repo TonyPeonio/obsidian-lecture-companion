@@ -22,6 +22,11 @@ describe("distinctiveTerms", () => {
 		expect(terms.indexOf("Kullback-Leibler")).toBeLessThan(terms.indexOf("Gaussian"));
 	});
 
+	it("weighs a long word more than a middling one, and keeps neither when it comes once", () => {
+		expect(distinctiveTerms("a gradient and a weight\nthe gradient and the weight")).toEqual(["gradient", "weight"]);
+		expect(distinctiveTerms("a gradient and a weight")).toEqual([]);
+	});
+
 	it("drops one-off ordinary words and the page markers", () => {
 		const terms = distinctiveTerms("--- Page 1 ---\nthe weather is nice today");
 		expect(terms).toEqual([]);

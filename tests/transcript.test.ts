@@ -10,6 +10,9 @@ describe("timestamps", () => {
 		expect(parseTimestamp("12:34")).toBe(754);
 		expect(parseTimestamp("1:02:03")).toBe(3723);
 		expect(parseTimestamp("1:75")).toBeNull();
+		expect(parseTimestamp("0:59")).toBe(59);
+		expect(parseTimestamp("0:60")).toBeNull();
+		expect(parseTimestamp("1:00:60")).toBeNull();
 		expect(parseTimestamp("abc")).toBeNull();
 	});
 

@@ -135,6 +135,14 @@ describe("a recording that arrives in the inbox", () => {
 		expect(app.app.loadLocalStorage("lecture-companion-inbox-run")).toBeFalsy();
 	});
 
+	it("several that arrive together are asked about once, with their number", async () => {
+		monday("11:05:00");
+		const app = await startPlugin({ files: { "Inbox/readme.md": "x" }, settings });
+		for (const name of ["a.m4a", "b.m4a", "c.m4a"]) await app.app.vault.createBinary(`Inbox/${name}`, new Uint8Array([1, 2, 3]).buffer);
+		await advance(12);
+		expect(app.notices()).toContain(t("inbox.countMany", { count: 3 }));
+	});
+
 	it("Not now is remembered, also after a restart", async () => {
 		monday("11:05:00");
 		const app = await startPlugin({ files: { "Inbox/readme.md": "x" }, settings });

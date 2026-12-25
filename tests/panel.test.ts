@@ -202,6 +202,9 @@ describe("the fields", () => {
 		await panel.press(t("panel.new"));
 		expect(panel.course.value).toBe("");
 		expect(app.plugin.session.status).toBe("idle");
+		// Drawn anew: the next lecture can be recorded, and the last one's note is no longer offered.
+		expect(panel.buttons()).toContain(t("panel.record"));
+		expect(panel.buttons()).not.toContain(t("panel.new"));
 		expect(app.has(NOTE)).toBe(true);
 	});
 
@@ -223,7 +226,28 @@ describe("the fields", () => {
 	});
 });
 
+describe("the list of courses", () => {
+	it("has each course once, also after it was drawn again", async () => {
+		const app = await startPlugin({ files: { [NOTE]: lectureOnDisk() }, settings: { manualCourses: "Bio\nChem" } });
+		const panel = await app.panel();
+		app.plugin.refreshViews();
+		app.plugin.refreshViews();
+		const names = panel.get("datalist").children.map((o) => o.getAttribute("value"));
+		expect(names.filter((n) => n === "Chem")).toHaveLength(1);
+		expect(names.filter((n) => n === "Bio")).toHaveLength(1);
+	});
+});
+
 describe("the hint that something is missing", () => {
+	it("goes when the last missing part is there, without the panel being opened again", async () => {
+		const app = await startPlugin(quiet);
+		const panel = await app.panel();
+		await until("the hint", () => panel.sees(".lc-setup-hint"));
+		haveWhisper();
+		app.plugin.setupChanged();
+		await until("the hint to go", () => !panel.sees(".lc-setup-hint"));
+	});
+
 	it("is there without Whisper, opens the checklist, and goes when a service is used", async () => {
 		const app = await startPlugin(quiet);
 		const panel = await app.panel();

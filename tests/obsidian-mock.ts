@@ -8,6 +8,7 @@
 // unless "Automatically update internal links" is on. Need something that is missing here? Add it
 // as Obsidian does it (obsidian.d.ts, its documentation), not as the code under test uses it.
 
+import { StateField } from "@codemirror/state";
 import { FakeElement, fakeDocument, FakeEvent, FakeFragment, makeEl } from "./fake-dom";
 
 /** What a test sets about the Obsidian it runs in; `resetEnvironment` puts it back. */
@@ -33,9 +34,10 @@ export function resetEnvironment(): void {
 }
 
 let clock = 0;
-/** The time a file is written: never the same twice, as on a disk. */
+/** The time a file is written: never the same twice, as on a disk. A test that sets the date back starts from there. */
 function tick(): number {
-	clock = Math.max(Date.now(), clock + 1);
+	const now = Date.now();
+	clock = now > clock || clock - now > 1000 ? now : clock + 1;
 	return clock;
 }
 
@@ -780,6 +782,9 @@ export class Modal {
 	onOpen(): void | Promise<void> {}
 	onClose(): void {}
 }
+
+/** The file an editor shows; a test puts it into the editor's state with `init`. */
+export const editorInfoField = StateField.define<{ file: TFile | null } | null>({ create: () => null, update: (value) => value });
 
 export class Notice {
 	readonly messageEl: FakeElement;

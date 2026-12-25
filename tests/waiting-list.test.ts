@@ -3,7 +3,8 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { FakeBattery, page, startPlugin, tick, until, type AppUnderTest, type Panel } from "./plugin-app";
-import { haveOllama, haveWhisper, machine } from "./fake-machine";
+import { haveOllama, haveWhisper, machine, requestsTo } from "./fake-machine";
+import { CANVAS, haveCanvas, pdf, PHOTOSYNTHESIS, readablePdfs, SORTING } from "./fake-campus";
 import { FakeEvent } from "./fake-dom";
 import { lectureOnDisk, LONG_TRANSCRIPT, section } from "./notes-on-disk";
 import { t } from "../src/i18n";
@@ -68,6 +69,66 @@ describe("the lectures that wait", () => {
 		page.battery.set(enough, true);
 		for (let i = 0; i < 40 && waiting(app).length; i++) await advance(5);
 		expect(section(app.read(path(2)), "Summary")).toContain("Plugged in.");
+	});
+
+	/** A lecture of which only the sound is there: it was recorded on a low battery. */
+	const audio = "Courses/Bio/attachments/Bio 2026-03-02.webm";
+	const onlySound = { [path(2)]: lectureOnDisk({ transcript: "![[Bio 2026-03-02.webm]]\n\n**[0:00]** ⚠ Not transcribed (0:00–end)" }), [audio]: new Uint8Array(5000) };
+	const SAID = "Merge sort splits the list into halves and merges the sorted pieces, by recursion. Bubble sort compares neighbours and swaps them whenever they are out of order, again and again, until nothing moves any more and the whole list is sorted.";
+	const all = { transcript: true, slides: true, summary: true };
+	const finish = async (app: AppUnderTest): Promise<void> => {
+		for (let i = 0; i < 60 && waiting(app).length; i++) await advance(5);
+		expect(waiting(app)).toEqual([]);
+	};
+
+	it.each([["always", true], ["auto", true], ["ask", false], ["off", false]] as const)("get the transcript, then slides (set to %s), then the summary, and nothing is asked", async (slideMatching, attached) => {
+		fakeTime();
+		haveWhisper(SAID);
+		machine.audio = 60;
+		haveCanvas([{ id: 5, name: "Bio", code: "BIO1", decks: [SORTING, PHOTOSYNTHESIS] }]);
+		let prompt = "";
+		haveOllama(({ messages }) => {
+			prompt = messages.map((m) => m.content).join("\n");
+			return "### Overview\nTwo ways of sorting.";
+		});
+		const app = await startPlugin({ files: onlySound, settings: { ...CANVAS, slideMatching }, local: { [WAITING]: [entry(2, all)] } });
+		await finish(app);
+		const md = app.read(path(2));
+		expect(section(md, "Transcript")).toContain("Merge sort splits the list");
+		expect(section(md, "Transcript")).not.toContain("⚠");
+		expect(section(md, "Transcript")).toContain("![[Bio 2026-03-02.webm]]");
+		expect(section(md, "Slides").includes("Week 3 Sorting.pdf")).toBe(attached);
+		expect(section(md, "Transcript").includes("Week 3 Sorting.pdf#page=")).toBe(attached);
+		expect(prompt.includes("splits halves merges sorted pieces recursion")).toBe(attached);
+		expect(prompt).toContain("Merge sort splits the list");
+		expect(section(md, "Summary")).toContain("Two ways of sorting.");
+		expect(app.modals).toEqual([]);
+	});
+
+	it("use a deck the student has put into the note meanwhile", async () => {
+		fakeTime();
+		haveWhisper(SAID);
+		machine.audio = 60;
+		readablePdfs();
+		haveOllama("### Overview\nx");
+		const files = { ...onlySound, [path(2)]: onlySound[path(2)]?.replace("## Slides\n", "## Slides\n\n![[Mine.pdf]]\n") ?? "", "Courses/Bio/attachments/Mine.pdf": pdf("Sorting algorithms", "Merge sort splits halves merges sorted pieces recursion") };
+		const app = await startPlugin({ files, local: { [WAITING]: [entry(2, all)] } });
+		await finish(app);
+		expect(section(app.read(path(2)), "Slides")).toContain("Slide text: Mine");
+		expect(section(app.read(path(2)), "Transcript")).toContain("Mine.pdf#page=2");
+	});
+
+	it("without their recording are given up after some tries, with a word about it, and the note is left", async () => {
+		fakeTime();
+		haveWhisper(SAID);
+		haveOllama("### Overview\nx");
+		const only = { [path(2)]: onlySound[path(2)] ?? "" };
+		const app = await startPlugin({ files: only, local: { [WAITING]: [entry(2, { transcript: true })] } });
+		for (let i = 0; i < 400 && waiting(app).length; i++) await advance(60);
+		expect(waiting(app)).toEqual([]);
+		expect(app.notices()).toContain("2026-03-02");
+		expect(section(app.read(path(2)), "Transcript")).toContain("⚠ Not transcribed");
+		expect(requestsTo("/inference")).toEqual([]);
 	});
 
 	it("a note that was deleted leaves the list and is not made again", async () => {
@@ -157,10 +218,13 @@ describe("deadlines from a summary", () => {
 	it("go to the course's list once, with a link back; what is deleted there stays deleted", async () => {
 		haveOllama(SUMMARY);
 		const app = await startPlugin({ files });
+		const asked = (): number => machine.requests.filter((r) => r.url.endsWith("/api/chat")).length;
 		const summarize = async (): Promise<void> => {
+			const before = asked();
 			await app.open(path(2));
 			await app.command("summarize-lecture-note");
-			await until("the end", () => !app.plugin.session.isBusy);
+			// Not only "nothing is busy": that is so before it has begun, too.
+			await until("the summary", () => asked() > before && !app.plugin.session.isBusy);
 			await tick(20);
 		};
 		await summarize();

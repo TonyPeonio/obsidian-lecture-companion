@@ -198,6 +198,18 @@ describe("Set up with a key", () => {
 		expect(machine.requests.filter((r) => /groq|speech\.example/.test(r.url))).toEqual([]);
 	});
 
+	it("is checked once at a time", async () => {
+		service();
+		const app = await startPlugin();
+		await open(app);
+		await app.type("#lc-hosted-key", "test-key");
+		const check = app.buttons(app.modal.contentEl).find((b) => b.textContent === t("hosted.check"));
+		check?.click();
+		expect(check?.disabled).toBe(true);
+		await until("the models", () => app.modal.contentEl.textContent.includes(t("hosted.ok", { count: 2 })));
+		expect(check?.disabled).toBe(false);
+	});
+
 	it("a key that was changed after the check has to be checked again", async () => {
 		service();
 		const app = await startPlugin();
@@ -207,6 +219,16 @@ describe("Set up with a key", () => {
 		await until("the models", () => app.modal.contentEl.textContent.includes(t("hosted.ok", { count: 2 })));
 		await app.type("#lc-hosted-key", "test-key-2");
 		expect(app.modal.contentEl.querySelector(".mod-cta")?.disabled).toBe(true);
+	});
+});
+
+describe("the language of the lectures", () => {
+	it("says what a choice means as soon as it is made", async () => {
+		const app = await startPlugin();
+		await openSetup(app);
+		expect(app.modal.contentEl.textContent).toContain(t("setup.languageDesc"));
+		await app.type("#lc-setup-language", "auto");
+		expect(app.modal.contentEl.textContent).toContain(t("setup.languageSeveralDesc"));
 	});
 });
 
@@ -242,6 +264,8 @@ describe("Report a problem", () => {
 		await until("the report", () => area().includes("9.9.9"));
 		for (const secret of [...Object.values(SECRETS), "Secret course", "my private instruction", "/home/user", "/vault"]) expect(area(), secret).not.toContain(secret);
 		expect(area()).toContain("whisperModel");
+		// What helps to understand a report: what runs, and what does not.
+		for (const line of [/whisper-server: \w+/, /Recording session: idle/, /Chat model server: not reachable/, /Course files: canvas|Course files: not configured/, /Battery: .*battery saver on; 0 lectures waiting/]) expect(area()).toMatch(line);
 		expect(page.opened).toEqual([]);
 		// A key the student types into it by accident is taken out as well.
 		await app.type("textarea", `it fails with ${SECRETS.openaiKey}`);

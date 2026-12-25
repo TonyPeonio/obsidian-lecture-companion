@@ -157,6 +157,15 @@ describe("a value that cannot be used", () => {
 	});
 });
 
+/** What a new install shows, in this order. */
+const NEWCOMERS_SEE: MessageKey[] = [
+	"set.checklist", "set.showAll", "set.suggest", "set.report", "set.where", "set.binary", "set.install",
+	"set.whisperModel", "set.language", "set.server", "set.source", "set.microphone", "set.keepAudio", "set.inbox",
+	"set.maxMinutes", "set.battery", "set.remind", "set.schedule", "set.courseFolder", "set.layout", "set.courses",
+	"set.meetings", "set.site", "set.own", "set.link", "set.chatServer", "set.ollamaUrl", "set.chatModel",
+	"set.summarizeOnStop", "set.deadlines", "set.flashcards", "set.instructions", "set.summaryLanguage", "set.translateTo",
+];
+
 describe("which rows are shown", () => {
 	it("few to someone who has just installed it, all of them when asked", async () => {
 		const app = await startPlugin({ settings: { showAdvanced: false } });
@@ -165,6 +174,8 @@ describe("which rows are shown", () => {
 		for (const hidden of ["set.threads", "set.args", "set.numCtx", "set.chunk", "set.dateHeading"] as const) expect(few).not.toContain(t(hidden));
 		for (const shown of ["set.where", "set.whisperModel", "set.language", "set.courseFolder", "set.chatServer", "set.site", "set.own", "set.link"] as const) expect(few).toContain(t(shown));
 		expect(few.length).toBeLessThan(40);
+		// Whoever adds a setting decides here whether someone who has just installed the plugin sees it.
+		expect(few).toEqual(NEWCOMERS_SEE.map((k) => t(k)));
 		await tab.set(t("set.showAll"), true);
 		expect(tab.rows().length).toBeGreaterThan(few.length + 15);
 		expect(tab.rows()).toContain(t("set.threads"));
@@ -421,6 +432,20 @@ describe("the rows that do something", () => {
 		await app.press(t("set.lva"), tab.row(t("set.lva")));
 		expect(app.saved()).toMatchObject({ ollamaUrl: "http://10.0.0.9:11434", ollamaModel: "gemma" });
 		expect(tab.value(t("set.chatModel"), t("h.summaries"))).toBe("gemma");
+	});
+
+	it.each([["darwin", "arm64", "brew install whisper-cpp"], ["linux", "x64", "curl"]] as const)("on %s the command is copied; no installer for Windows is offered", async (system, arch, command) => {
+		onSystem(system, arch);
+		machine.gpu = { vendor: system === "darwin" ? "apple" : "none" };
+		const app = await startPlugin();
+		const row = app.settings().row(t("set.install"));
+		await until("the buttons", () => app.buttons(row).length > 1);
+		expect(row.textContent).toContain(t(system === "darwin" ? "set.gpuApple" : "set.gpuNone"));
+		const labels = app.buttons(row).map((b) => b.textContent);
+		for (const windows of ["setup.installCpu", "setup.installGpu", "set.installCpuInstead", "set.installGpuInstead"] as const) expect(labels).not.toContain(t(windows));
+		app.buttons(row).at(-1)?.click();
+		await until("the copy", () => page.copied.length === 1);
+		expect(page.copied[0]).toContain(command);
 	});
 
 	it("on Windows the installer is offered, for the GPU that is there", async () => {

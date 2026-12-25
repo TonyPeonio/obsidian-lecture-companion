@@ -29,6 +29,11 @@ describe("pptx", () => {
 		expect(text).not.toContain("Layout text");
 	});
 
+	it("puts the slides in the order of their numbers, whatever their order in the file", () => {
+		const deck = (names: number[]): string => extractPptxText(zipSync(Object.fromEntries(names.map((n) => [`ppt/slides/slide${n}.xml`, strToU8(slide10)]))));
+		for (const names of [[10, 2, 1], [2, 10, 1]]) expect(deck(names).match(/Slide \d+/g)).toEqual(["Slide 1", "Slide 2", "Slide 10"]);
+	});
+
 	it("rejects non-zip input", () => {
 		expect(() => extractPptxText(new Uint8Array([1, 2, 3]))).toThrow(/Not a valid \.pptx/);
 	});

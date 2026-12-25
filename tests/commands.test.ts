@@ -76,7 +76,7 @@ describe("Import this note as a lecture", () => {
 		app.modal.modalEl.querySelectorAll("input[type=checkbox]").at(-1)?.click();
 		await app.press(t("import.go"));
 		await until("the note", () => app.has(NOTE));
-		await until("the notice", () => app.notices().includes(NOTE));
+		await until("the notice", () => app.notices().includes(t("import.created", { path: NOTE })));
 		expect(section(app.read(NOTE), "My notes")).toContain("Bubble sort swaps neighbours.");
 		expect(app.read(NOTE)).not.toContain("read chapter 3");
 		expect(app.read("Courses/Bio/Bio.md")).toMatch(/- \[ \] read chapter 3/);
@@ -93,6 +93,17 @@ describe("Import this note as a lecture", () => {
 		await app.type("input", "Bio");
 		await app.press(t("import.go"));
 		await until("the summary", () => app.has(NOTE) && section(app.read(NOTE), "Summary").includes("What was sorted."));
+	});
+
+	it("is added to the lecture that is there already, below what it says", async () => {
+		const app = await startPlugin({ files: { "Inbox/2026-03-02.md": notes, [NOTE]: lectureOnDisk({ myNotes: "Written in class." }) } });
+		app.open("Inbox/2026-03-02.md");
+		await app.command("import-note");
+		await app.type("input", "Bio");
+		app.modal.modalEl.querySelectorAll("input[type=checkbox]").at(-1)?.click();
+		await app.press(t("import.go"));
+		await until("the notice", () => app.notices().includes(t("import.updated", { path: NOTE })));
+		expect(section(app.read(NOTE), "My notes")).toMatch(/Written in class\.[\s\S]*Bubble sort swaps neighbours\./);
 	});
 
 	it("cancelled, does nothing", async () => {
@@ -120,12 +131,15 @@ describe("Split this note into lectures", () => {
 		const app = await startPlugin({ files: { "Inbox/Bio.md": run } });
 		app.open("Inbox/Bio.md");
 		await app.command("split-note");
-		expect(app.modal.modalEl.querySelectorAll(".lc-split-row")).toHaveLength(2);
+		const rows = app.modal.modalEl.querySelectorAll(".lc-split-row");
+		expect(rows.map((r) => r.querySelector("input[type=date]")?.value)).toEqual(["2026-03-02", "2026-03-04"]);
+		expect(rows.map((r) => r.querySelector(".lc-picker-name")?.textContent)).toEqual([expect.stringContaining("Lecture 1"), expect.stringContaining("Lecture 2")]);
 		await app.type("input", "Bio");
 		app.modal.modalEl.querySelector(".lc-import-form")?.querySelectorAll("input[type=checkbox]").at(-1)?.click();
 		await app.press(t("split.go"));
 		await until("the notes", () => app.has("Courses/Bio/2026-03-04.md"));
 		await until("the end", () => app.stuckNotices().length === 0);
+		expect(app.notices()).toContain(t("import.importingOne", { name: "2026-03-04", number: 2, total: 2 }));
 		expect(section(app.read(NOTE), "My notes")).toContain("Bubble sort swaps neighbours.");
 		expect(app.read(NOTE)).not.toContain("Merge sort");
 		expect(section(app.read("Courses/Bio/2026-03-04.md"), "My notes")).toContain("Merge sort splits the list.");

@@ -98,6 +98,22 @@ describe("times in a note", () => {
 		expect(player(app).paused).toBe(true);
 		expect(await api(app).play?.(NOTE, 10)).toBe(false);
 	});
+
+	it("a recording that is played on purpose during a lecture is not stopped again", async () => {
+		haveWhisper();
+		const app = await startPlugin({ files: recorded, settings: { summarizeOnStop: false } });
+		const panel = await app.panel();
+		await panel.type("Chem", "2026-03-03");
+		await panel.press("Start recording");
+		await until("the recording", () => app.plugin.session.status === "recording");
+		rendered(app, "[1:10]").querySelector(".lc-timestamp")?.click();
+		await tick();
+		expect(player(app).paused).toBe(false);
+		// Every chunk that is heard and every mark tells the panel.
+		await app.command("mark-important");
+		await tick();
+		expect(player(app).paused).toBe(false);
+	});
 });
 
 describe("the API", () => {
