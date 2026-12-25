@@ -33,7 +33,7 @@ import { ankiFile, flashcardsOfNote, type AnkiNote } from "./core/anki";
 import { VIDEO_PROPERTY } from "./core/video-link";
 import { REPO_URL } from "./core/report";
 import { serviceNotReady } from "./core/service-errors";
-import { t } from "./i18n";
+import { reasonOf, t } from "./i18n";
 import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
 import { buildTranslateMessages, cleanTranslation, translatedHeading, translationChunks } from "./core/translate";
@@ -252,8 +252,8 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (s !== "recording" && s !== "paused") return false;
 				if (!checking) {
 					this.session.stop().then(
-						(target) => target && new Notice(`Lecture note written: ${target.path}`),
-						(err: Error) => this.sayEnded(err, `Stop failed: ${err.message}`),
+						(target) => target && new Notice(t("notice.lectureWritten", { path: target.path })),
+						(err: Error) => this.sayEnded(err, t("notice.stopFailed", { reason: reasonOf(err) })),
 					);
 				}
 				return true;
@@ -400,8 +400,8 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (!checking) {
 					const target = this.targetForExistingNote(file.path);
 					this.session.summarize(target).then(
-						(text) => (text ? new Notice("Summary written.") : undefined),
-						(err: Error) => new Notice(`Summary failed: ${err.message}`, 8000),
+						(text) => (text ? new Notice(t("notice.summaryWritten")) : undefined),
+						(err: Error) => new Notice(t("notice.summaryFailed", { reason: reasonOf(err) }), 8000),
 					);
 					void this.activateView();
 				}
@@ -497,7 +497,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (!checking) {
 					void this.activateView();
 					this.session.makeFlashcards(this.targetForExistingNote(file.path)).catch((err: Error) => {
-						if (err.name !== "AbortError") new Notice(t("notice.flashcardsFailed", { reason: err.message }), 10_000);
+						if (err.name !== "AbortError") new Notice(t("notice.flashcardsFailed", { reason: reasonOf(err) }), 10_000);
 					});
 				}
 				return true;
@@ -510,7 +510,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				const file = this.app.workspace.getActiveFile();
 				const course = file ? this.courseOfPath(file.path) : "";
 				if (!course) return false;
-				if (!checking) void this.exportAnki(course).catch((err: Error) => new Notice(t("notice.flashcardsFailed", { reason: err.message }), 10_000));
+				if (!checking) void this.exportAnki(course).catch((err: Error) => new Notice(t("notice.flashcardsFailed", { reason: reasonOf(err) }), 10_000));
 				return true;
 			},
 		});
@@ -579,7 +579,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			},
 		});
 		this.addCommand({ id: "show-waiting", name: t("cmd.showWaiting"), callback: () => void this.showWaiting() });
-		this.addCommand({ id: "start-whisper-server", name: t("cmd.startServer"), callback: () => void this.startServer().catch((e: Error) => new Notice(e.message, 8000)) });
+		this.addCommand({ id: "start-whisper-server", name: t("cmd.startServer"), callback: () => void this.startServer().catch((e: Error) => new Notice(reasonOf(e), 8000)) });
 		this.addCommand({ id: "stop-whisper-server", name: t("cmd.stopServer"), callback: () => this.server.stop() });
 		this.addCommand({ id: "agent-conventions", name: t("cmd.agentConventions"), callback: () => void this.syncAgentConventions(true) });
 
@@ -666,6 +666,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			notify: (message) => new Notice(message, 12_000),
 			log: (message) => logError(message),
 			commands: { transcript: t("cmd.retranscribeMissing"), summary: t("cmd.summarize") },
+			tr: t,
 		});
 		this.waiting = waiting;
 		// The user's request to the chat model has ended: a summary of the list that gave way to it
@@ -795,7 +796,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			new Notice(t("notice.noneWaiting"));
 			return;
 		}
-		new Notice(t("notice.catchingUp", { lectures: lectureCount(count) }), 8000);
+		new Notice(t("notice.catchingUp", { lectures: lectureCount(count, t) }), 8000);
 		// Resolves when the work has really ended, also when a run was already in progress. Nothing
 		// is said when it was cancelled (a recording, a gap fill by hand): then more could be done.
 		// Nor while a later pass is at work (the command was run twice): `lastRunCancelled` is then
@@ -806,7 +807,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			const left = waiting.count;
 			if (finished === 0 && left > 0 && !waiting.isRunning && !this.waitingMustWait() && !waiting.lastRunCancelled && !waiting.owesNow) {
 				const missing = waiting.missingService;
-				new Notice(t(missing === "speech" ? "notice.waitsForSpeech" : missing === "chat" ? "notice.waitsForChat" : "notice.stillWaiting", { lectures: lectureCount(left) }), 10_000);
+				new Notice(t(missing === "speech" ? "notice.waitsForSpeech" : missing === "chat" ? "notice.waitsForChat" : "notice.stillWaiting", { lectures: lectureCount(left, t) }), 10_000);
 			}
 		});
 	}
@@ -828,14 +829,14 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** One sentence on the battery and the lectures that wait: the notice of "Show lectures waiting for battery" when there is no list to show. */
 	waitingSummary(): string {
 		const list = this.waiting?.list() ?? [];
-		const battery = `Battery: ${describeBattery(this.battery?.reading() ?? null)}.`;
+		const battery = t("notice.batteryNow", { state: describeBattery(this.battery?.reading() ?? null, t) });
 		if (list.length === 0) return `${t("notice.noneWaiting")} ${battery}`;
 		const policy = batteryPolicy(this.settings);
-		const items = list.map((e) => `${lectureLabel(e)} (${[e.owed.transcript ? "transcript" : "", e.owed.slides && !e.owed.transcript ? "slides" : "", e.owed.summary ? "summary" : ""].filter(Boolean).join(", ")})`);
+		const items = list.map((e) => `${lectureLabel(e)} (${[e.owed.transcript ? t("panel.stepTranscript") : "", e.owed.slides && !e.owed.transcript ? t("panel.stepSlides") : "", e.owed.summary ? t("panel.stepSummary") : ""].filter(Boolean).join(", ")})`);
 		// The levels are named only where they are what the lectures wait for: not on a computer
 		// without a battery (or full on mains), where a lecture waits because Whisper did not start.
-		const levels = batteryRulesApply(policy, this.battery?.reading() ?? null) ? ` The transcript is written above ${policy.transcribeAbove}%, the summary from ${policy.summaryAtLeast}%.` : "";
-		return `${lectureCount(list.length)} waiting: ${items.join("; ")}.${levels} ${battery}`;
+		const levels = batteryRulesApply(policy, this.battery?.reading() ?? null) ? ` ${t("notice.waitingLevels", { above: policy.transcribeAbove, atLeast: policy.summaryAtLeast })}` : "";
+		return `${t("notice.waitingList", { lectures: lectureCount(list.length, t), items: items.join("; ") })}${levels} ${battery}`;
 	}
 
 	/** The battery and the waiting list for "Report a problem": numbers only, no note paths. */
@@ -1634,7 +1635,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** Puts a ⭐ / ❓ mark in the live transcript (command and panel button). */
 	markMoment(kind: MarkKind): void {
 		const mark = this.session.mark(kind);
-		if (mark) new Notice(`${kind === "important" ? "⭐ Marked important" : "❓ Marked confusing"} at ${formatTimestamp(mark.at)}`, 2500);
+		if (mark) new Notice(t(kind === "important" ? "notice.markedImportant" : "notice.markedConfusing", { time: formatTimestamp(mark.at) }), 2500);
 	}
 
 	/**
@@ -1665,7 +1666,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** The class-time prompt's Record button: opens the panel with the course and today's date, and starts. */
 	async recordNow(course: string): Promise<void> {
 		if (this.session.isBusy) {
-			new Notice("A recording is already running.");
+			new Notice(t("notice.recordingRuns"));
 			return;
 		}
 		const view = await this.activateView();
@@ -1835,8 +1836,8 @@ export default class LectureCompanionPlugin extends Plugin {
 	sayEnded(err: Error, failed: string): void {
 		const { onlySummaryMissing, target } = this.session;
 		if (!onlySummaryMissing || !target) new Notice(failed, 10_000);
-		else if (err.name === "AbortError") new Notice(`Lecture note written: ${target.path}`);
-		else new Notice(t("notice.writtenNoSummary", { path: target.path, reason: err.message }), 15_000);
+		else if (err.name === "AbortError") new Notice(t("notice.lectureWritten", { path: target.path }));
+		else new Notice(t("notice.writtenNoSummary", { path: target.path, reason: reasonOf(err) }), 15_000);
 	}
 
 	/** Opens GitHub's new-issue page for a suggestion; the user writes and posts it, or not. */
@@ -1868,9 +1869,9 @@ export default class LectureCompanionPlugin extends Plugin {
 		const name = mediaFileName(url);
 		onStatus?.(t("notice.urlDownloading", { name }));
 		const res = await requestUrl({ url: url.trim(), method: "GET", throw: false });
-		if (res.status < 200 || res.status >= 300) throw new Error(`The link answered HTTP ${res.status}.`);
+		if (res.status < 200 || res.status >= 300) throw new Error(t("err.linkAnswered", { status: res.status }));
 		const type = Object.entries(res.headers).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "";
-		if (!isMediaResponse(type, url)) throw new Error(t("notice.urlNotMedia", { type: type || "an unknown type" }));
+		if (!isMediaResponse(type, url)) throw new Error(t("notice.urlNotMedia", { type: type || t("err.unknownType") }));
 		return { name: mediaFileName(url, type), bytes: res.arrayBuffer };
 	}
 
@@ -2174,11 +2175,11 @@ export default class LectureCompanionPlugin extends Plugin {
 			new Notice(`No course on ${this.lmsName()} matches "${course}"; slides not matched. Add a course name under Settings → Course files if the names differ.`, 8000);
 			return;
 		}
-		const notice = new Notice("Matching slides to the lecture…", 0);
+		const notice = new Notice(t("notice.matchingSlides"), 0);
 		try {
 			const result = await this.matcher.run({ canvasCourse, course, date, target, transcript: text, windowOnly: false, mode, replace: false, offerAutoAccept: true, onStatus: (m) => notice.setMessage(m) });
 			notice.hide();
-			if (result.attached.length) new Notice(`Attached: ${result.attached.join(", ")}`, 6000);
+			if (result.attached.length) new Notice(t("notice.slidesAttached", { list: result.attached.join(", ") }), 6000);
 			else if (!result.skipped && result.candidates === 0) new Notice(`No slide files found in that ${this.lmsName()} course.`, 6000);
 			for (const e of result.errors) new Notice(e, 8000);
 		} catch (err) {
@@ -2207,7 +2208,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** Shared by the open-note import and the panel's paste box. */
 	async importText(text: string, opts: { sourceName: string; sourcePath?: string; course: string; date: string; forceSplit?: boolean }): Promise<void> {
 		if (!text.trim()) {
-			new Notice("There is no text to import.");
+			new Notice(t("import.noText"));
 			return;
 		}
 		const entries = splitEntries(text);
@@ -2220,37 +2221,38 @@ export default class LectureCompanionPlugin extends Plugin {
 				return;
 			}
 		}
-		const choice = await new ImportModal(this.app, this, `Import "${opts.sourceName}" as a lecture`, { course: opts.course, date: opts.date }).ask();
+		const choice = await new ImportModal(this.app, this, t("import.title", { name: opts.sourceName }), { course: opts.course, date: opts.date }).ask();
 		if (!choice) return;
-		const notice = new Notice("Importing…", 0);
+		const notice = new Notice(t("import.importing"), 0);
 		try {
 			const result = await importNotesAsLecture(this, { ...choice, text, sourcePath: opts.sourcePath });
 			notice.hide();
-			new Notice(`${result.created ? "Created" : "Updated"} ${result.target.path}${result.summarized ? " with a summary" : ""}.`, 8000);
+			new Notice(t(result.created ? (result.summarized ? "import.createdSummary" : "import.created") : result.summarized ? "import.updatedSummary" : "import.updated", { path: result.target.path }), 8000);
 			await this.vault.open(result.target.path);
 		} catch (err) {
 			notice.hide();
-			new Notice(`Import failed: ${(err as Error).message}`, 10_000);
+			new Notice(t("import.failed", { reason: reasonOf(err) }), 10_000);
 		}
 	}
 
 	/** Imports the entries of a split note, one lecture per date (same-day entries merged). */
 	private async importSplit(choice: SplitChoice): Promise<void> {
 		const groups = groupEntriesByDate(choice.entries);
-		const notice = new Notice("Importing…", 0);
+		const notice = new Notice(t("import.importing"), 0);
 		let done = 0;
 		const failures: string[] = [];
 		for (const g of groups) {
-			notice.setMessage(`Importing ${g.date} (${done + 1}/${groups.length})…`);
+			notice.setMessage(t("import.importingOne", { name: g.date, number: done + 1, total: groups.length }));
 			try {
 				await importNotesAsLecture(this, { course: choice.course, date: g.date, text: g.text, matchSlides: choice.matchSlides, summarize: choice.summarize, meeting: choice.meeting });
 				done++;
 			} catch (err) {
-				failures.push(`${g.date}: ${(err as Error).message}`);
+				failures.push(`${g.date}: ${reasonOf(err)}`);
 			}
 		}
 		notice.hide();
-		new Notice(`Imported ${done} of ${groups.length} ${this.isMeeting(choice.course) ? "meetings" : "lectures"} into ${this.folderFor(choice.course)}/${choice.course}.${failures.length ? ` Failed: ${failures.join("; ")}` : ""}`, 12_000);
+		const imported = t(this.isMeeting(choice.course) ? "import.doneMeetings" : "import.doneLectures", { done, total: groups.length, path: `${this.folderFor(choice.course)}/${choice.course}` });
+		new Notice(failures.length ? `${imported} ${t("import.someFailed", { list: failures.join("; ") })}` : imported, 12_000);
 	}
 
 	/** "Import all notes in this folder": every non-lecture note in the active note's folder, one course, dates from file names. */
@@ -2275,7 +2277,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			false,
 		).ask();
 		if (!choice) return;
-		const notice = new Notice("Importing…", 0);
+		const notice = new Notice(t("import.importing"), 0);
 		let done = 0;
 		const failures: string[] = [];
 		for (const n of notes) {

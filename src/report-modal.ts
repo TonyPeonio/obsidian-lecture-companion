@@ -4,6 +4,7 @@
 import { apiVersion, type App, Modal, Notice, Platform } from "obsidian";
 import { buildReport, issueUrl, LogBuffer, looksLikeError, redact, type RedactOptions } from "./core/report";
 import { hostOf } from "./core/whisper/speech-api";
+import { t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 
 /** The plugin's log (one per Obsidian window); filled by LcNotice and `logError`. */
@@ -28,7 +29,7 @@ export class LcNotice extends Notice {
 		pluginLog.add(error ? "error" : "info", text);
 		if (error && reporter) {
 			const open = reporter;
-			const link = this.messageEl.createEl("a", { text: "Report", cls: "lc-report-link", attr: { href: "#", "aria-label": "Report this problem on GitHub (you review the report first)" } });
+			const link = this.messageEl.createEl("a", { text: t("notice.report"), cls: "lc-report-link", attr: { href: "#", "aria-label": t("notice.reportHint") } });
 			link.addEventListener("click", (e) => {
 				e.preventDefault();
 				e.stopPropagation();

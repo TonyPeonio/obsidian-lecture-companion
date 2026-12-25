@@ -10,7 +10,7 @@ import { LcNotice as Notice, logError } from "./report-modal";
 import { describeOffer, embeddedInTranscript, inboxFolder, inboxRecordingName, InboxTracker, isInboxAudio, parseDeclined, parseInboxRun, POLL_MS, priorForRun, type InboxFile, type InboxOffer, type InboxRun } from "./core/inbox";
 import { parseWeeklySchedule } from "./core/schedule";
 import { decodeAudioFile } from "./recorder";
-import { t } from "./i18n";
+import { dateLocale, reasonOf, t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 
 /** The "Not now" answers; local to this device and vault like the plugin's other lists, outside data.json. */
@@ -240,7 +240,7 @@ export class RecordingInbox {
 		const current = this.plugin.vault.file(file.path);
 		if (!current) return null;
 		const length = withLength ? await this.lengthOf(current) : undefined;
-		return describeOffer(asInboxFile(current), parseWeeklySchedule(this.plugin.settings.classSchedule).classes, length, new Date());
+		return describeOffer(asInboxFile(current), parseWeeklySchedule(this.plugin.settings.classSchedule).classes, length, new Date(), t, dateLocale());
 	}
 
 	/**
@@ -365,7 +365,7 @@ export class RecordingInbox {
 							gone = true;
 							return null;
 						}
-						notMoved = (err as Error).message || "unknown reason";
+						notMoved = reasonOf(err) || "unknown reason";
 						this.tracker.decline([moved]);
 						return from;
 					}
@@ -380,7 +380,7 @@ export class RecordingInbox {
 			else if (target) new Notice(t("inbox.done", { path: target.path, recording: plugin.session.audioPath ?? file.path }), 8000);
 		} catch (err) {
 			reading.hide();
-			const reason = (err as Error).message.replace(/[.!?\s]+$/, "");
+			const reason = reasonOf(err).replace(/[.!?\s]+$/, "");
 			new Notice(t("inbox.failed", { name, reason: `${reason}.` }), 12_000);
 		} finally {
 			this.setWorking(false);

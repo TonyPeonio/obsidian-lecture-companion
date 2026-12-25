@@ -25,6 +25,7 @@
 // is cancelled (by the user's work, the battery, the wait for the live recording, an unload) is
 // never counted as a failed run.
 
+import { english, type Translate } from "../i18n-en";
 import { abortError, isAbortError } from "./abort";
 import { batteryRulesApply, describeWaitingFor, maySummarize, mayTranscribe, type BatteryPolicy, type BatteryReading } from "./battery";
 import type { AgentGate } from "./agent-activity";
@@ -169,6 +170,8 @@ export interface WaitingRunnerDeps {
 	log?(message: string): void;
 	/** The names of the commands to try by hand, for the notice when a lecture is given up. */
 	commands: { transcript: string; summary: string };
+	/** Looks up what `notify` says. Left out: English. */
+	tr?: Translate;
 	now?(): number;
 	/** The pause between two looks at the live recording while a background chunk waits. Left out: the window's timer. */
 	sleep?(ms: number): Promise<void>;
@@ -1251,7 +1254,7 @@ export class WaitingRunner {
 		this.save(removeWaiting(this.list(), entry));
 		this.forget(entry);
 		state.finished++;
-		this.deps.notify(finishedNotice(lectureLabel(entry), state.did.get(key) ?? []));
+		this.deps.notify(finishedNotice(lectureLabel(entry), state.did.get(key) ?? [], this.deps.tr));
 	}
 
 	/** The note is not where it was: the lecture leaves the list, the user is told once, nothing is written. */
@@ -1264,7 +1267,7 @@ export class WaitingRunner {
 		if (!list.some((e) => sameLecture(e, entry))) return;
 		this.save(removeWaiting(list, entry));
 		this.forget(entry);
-		this.deps.notify(`The note of ${lectureLabel(entry)} is no longer where the lecture was recorded (moved, renamed or deleted), so the lecture was taken off the list of lectures waiting to be finished. Nothing was written.`);
+		this.deps.notify((this.deps.tr ?? english)("wait.noteGone", { lecture: lectureLabel(entry) }));
 	}
 
 	/** A run ended in a failure: counted, and after `MAX_ATTEMPTS` the lecture is given up with one notice. */
@@ -1300,7 +1303,7 @@ export class WaitingRunner {
 		if (this.disposed) return;
 		this.save(removeWaiting(this.list(), entry));
 		this.forget(entry);
-		this.deps.notify(givenUpNotice(entry, this.deps.commands));
+		this.deps.notify(givenUpNotice(entry, this.deps.commands, this.deps.tr));
 		this.tidy(entry);
 	}
 
@@ -1365,19 +1368,20 @@ export function percentOf(progress: FillProgress): number {
 }
 
 /** The one notice when a lecture from the waiting list is finished. */
-export function finishedNotice(label: string, did: WaitingStep[]): string {
-	const parts = [did.includes("transcript") ? "the transcript was written from the recording" : "", did.includes("summary") ? "the summary was written" : ""].filter(Boolean);
-	return `${label} is finished${parts.length > 0 ? `: ${parts.join(" and ")}` : ""}.`;
+export function finishedNotice(label: string, did: WaitingStep[], tr: Translate = english): string {
+	const [transcript, summary] = [did.includes("transcript"), did.includes("summary")];
+	return tr(transcript ? (summary ? "wait.finishedBoth" : "wait.finishedTranscript") : summary ? "wait.finishedSummary" : "wait.finished", { lecture: label });
 }
 
 /** The one notice when a lecture is taken off the list unfinished. Names the note and what to run by hand. */
-export function givenUpNotice(entry: WaitingEntry, commands: { transcript: string; summary: string }): string {
-	const todo = entry.owed.transcript ? (entry.owed.summary ? `“${commands.transcript}” and then “${commands.summary}”` : `“${commands.transcript}”`) : `“${commands.summary}”`;
-	return `${lectureLabel(entry)} was tried ${MAX_ATTEMPTS} times in the background and is still not finished, so it was taken off the waiting list. To try by hand, open ${entry.path.split("/").pop() ?? entry.path} and run ${todo}.`;
+export function givenUpNotice(entry: WaitingEntry, commands: { transcript: string; summary: string }, tr: Translate = english): string {
+	const vars = { lecture: lectureLabel(entry), times: MAX_ATTEMPTS, note: entry.path.split("/").pop() ?? entry.path };
+	if (entry.owed.transcript && entry.owed.summary) return tr("wait.givenUpBoth", { ...vars, first: commands.transcript, second: commands.summary });
+	return tr("wait.givenUp", { ...vars, command: entry.owed.transcript ? commands.transcript : commands.summary });
 }
 
 /** The one notice when a recording ends with work left for later. */
-export function waitingNotice(label: string, owed: { transcript: boolean; summary: boolean }, policy: BatteryPolicy): string {
-	const what = describeWaitingFor(owed, policy);
-	return `${label}: the recording is saved.${what ? ` Lecture Companion will write ${what}, by itself.` : " The rest is done by itself when the battery allows it."}`;
+export function waitingNotice(label: string, owed: { transcript: boolean; summary: boolean }, policy: BatteryPolicy, tr: Translate = english): string {
+	const what = describeWaitingFor(owed, policy, tr);
+	return tr(what ? "wait.battery" : "wait.batteryRest", { lecture: label, what });
 }

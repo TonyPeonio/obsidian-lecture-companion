@@ -2,6 +2,8 @@
 // (Obsidian's developer policy forbids plugins installing their own dependencies); it only looks
 // in the places a package manager or a manual unzip would put it.
 
+import { english, type Translate } from "../../i18n-en";
+
 export interface LocateDeps {
 	/** Node's `process.platform`: "win32", "darwin", "linux", … */
 	platform: string;
@@ -101,17 +103,14 @@ export interface InstallHint {
 export const WHISPER_RELEASES_URL = "https://github.com/ggml-org/whisper.cpp/releases";
 export const INSTALL_GUIDE_URL = "https://github.com/TonyPeonio/obsidian-lecture-companion/blob/main/docs/install.md";
 
-export function installHint(platform: string, arch = "x64"): InstallHint {
+export function installHint(platform: string, arch = "x64", tr: Translate = english): InstallHint {
 	if (platform === "win32") {
 		return {
 			command: "scoop install whisper-cpp",
 			commandNote: "only if Scoop is installed",
 			url: WHISPER_RELEASES_URL,
 			guideUrl: INSTALL_GUIDE_URL,
-			text:
-				"Easiest: run the install script from the install guide (Install guide button) in Command Prompt or PowerShell; it downloads the official whisper-bin-x64.zip, verifies it and unpacks it to %LOCALAPPDATA%\\whisper.cpp. " +
-				"Or unzip whisper-bin-x64.zip from the releases page yourself (use a bNNNN build tag; the vX.Y.Z tags carry no files) and paste the path to whisper-server.exe in the settings (whisper-server binary). " +
-				"The CPU build is the right one; no NVIDIA card needed.",
+			text: tr("setup.hintWindows"),
 		};
 	}
 	if (platform === "darwin") {
@@ -120,7 +119,7 @@ export function installHint(platform: string, arch = "x64"): InstallHint {
 			commandNote: "needs Homebrew",
 			url: WHISPER_RELEASES_URL,
 			guideUrl: INSTALL_GUIDE_URL,
-			text: "Install with Homebrew (brew install whisper-cpp). On Apple silicon (M1 and later) Homebrew's build uses the GPU through Metal, which makes even the large models keep up live; nothing else to set. Or build whisper.cpp from source (Metal is on by default on macOS) and paste the path to build/bin/whisper-server in the settings (whisper-server binary).",
+			text: tr("setup.hintMac"),
 		};
 	}
 	const build = platform === "linux" ? LINUX_BUILDS[arch] : undefined;
@@ -128,17 +127,17 @@ export function installHint(platform: string, arch = "x64"): InstallHint {
 		return {
 			url: WHISPER_RELEASES_URL,
 			guideUrl: INSTALL_GUIDE_URL,
-			text: "Build whisper.cpp from source (the install guide says how) and paste the path to build/bin/whisper-server in the settings (whisper-server binary).",
+			text: tr("setup.hintSource"),
 		};
 	}
 	const file = `${build.name}.tar.gz`;
 	return {
 		// The checksum is the one GitHub publishes for the file; nothing is unpacked when it differs.
 		command: `mkdir -p ~/.local/share && cd ~/.local/share && curl -fLO ${WHISPER_RELEASES_URL}/download/${WHISPER_RELEASE}/${file} && echo "${build.sha256}  ${file}" | sha256sum -c && tar -xzf ${file} && rm ${file}`,
-		commandLabel: "the install command",
+		commandLabel: tr("setup.installCommand"),
 		commandNote: "needs curl",
 		url: WHISPER_RELEASES_URL,
 		guideUrl: INSTALL_GUIDE_URL,
-		text: `Copy the install command and run it in a terminal. It downloads the official ${file} (${build.size}), checks it, and unpacks it to ~/.local/share/${build.name}. Or build whisper.cpp from source and paste the path to build/bin/whisper-server in the settings (whisper-server binary).`,
+		text: tr("setup.hintLinux", { file, size: build.size, folder: `~/.local/share/${build.name}` }),
 	};
 }

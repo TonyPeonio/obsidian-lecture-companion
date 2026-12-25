@@ -5,7 +5,8 @@ still talking, then a summary whose times you can click to hear the moment again
 deadlines and flashcards end up in the same note.
 
 It can run entirely on your own computer, free and offline, or through an API key if you would
-rather install nothing.
+rather install nothing. The setup and the panel are in English, Deutsch, Español, Français,
+Português (Brasil) and 简体中文, whichever Obsidian is in.
 
 <!-- Pictures come from the E2E workflow ("screenshots" artifact) and are kept in docs/images/. -->
 <img src="https://raw.githubusercontent.com/TonyPeonio/obsidian-lecture-companion/main/docs/images/panel.png" alt="A lecture note with a summary whose points have clickable times, beside the panel with the live transcript" width="800">

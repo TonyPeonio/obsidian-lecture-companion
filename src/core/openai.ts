@@ -3,6 +3,7 @@
 // the rest of the plugin does not care which one it talks to. Streaming uses the injected fetch;
 // when fetch cannot reach the server (CORS), the non-streaming fallback (requestUrl) is used.
 
+import { said } from "../i18n-en";
 import type { ChatClient, ChatRequest, FallbackRequest, ModelInfo } from "./ollama";
 
 export class OpenAiError extends Error {
@@ -126,7 +127,7 @@ export class OpenAiClient implements ChatClient {
 	}
 
 	private unreachable(err: unknown): OpenAiError {
-		return new OpenAiError(`Cannot reach the OpenAI-compatible server at ${this.baseUrl}. Is it running, with its local server started? (${(err as Error).message})`, undefined, true);
+		return said((m) => new OpenAiError(m, undefined, true), "err.openai", { url: this.baseUrl, why: (err as Error).message });
 	}
 }
 

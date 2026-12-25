@@ -2,6 +2,8 @@
 // the battery saver applies to and what the setup checklist asks for, and describes the hosted
 // services the quick setup offers. Pure.
 
+import { EN, type MessageKey } from "../i18n-en";
+
 export type SpeechProvider = "whisper" | "api";
 
 /** Anything that is not "api" is whisper.cpp, the default. */
@@ -59,8 +61,8 @@ export interface HostedService {
 	url: string;
 	keyUrl: string;
 	speechModel: string;
-	/** What it costs and what limits it, as its own documentation says (checked December 2026). */
-	note: string;
+	/** The text that says what it costs and what limits it, as its own documentation says (checked December 2026). */
+	note: MessageKey;
 }
 
 export const HOSTED_SERVICES: HostedService[] = [
@@ -70,7 +72,7 @@ export const HOSTED_SERVICES: HostedService[] = [
 		url: "https://api.groq.com/openai/v1",
 		keyUrl: "https://console.groq.com/keys",
 		speechModel: "whisper-large-v3-turbo",
-		note: "Listed at $0.04 per hour of audio, plus well under a cent for a summary. An account may be limited to 30 minutes of audio per hour, which is too little for a whole lecture: look at Settings → Limits in Groq's console. What goes over a limit is transcribed later from the recording.",
+		note: "hosted.noteGroq",
 	},
 	{
 		id: "openai",
@@ -78,15 +80,15 @@ export const HOSTED_SERVICES: HostedService[] = [
 		url: "https://api.openai.com/v1",
 		keyUrl: "https://platform.openai.com/api-keys",
 		speechModel: "whisper-1",
-		note: "Needs an account with credit. See openai.com/api/pricing for the current price of Whisper and of the chat model you choose.",
+		note: "hosted.noteOpenai",
 	},
 	{
 		id: "custom",
-		label: "Another service or your own server",
+		label: EN["hosted.labelCustom"],
 		url: "",
 		keyUrl: "",
 		speechModel: "whisper-1",
-		note: "Any server with the OpenAI speech endpoint (/v1/audio/transcriptions), for example Speaches or LocalAI on a computer of yours.",
+		note: "hosted.noteCustom",
 	},
 ];
 

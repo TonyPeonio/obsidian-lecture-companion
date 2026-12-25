@@ -2,6 +2,8 @@
 // with speech, and the chat model plus a 32k context has to fit in (video) memory; both depend on
 // the GPU (NVIDIA through CUDA, Apple silicon through Metal) or, without one, the CPU cores and RAM.
 
+import { english, type Translate } from "../i18n-en";
+
 export interface HardwareInfo {
 	/** Node's process.platform */
 	platform: string;
@@ -58,7 +60,7 @@ export function suggestedIsQuicker(hw: HardwareInfo, current: string): boolean {
 	return ["qwen3.5:9b", "qwen3.5:27b", ...(hw.arch === "arm64" ? ["qwen3.5:4b"] : [])].includes(current) && suggested !== current;
 }
 
-export function recommendModels(hw: HardwareInfo): Recommendation {
+export function recommendModels(hw: HardwareInfo, tr: Translate = english): Recommendation {
 	const appleSilicon = hw.platform === "darwin" && hw.arch === "arm64";
 	const nvidia = hw.gpu.vendor === "nvidia" && (hw.gpu.vramGb ?? 0) >= 4;
 	let whisperModel: string;
@@ -67,13 +69,13 @@ export function recommendModels(hw: HardwareInfo): Recommendation {
 	if (nvidia) {
 		whisperModel = "large-v3-turbo";
 		whisperWhy = `${hw.gpu.name ?? "NVIDIA GPU"}: the GPU build runs the best model many times faster than real time.`;
-		build = "Use the GPU (CUDA) build of whisper.cpp.";
+		build = tr("setup.buildGpu");
 	} else if (appleSilicon) {
 		whisperModel = hw.ramGb >= 16 ? "large-v3-turbo" : "large-v3-turbo-q8_0";
 		whisperWhy = "Apple silicon: Homebrew's whisper.cpp uses the GPU (Metal), so the large turbo model keeps up live.";
-		build = "Install with Homebrew (brew install whisper-cpp): it is built with Metal.";
+		build = tr("setup.buildMetal");
 	} else {
-		build = hw.platform === "darwin" ? "Intel Mac: the Homebrew build runs on the CPU." : "No NVIDIA GPU found: use the CPU build.";
+		build = tr(hw.platform === "darwin" ? "setup.buildIntelMac" : "setup.buildCpu");
 		if (hw.logicalCpus !== undefined && hw.logicalCpus <= 4) {
 			// Measured in CI on 4 logical CPUs (2 cores): 36 s for 17 s of speech with the 5-bit turbo model, 6 s with this one.
 			whisperModel = "small-q8_0";

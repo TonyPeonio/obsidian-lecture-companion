@@ -2,6 +2,7 @@
 // service the student has a key for (Groq, OpenAI) or a server of their own (Speaches, LocalAI,
 // vLLM). Opt-in: nothing here is used unless "Where speech is transcribed" is set to it.
 
+import { said } from "../../i18n-en";
 import { buildMultipart, header, type HttpRequest, type HttpResponse } from "../http";
 import { openAiBase } from "../openai";
 import type { TranscribeResult } from "../audio/pipeline";
@@ -75,7 +76,7 @@ export async function transcribeWavApi(
 ): Promise<TranscribeResult> {
 	const host = hostOf(cfg.url);
 	const model = cfg.model.trim();
-	if (!model) throw new SpeechUnavailableError("No speech model is set. Choose one under Settings → Transcription.");
+	if (!model) throw said((m) => new SpeechUnavailableError(m), "err.speechModel");
 	const fields: Record<string, string> = {
 		model,
 		temperature: String(opts.temperature ?? 0),
@@ -92,7 +93,7 @@ export async function transcribeWavApi(
 		try {
 			res = await http({ url: `${openAiBase(cfg.url)}/audio/transcriptions`, method: "POST", headers, body, contentType });
 		} catch (err) {
-			throw new SpeechUnavailableError(`Cannot reach ${host}: ${(err as Error).message}`);
+			throw said((m) => new SpeechUnavailableError(m), "err.speechUnreachable", { host, why: (err as Error).message });
 		}
 		if (res.status === 200) return parseWhisperResponse(res.text);
 		if (res.status === 429) {
@@ -101,9 +102,9 @@ export async function transcribeWavApi(
 				await sleep(Math.ceil(wait * 1000) + 250);
 				continue;
 			}
-			throw new SpeechUnavailableError(`${host} has reached the limit of your account: ${apiMessage(res.text)}`, 429);
+			throw said((m) => new SpeechUnavailableError(m, 429), "err.speechLimit", { host, why: apiMessage(res.text) });
 		}
-		if (res.status === 401 || res.status === 403) throw new SpeechUnavailableError(`${host} did not accept the API key (HTTP ${res.status}). Check it under Settings → Transcription.`, res.status);
+		if (res.status === 401 || res.status === 403) throw said((m) => new SpeechUnavailableError(m, res.status), "err.speechKey", { host, status: res.status });
 		if (res.status === 402 || res.status === 404) throw new SpeechUnavailableError(`${host} refused the request (HTTP ${res.status}): ${apiMessage(res.text)}`, res.status);
 		if (res.status >= 500) throw new SpeechUnavailableError(`${host} answered with an error (HTTP ${res.status}): ${apiMessage(res.text)}`, res.status);
 		throw new WhisperError(`${host} refused the audio (HTTP ${res.status}): ${apiMessage(res.text)}`, res.status);

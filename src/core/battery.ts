@@ -4,6 +4,7 @@
 // A reading of null means "not known": the API is missing, it was refused, or it has not answered
 // yet. Not known is never treated as low. Everything then runs as it did before 0.5.0.
 
+import { english, type Translate } from "../i18n-en";
 import { chatRunsHere, speechRunsHere, type ProviderSettings } from "./providers";
 
 /** What the battery says right now. */
@@ -127,9 +128,9 @@ export function nextHold(policy: BatteryPolicy, reading: BatteryReading | null, 
 }
 
 /** "42%, on battery", for the settings tab and the problem report. */
-export function describeBattery(reading: BatteryReading | null): string {
-	if (reading === null) return "not known (no battery, or this computer does not report one)";
-	return `${batteryPercent(reading)}%, ${reading.charging ? "charging" : "on battery"}`;
+export function describeBattery(reading: BatteryReading | null, tr: Translate = english): string {
+	if (reading === null) return tr("battery.unknown");
+	return tr(reading.charging ? "battery.charging" : "battery.onBattery", { percent: batteryPercent(reading) });
 }
 
 /**
@@ -151,9 +152,9 @@ export function isSummaryPlaceholder(section: string): boolean {
 }
 
 /** "the transcript when the battery is above 50%, the summary at 80% or more", for notices. */
-export function describeWaitingFor(owed: { transcript: boolean; summary: boolean }, policy: BatteryPolicy): string {
+export function describeWaitingFor(owed: { transcript: boolean; summary: boolean }, policy: BatteryPolicy, tr: Translate = english): string {
 	const parts: string[] = [];
-	if (owed.transcript) parts.push(`the transcript when the battery is above ${policy.transcribeAbove}%`);
-	if (owed.summary) parts.push(`the summary at ${policy.summaryAtLeast}% or more`);
+	if (owed.transcript) parts.push(tr("wait.transcriptAbove", { percent: policy.transcribeAbove }));
+	if (owed.summary) parts.push(tr("wait.summaryAt", { percent: policy.summaryAtLeast }));
 	return parts.join(", ");
 }

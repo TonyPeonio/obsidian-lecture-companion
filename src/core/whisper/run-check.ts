@@ -2,6 +2,8 @@
 // Microsoft's Visual C++ runtime, the Linux one the libraries it comes with. Such a program ends at
 // once with a number. This says what the number means and what to do about it.
 
+import { english, type Translate } from "../../i18n-en";
+
 /** How a program ended, or that it could not be started at all. */
 export interface RunResult {
 	/** Exit code; null when it was ended by a signal or never started. */
@@ -31,25 +33,25 @@ const BAD_IMAGE = 0xc000007b;
  * Why a program that is there does not run, or null when the end is not one of those that say so
  * (an old version that has no `--help` runs well enough).
  */
-export function runProblem(platform: string, result: RunResult): RunProblem | null {
+export function runProblem(platform: string, result: RunResult, tr: Translate = english): RunProblem | null {
 	const { output, error } = result;
 	// PowerShell and some launchers give the same number as a negative one.
 	const code = result.code === null ? null : result.code >>> 0;
 	if (platform === "win32") {
 		if (code === DLL_NOT_FOUND || code === ENTRY_POINT_NOT_FOUND) {
 			return {
-				text: "whisper.cpp is installed, but Windows cannot start it: Microsoft's Visual C++ runtime is missing or too old. Install it from Microsoft, then press Detect again.",
-				fix: { label: "Get the Visual C++ runtime", url: VC_RUNTIME_PAGE },
+				text: tr("setup.runRuntime"),
+				fix: { label: tr("setup.getRuntime"), url: VC_RUNTIME_PAGE },
 			};
 		}
-		if (code === BAD_IMAGE) return { text: "whisper.cpp is installed, but one of its files is damaged or made for another kind of processor. Install it again." };
-		if (code === ILLEGAL_INSTRUCTION) return { text: "whisper.cpp is installed, but this computer's processor is too old for this build. You can use an API key instead." };
+		if (code === BAD_IMAGE) return { text: tr("setup.runDamaged") };
+		if (code === ILLEGAL_INSTRUCTION) return { text: tr("setup.runOldProcessor") };
 	} else {
 		const library = /error while loading shared libraries: (\S+?):/.exec(output)?.[1] ?? /Library not loaded: (\S+)/.exec(output)?.[1];
-		if (library) return { text: `whisper-server is there, but a library it needs is not (${library.split("/").pop() ?? library}). Install it again with the command from the setup checklist: the program does not work without the files it comes with.` };
+		if (library) return { text: tr("setup.runLibrary", { library: library.split("/").pop() ?? library }) };
 		const glibc = /version `(GLIBC[^']*)' not found/.exec(output)?.[1];
-		if (glibc) return { text: `whisper-server is there, but it was built for a newer Linux than this one (it needs ${glibc}). Build whisper.cpp from source; the install guide says how.` };
+		if (glibc) return { text: tr("setup.runOldLinux", { version: glibc }) };
 	}
-	if (error && /EACCES|EPERM/.test(error)) return { text: `whisper-server is there, but the system does not let it run (${error}). An antivirus program or missing rights can be the reason.` };
+	if (error && /EACCES|EPERM/.test(error)) return { text: tr("setup.runDenied", { reason: error }) };
 	return null;
 }

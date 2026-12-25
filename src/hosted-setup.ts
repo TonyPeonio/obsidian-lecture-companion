@@ -5,7 +5,7 @@
 import { type App, Modal } from "obsidian";
 import { chatModels, HOSTED_SERVICES, isOwnNetwork, speechModels, suggestChatModel, suggestSpeechModel, type HostedService } from "./core/providers";
 import { hostOf } from "./core/whisper/speech-api";
-import { t } from "./i18n";
+import { reasonOf, t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 import { LcNotice as Notice } from "./report-modal";
 
@@ -44,7 +44,7 @@ export class HostedSetupModal extends Modal {
 
 		form.createEl("label", { text: t("hosted.service"), attr: { for: "lc-hosted-service" } });
 		const service = form.createEl("select", { cls: "dropdown", attr: { id: "lc-hosted-service" } });
-		for (const s of HOSTED_SERVICES) service.createEl("option", { value: s.id, text: s.label });
+		for (const s of HOSTED_SERVICES) service.createEl("option", { value: s.id, text: s.id === "custom" ? t("hosted.labelCustom") : s.label });
 
 		const urlLabel = form.createEl("label", { text: t("hosted.url"), attr: { for: "lc-hosted-url" } });
 		this.urlInput = form.createEl("input", { type: "url", attr: { id: "lc-hosted-url", placeholder: "http://192.168.1.20:8000", spellcheck: "false" } });
@@ -89,7 +89,7 @@ export class HostedSetupModal extends Modal {
 			urlLabel.toggleClass("is-hidden", !custom);
 			this.urlInput.toggleClass("is-hidden", !custom);
 			getKey.toggleClass("is-hidden", !this.service.keyUrl);
-			note.setText(this.service.note);
+			note.setText(t(this.service.note));
 			this.sync();
 		};
 		service.addEventListener("change", () => {
@@ -152,7 +152,7 @@ export class HostedSetupModal extends Modal {
 			this.statusEl.setText(t("hosted.ok", { count: ids.length }));
 			this.statusEl.addClass("lc-ok");
 		} catch (err) {
-			if (asked === this.signature()) this.statusEl.setText(t("hosted.failed", { reason: (err as Error).message }));
+			if (asked === this.signature()) this.statusEl.setText(t("hosted.failed", { reason: reasonOf(err) }));
 		} finally {
 			btn.disabled = false;
 		}

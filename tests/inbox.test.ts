@@ -2,6 +2,8 @@ import { CAPTION_EXTENSIONS } from "../src/core/captions";
 import { readFileSync } from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
+import { DE } from "../src/i18n-de";
+import { fill, type Translate } from "../src/i18n-en";
 import {
 	addDeclined,
 	describeLength,
@@ -213,6 +215,15 @@ describe("what the notice says", () => {
 		expect(describeWhen(at(2026, 10, 26, 10, 2), true, NOW)).toBe("Mon 26 Oct 10:02");
 		expect(describeWhen(at(2025, 12, 1, 10, 2), true, NOW)).toBe("Mon 1 Dec 2025 10:02");
 		expect(describeWhen(at(2026, 11, 2), false, NOW)).toBe("Mon");
+	});
+
+	it("says it in the interface's language where that is not English", () => {
+		expect(describeWhen(at(2026, 11, 2, 10, 2), true, NOW, "de")).toBe("Montag 10:02");
+		expect(describeWhen(at(2026, 10, 26, 10, 2), true, NOW, "es")).toBe("lunes, 26 de octubre 10:02");
+		expect(describeWhen(at(2025, 12, 1, 10, 2), true, NOW, "zh")).toBe("2025年12月1日星期一 10:02");
+		const german: Translate = (key, vars) => fill(DE[key as keyof typeof DE], vars);
+		expect(describeLength(20, german)).toBe("unter 1 min");
+		expect(describeLength(85 * 60, german)).toBe("1 h 25 min");
 	});
 
 	it("says the length in minutes and hours", () => {

@@ -143,8 +143,12 @@ to set it up, [Installing](install.md).
 - **Languages.** Summaries [in the lecture's language](#the-language-of-a-summary) or one you choose
   (*Summary language*), and
   **Translate the transcript of this note** adds a translated copy with the same timestamps
-  under its own heading, to read side by side. The interface follows Obsidian's language; only
-  English is translated so far (see `src/i18n-en.ts` to contribute one).
+  under its own heading, to read side by side.
+- **The plugin in your language.** The setup, the panel, their dialogs and messages, and the names of the
+  commands follow the language Obsidian is in: German, Spanish, French, Portuguese (Brazil), Chinese
+  (simplified) or English. The settings, the slide picker, the messages of a few other commands and the headings in a note
+  (*My notes*, *Transcript*, *Summary*) are English in every language. Corrections and further
+  languages are welcome: [how to](development.md#translations).
 - **Transcribe from a link.** Paste a direct link to an audio or video file (a lecture-capture
   download, an `.mp4` on a course page) and it is downloaded and transcribed like a file. Streaming
   sites (YouTube, most lecture-capture players) do not give such a link; download the recording

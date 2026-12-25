@@ -2,6 +2,8 @@
 // transcript or their summary, and that are finished later. Pure list logic; the list itself is
 // kept in the vault's local storage by the plugin (device-local, like the recording journal).
 
+import { english, type Translate } from "../i18n-en";
+
 /** What a lecture still needs. */
 export interface Owed {
 	/** The transcript has "not transcribed" lines that were left for later on purpose. */
@@ -189,6 +191,6 @@ export function renameWaitingPath(list: WaitingEntry[], oldPath: string, newPath
 }
 
 /** "2 lectures", "1 lecture". */
-export function lectureCount(n: number): string {
-	return `${n} lecture${n === 1 ? "" : "s"}`;
+export function lectureCount(n: number, tr: Translate = english): string {
+	return tr(n === 1 ? "count.lecture" : "count.lectures", { count: n });
 }

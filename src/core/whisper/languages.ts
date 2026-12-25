@@ -38,10 +38,10 @@ export function interfaceCode(locale: string): string {
  * What the setup offers, most likely first: the language Obsidian is in, English, several languages,
  * then the others by name. A code that was typed into the settings and is not on the list is kept.
  */
-export function languageChoices(setting: string, locale: string, several: string): { code: string; name: string }[] {
+export function languageChoices(setting: string, locale: string, several: string, nameOf = (_code: string, english: string): string => english): { code: string; name: string }[] {
 	const first = [...new Set([interfaceCode(locale), "en"])].filter((code) => code !== "");
-	const named = (code: string): { code: string; name: string } => ({ code, name: SPEECH_LANGUAGES[code] ?? code });
-	const rest = Object.keys(SPEECH_LANGUAGES).filter((code) => !first.includes(code)).map(named).sort((a, b) => a.name.localeCompare(b.name, "en"));
+	const named = (code: string): { code: string; name: string } => ({ code, name: nameOf(code, SPEECH_LANGUAGES[code] ?? code) });
+	const rest = Object.keys(SPEECH_LANGUAGES).filter((code) => !first.includes(code)).map(named).sort((a, b) => a.name.localeCompare(b.name, locale || "en"));
 	const choices = [...first.map(named), { code: SEVERAL_LANGUAGES, name: several }, ...rest];
 	const now = speechCode(setting);
 	return choices.some((c) => c.code === now) ? choices : [named(now), ...choices];

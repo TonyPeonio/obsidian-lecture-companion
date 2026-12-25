@@ -5,6 +5,8 @@
 // a model that is not pulled answers 404 `model 'x' not found`; `think` on a model without the
 // thinking capability answers 400 `... does not support thinking`.
 
+import { said } from "../i18n-en";
+
 export interface ChatMessage {
 	role: "system" | "user" | "assistant";
 	content: string;
@@ -176,14 +178,14 @@ export class OllamaClient implements ChatClient {
 
 	private unreachable(err: unknown): OllamaError {
 		const why = (err as Error).message;
-		return new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? Start it with \`ollama serve\`.${why ? ` (${why})` : ""}`, undefined, true);
+		return said((m) => new OllamaError(m, undefined, true), "err.ollama", { url: this.baseUrl, why: why ? ` (${why})` : "" });
 	}
 
 	/** Adds the fixing command to the errors a user can act on. */
 	private describe(err: unknown, model: string): unknown {
 		if (!(err instanceof OllamaError)) return err;
 		if (err.status === 404 || /\bnot found\b/i.test(err.message)) {
-			return new OllamaError(`Model "${model}" is not installed on Ollama at ${this.baseUrl}. Run: ollama pull ${model}`, err.status ?? 404);
+			return said((m) => new OllamaError(m, err.status ?? 404), "err.ollamaModel", { model, url: this.baseUrl });
 		}
 		return err;
 	}

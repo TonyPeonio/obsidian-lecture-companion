@@ -1,6 +1,7 @@
 // Lifecycle of a locally spawned `whisper-server`. Process control, port probing and file
 // checks are injected so this stays Obsidian- and Node-free and unit-testable.
 
+import { said } from "../../i18n-en";
 import { runProblem } from "./run-check";
 
 export interface ProcessHandle {
@@ -178,13 +179,13 @@ export class WhisperServerManager {
 
 	private async start(cfg: ServerConfig, signature: string): Promise<string> {
 		if (!cfg.binary) {
-			throw new WhisperServerError("whisper-server was not found. Install whisper.cpp or set the binary path in settings.");
+			throw said((m) => new WhisperServerError(m), "err.whisperMissing");
 		}
 		if (!(await this.deps.exists(cfg.binary))) {
-			throw new WhisperServerError(`whisper-server binary not found at ${cfg.binary}`);
+			throw said((m) => new WhisperServerError(m), "err.whisperPath", { path: cfg.binary });
 		}
 		if (!cfg.modelPath || !(await this.deps.exists(cfg.modelPath))) {
-			throw new WhisperServerError("The Whisper model is not downloaded yet. Use \"Download model\" in settings.");
+			throw said((m) => new WhisperServerError(m), "err.whisperModel");
 		}
 		const port = await this.deps.freePort();
 		// Disposed while the files and the port were looked at.

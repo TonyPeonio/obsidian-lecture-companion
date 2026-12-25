@@ -2,12 +2,12 @@
 // it is unfolded. Pure: the snapshot comes from the runner, the translation function is injected
 // (`t` in the panel, the English dictionary in the tests), and nothing here touches the page.
 
-import type { Messages } from "../i18n-en";
+import type { Translate } from "../i18n-en";
 import { formatTimestamp } from "./notes";
 import { lectureCount, type Owed } from "./waiting";
 import { percentOf, type WaitingRow, type WaitingRowState, type WaitingSnapshot } from "./waiting-runner";
 
-export type Translate = (key: keyof Messages, vars?: Record<string, string | number>) => string;
+export type { Translate } from "../i18n-en";
 
 /**
  * The one line. "" for an empty list (the panel then shows nothing at all). With work in
@@ -26,7 +26,7 @@ export type Translate = (key: keyof Messages, vars?: Record<string, string | num
 export function queueLine(snapshot: WaitingSnapshot, tr: Translate, steady = false): string {
 	const rows = snapshot.rows;
 	if (rows.length === 0) return "";
-	const lectures = lectureCount(rows.length);
+	const lectures = lectureCount(rows.length, tr);
 	const working: string[] = [];
 	for (const row of rows) {
 		const state = row.state;

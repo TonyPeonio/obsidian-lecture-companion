@@ -14,11 +14,11 @@ import { fasterModel, keepsUp, offeredModel, processorOf, suggestedModel, testCl
 import { sendWav } from "./speech";
 import { LcNotice as Notice, logError } from "./report-modal";
 import { DEFAULT_SETTINGS } from "./settings";
-import { t } from "./i18n";
+import { reasonOf, t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 
-const CPU_BUILD = "whisper-bin-x64.zip (9 MB; on an ARM computer whisper-bin-win-cpu-arm64.zip, 4 MB)";
-const GPU_BUILD = "whisper-bin-win-cuda-12.4.0-x64.zip (650 MB; needs an NVIDIA driver from 2024 or later)";
+/** The release that the installer script fetches. */
+const WINDOWS_RELEASE = "b5454";
 
 /**
  * Runs the bundled installer script in a visible PowerShell window. The plugin itself never
@@ -28,21 +28,21 @@ const GPU_BUILD = "whisper-bin-win-cuda-12.4.0-x64.zip (650 MB; needs an NVIDIA 
 export async function installWhisperWindows(plugin: LectureCompanionPlugin, build: WhisperBuild): Promise<boolean> {
 	const ok = await new ConfirmModal(
 		plugin.app,
-		build === "cuda" ? "Install whisper.cpp (GPU build)" : "Install whisper.cpp (CPU build)",
+		t(build === "cuda" ? "setup.installTitleGpu" : "setup.installTitleCpu"),
 		[
-			"A PowerShell window will open and run the installer script that ships with this plugin.",
-			`It downloads ${build === "cuda" ? GPU_BUILD : CPU_BUILD} from github.com/ggml-org/whisper.cpp (release b5454), verifies its SHA-256, and unpacks it to %LOCALAPPDATA%\\whisper.cpp.`,
-			"Nothing is installed system-wide and no administrator rights are needed. Close the window when it prints \"Installed\". The setup checklist sees it by itself; in the settings, click Detect.",
+			t("setup.installWindow"),
+			t("setup.installFile", { file: t(build === "cuda" ? "setup.buildFileGpu" : "setup.buildFileCpu"), release: WINDOWS_RELEASE }),
+			t("setup.installRights"),
 		].join("\n"),
-		"Open installer",
+		t("setup.installOpen"),
 	).ask();
 	if (!ok) return false;
 	try {
 		await openWindowsInstaller(plugin, build);
-		new Notice("The installer is running in a PowerShell window.", 10_000);
+		new Notice(t("setup.installRunning"), 10_000);
 		return true;
 	} catch (err) {
-		new Notice(`Could not start the installer: ${(err as Error).message}`, 10_000);
+		new Notice(t("setup.installFailed", { reason: reasonOf(err) }), 10_000);
 		return false;
 	}
 }
@@ -61,7 +61,7 @@ async function openWindowsInstaller(plugin: LectureCompanionPlugin, build: Whisp
 /** Why the whisper-server that is found on this computer does not start; null when it does, or none is found. */
 export async function whisperProblem(plugin: LectureCompanionPlugin): Promise<RunProblem | null> {
 	const found = await locateWhisperServer(plugin.settings.whisperBinaryPath, nodeLocateDeps());
-	return found ? runProblem(process.platform, await tryRun(found)) : null;
+	return found ? runProblem(process.platform, await tryRun(found), t) : null;
 }
 
 /**
@@ -101,7 +101,7 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 	const ollama = (): boolean => s.llmProvider === "ollama";
 	const model = (): ModelEntry => {
 		const entry = findModel(s.whisperModel);
-		if (!entry) throw new Error(`Unknown model "${s.whisperModel}"`);
+		if (!entry) throw new Error(t("setup.unknownModel", { model: s.whisperModel }));
 		return entry;
 	};
 	/** Calls on only when the text is another one: a download reports every few kilobytes. */
@@ -125,7 +125,7 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 				await openWindowsInstaller(plugin, (await machineRecommendation()).hw.gpu.vendor === "nvidia" ? "cuda" : "cpu");
 				return t("setup.doInstaller");
 			}
-			const hint = installHint(process.platform, process.arch);
+			const hint = installHint(process.platform, process.arch, t);
 			if (!hint.command) return hint.text;
 			const copied = await navigator.clipboard.writeText(hint.command).then(
 				() => true,
@@ -171,6 +171,7 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 			new Notice(slow ? `${done} ${t("notice.setupSlow", { model: s.whisperModel })}` : better ? `${done} ${t("notice.setupRoom", { model: better })}` : done, 15_000);
 		},
 		log: (message) => logError(message),
+		reasonOf,
 	});
 }
 
@@ -195,8 +196,8 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 	const chatModel = s.ollamaModel === DEFAULT_SETTINGS.ollamaModel && !hasChat ? rec.chatModel : s.ollamaModel;
 	const lines: string[] = [];
 	if (!elsewhere && (await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps())) === null) {
-		const hint = installHint(process.platform, process.arch);
-		if (process.platform === "win32") lines.push(t("setup.planWindows", { file: hw.gpu.vendor === "nvidia" ? GPU_BUILD : CPU_BUILD }));
+		const hint = installHint(process.platform, process.arch, t);
+		if (process.platform === "win32") lines.push(t("setup.planWindows", { file: t(hw.gpu.vendor === "nvidia" ? "setup.buildFileGpu" : "setup.buildFileCpu") }));
 		else if (process.platform === "linux" && hint.command) lines.push(t("setup.planLinux", { text: hint.text }));
 		else lines.push(hint.command ? t("setup.planCommand", { command: hint.command }) : t("setup.planManual"));
 	}
@@ -217,16 +218,16 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 /** Asks, then downloads and verifies a model; `onProgress` gets 0..1. Resolves true when installed. */
 export async function downloadWhisperModel(plugin: LectureCompanionPlugin, entry: ModelEntry, onProgress: (fraction: number, text: string) => void, signal?: AbortSignal, confirm = true): Promise<boolean> {
 	if (confirm) {
-		const ok = await new ConfirmModal(plugin.app, "Download Whisper model", `This downloads ${entry.file} (${formatBytes(entry.bytes)}) from\n${modelUrl(entry)}\ninto the plugin folder and verifies its SHA-256. Continue?`).ask();
+		const ok = await new ConfirmModal(plugin.app, t("setup.modelTitle"), [t("setup.modelFrom", { file: entry.file, size: formatBytes(entry.bytes) }), modelUrl(entry), t("setup.modelInto")].join("\n")).ask();
 		if (!ok) return false;
 	}
 	try {
-		await downloadModel(plugin.modelsDir, entry, nodeDownloadDeps(), (received, total) => onProgress(total > 0 ? received / total : 0, `Downloading ${entry.file}: ${formatBytes(received)} of ${formatBytes(total || entry.bytes)}`), signal);
-		new Notice(`${entry.file} downloaded and verified.`);
+		await downloadModel(plugin.modelsDir, entry, nodeDownloadDeps(), (received, total) => onProgress(total > 0 ? received / total : 0, t("setup.modelProgress", { file: entry.file, done: formatBytes(received), total: formatBytes(total || entry.bytes) })), signal);
+		new Notice(t("setup.modelVerified", { file: entry.file }));
 		return true;
 	} catch (err) {
 		if (err instanceof Error && err.name === "AbortError") return false;
-		new Notice(`Download failed: ${(err as Error).message}`, 8000);
+		new Notice(t("setup.downloadFailed", { reason: reasonOf(err) }), 8000);
 		return false;
 	}
 }
@@ -237,7 +238,7 @@ let cached: Promise<{ hw: HardwareInfo; rec: Recommendation }> | undefined;
 export function machineRecommendation(): Promise<{ hw: HardwareInfo; rec: Recommendation }> {
 	cached ??= detectGpu().then((gpu) => {
 		const hw: HardwareInfo = { platform: process.platform, arch: process.arch, cpuCores: defaultThreads(), logicalCpus: cpuCount(), ramGb: ramGb(), gpu };
-		return { hw, rec: recommendModels(hw) };
+		return { hw, rec: recommendModels(hw, t) };
 	});
 	return cached;
 }
@@ -249,7 +250,7 @@ export class ConfirmModal extends Modal {
 		app: App,
 		private heading: string,
 		private message: string,
-		private okLabel = "Download",
+		private okLabel = t("setup.download"),
 	) {
 		super(app);
 	}
@@ -271,7 +272,7 @@ export class ConfirmModal extends Modal {
 			this.resolve = undefined;
 			this.close();
 		});
-		row.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
+		row.createEl("button", { text: t("setup.cancel") }).addEventListener("click", () => this.close());
 		window.setTimeout(() => yes.focus(), 0);
 	}
 

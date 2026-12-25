@@ -7,13 +7,13 @@ import { NoteDraft } from "./core/typed-note";
 import { HOLD_RELEASE_MARGIN } from "./core/battery";
 import { owedText, queueLine, queueLiveText, queueSignature, reconcileRows, rowKey, stateText } from "./core/waiting-view";
 import { decodeAudioFile } from "./recorder";
-import { AUDIO_SOURCES, AUDIO_SOURCE_SHORT_LABELS, parseAudioSource } from "./core/audio/sources";
+import { AUDIO_SOURCES, parseAudioSource } from "./core/audio/sources";
 import type LectureCompanionPlugin from "./main";
 import type { ServerState } from "./core/whisper/server";
 import { locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { findModel, isModelInstalled } from "./core/whisper/models";
-import { t } from "./i18n";
+import { reasonOf, t } from "./i18n";
 import { CaptionsModal, type CaptionsChoice } from "./captions-modal";
 import { isCaptionFile, parseCaptions } from "./core/captions";
 import { speechUrl } from "./speech";
@@ -125,7 +125,7 @@ export class LectureView extends ItemView {
 		// Microphone or this computer's audio: the same setting as in the settings tab, where a class
 		// in the room and a class on Zoom are one click apart.
 		this.sourceSelect = bar.createEl("select", { cls: "dropdown lc-source", attr: { "aria-label": t("panel.source"), title: t("panel.source") } });
-		for (const key of AUDIO_SOURCES) this.sourceSelect.createEl("option", { value: key, text: AUDIO_SOURCE_SHORT_LABELS[key] });
+		for (const key of AUDIO_SOURCES) this.sourceSelect.createEl("option", { value: key, text: t(`source.${key}`) });
 		this.sourceSelect.value = parseAudioSource(this.plugin.settings.audioSource);
 		this.sourceSelect.addEventListener("change", () => {
 			this.plugin.settings.audioSource = parseAudioSource(this.sourceSelect.value);
@@ -385,7 +385,7 @@ export class LectureView extends ItemView {
 			await this.applyMeeting(course);
 			await session.start(course, this.dateInput.value || toISODate());
 		} catch (err) {
-			new Notice(`Could not start: ${(err as Error).message}`, 8000);
+			new Notice(t("notice.couldNotStart", { reason: reasonOf(err) }), 8000);
 		}
 	}
 
@@ -416,7 +416,7 @@ export class LectureView extends ItemView {
 	async catchUp(): Promise<void> {
 		const session = this.plugin.session;
 		if (session.status !== "recording" && session.status !== "paused") {
-			new Notice("Catch-up works while recording.");
+			new Notice(t("notice.catchUpOnlyLive"));
 			return;
 		}
 		this.catchUpAbort?.abort();
@@ -425,7 +425,7 @@ export class LectureView extends ItemView {
 		const minutes = Math.max(1, this.plugin.settings.catchUpMinutes);
 		this.catchUpText = "";
 		this.catchUpEl.removeClass("is-hidden");
-		this.catchUpBody.setText(`Summarizing the last ${minutes} min…`);
+		this.catchUpBody.setText(t("panel.catchUpReading", { minutes }));
 		try {
 			let streamed = "";
 			const text = await session.catchUp(
@@ -442,7 +442,7 @@ export class LectureView extends ItemView {
 			await MarkdownRenderer.render(this.app, text, this.catchUpBody, session.target?.path ?? "", this);
 		} catch (err) {
 			if (err instanceof Error && err.name === "AbortError") return;
-			this.catchUpBody.setText(`Catch-up failed: ${(err as Error).message}`);
+			this.catchUpBody.setText(t("panel.catchUpFailed", { reason: reasonOf(err) }));
 		}
 	}
 
@@ -457,11 +457,11 @@ export class LectureView extends ItemView {
 	private async addCatchUpToNotes(): Promise<void> {
 		const target = this.plugin.session.target;
 		if (!target || !this.catchUpText) {
-			new Notice("Nothing to add yet.");
+			new Notice(t("notice.nothingToAdd"));
 			return;
 		}
 		await this.plugin.vault.writeSection(target, SECTION_MY_NOTES, this.catchUpText, "append");
-		new Notice("Catch-up added to My notes.");
+		new Notice(t("notice.catchUpAdded"));
 		this.closeCatchUp();
 	}
 
@@ -549,17 +549,17 @@ export class LectureView extends ItemView {
 			// Counted as recording for the API's activity() from the download on, not only once the session transcribes.
 			await this.plugin.fileReads.during(async () => {
 				const media = await this.plugin.downloadMedia(url, (m) => notice.setMessage(m));
-				notice.setMessage(`Decoding ${media.name}…`);
+				notice.setMessage(t("notice.decoding", { name: media.name }));
 				await this.applyMeeting(course);
 				const pcm = await decodeAudioFile(media.bytes);
 				notice.hide();
 				this.rebuildTranscript();
 				const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, media);
-				if (target) new Notice(`Note written: ${target.path}`);
+				if (target) new Notice(t("notice.noteWritten", { path: target.path }));
 			});
 		} catch (err) {
 			notice.hide();
-			this.plugin.sayEnded(err as Error, `Could not transcribe the link: ${(err as Error).message}`);
+			this.plugin.sayEnded(err as Error, t("notice.linkFailed", { reason: reasonOf(err) }));
 		}
 	}
 
@@ -591,7 +591,7 @@ export class LectureView extends ItemView {
 			return;
 		}
 		this.rebuildTranscript();
-		const notice = new Notice(`Decoding ${file.name}…`, 0);
+		const notice = new Notice(t("notice.decoding", { name: file.name }), 0);
 		try {
 			// Counted as recording for the API's activity() from reading the file on, not only once the session transcribes.
 			await this.plugin.fileReads.during(async () => {
@@ -600,11 +600,11 @@ export class LectureView extends ItemView {
 				const pcm = await decodeAudioFile(bytes);
 				notice.hide();
 				const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, { name: file.name, bytes });
-				if (target) new Notice(`Note written: ${target.path}`);
+				if (target) new Notice(t("notice.noteWritten", { path: target.path }));
 			});
 		} catch (err) {
 			notice.hide();
-			this.plugin.sayEnded(err as Error, `Could not transcribe ${file.name}: ${(err as Error).message}`);
+			this.plugin.sayEnded(err as Error, t("notice.fileFailed", { name: file.name, reason: reasonOf(err) }));
 		}
 	}
 
@@ -664,9 +664,9 @@ export class LectureView extends ItemView {
 		// A note that was typed and not yet entered is kept: `session.stop` asks for it first (`onBeforeStop`).
 		try {
 			const target = await this.plugin.session.stop();
-			if (target) new Notice(`Lecture note written: ${target.path}`);
+			if (target) new Notice(t("notice.lectureWritten", { path: target.path }));
 		} catch (err) {
-			this.plugin.sayEnded(err as Error, `Stop failed: ${(err as Error).message}`);
+			this.plugin.sayEnded(err as Error, t("notice.stopFailed", { reason: reasonOf(err) }));
 		}
 	}
 
@@ -693,7 +693,7 @@ export class LectureView extends ItemView {
 			await session.summarize(target);
 			await this.renderSummary(session.summary);
 		} catch (err) {
-			if (!(err instanceof Error && err.name === "AbortError")) new Notice(`Summary failed: ${(err as Error).message}`, 8000);
+			if (!(err instanceof Error && err.name === "AbortError")) new Notice(t("notice.summaryFailed", { reason: reasonOf(err) }), 8000);
 		}
 	}
 

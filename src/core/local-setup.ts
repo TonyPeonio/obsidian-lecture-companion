@@ -3,6 +3,7 @@
 // (install a program) is opened for the student, and the setup sees by itself when it is done.
 // It belongs to the plugin, not to the dialog: closing the dialog cancels no download.
 
+import { said } from "../i18n-en";
 import { abortError, isAbortError } from "./abort";
 import type { LocateDeps } from "./whisper/locate";
 
@@ -40,6 +41,8 @@ export interface LocalSetupDeps {
 	/** Everything has been tried: whether speech and summaries work now. */
 	ended?(result: { speech: boolean; chat: boolean }): void;
 	log?(message: string): void;
+	/** What went wrong, as the row says it; the log has the English message. */
+	reasonOf?(err: unknown): string;
 }
 
 /**
@@ -127,7 +130,7 @@ export class LocalSetup {
 		} catch (err) {
 			const reason = err instanceof Error ? err.message : String(err);
 			if (!signal.aborted) this.deps.log?.(`Setup (test): ${reason}`);
-			this.set("model", signal.aborted ? { kind: "idle" } : { kind: "failed", reason });
+			this.set("model", signal.aborted ? { kind: "idle" } : { kind: "failed", reason: this.deps.reasonOf?.(err) ?? reason });
 			return false;
 		}
 	}
@@ -151,7 +154,7 @@ export class LocalSetup {
 			else {
 				const reason = err instanceof Error ? err.message : String(err);
 				this.deps.log?.(`Setup (${step}): ${reason}`);
-				this.set(step, { kind: "failed", reason });
+				this.set(step, { kind: "failed", reason: this.deps.reasonOf?.(err) ?? reason });
 			}
 			return false;
 		}
@@ -170,7 +173,7 @@ export class LocalSetup {
 			found = (await this.isReady(step)) ? found + 1 : 0;
 			if (found >= 2) return;
 		}
-		throw new Error("It was not found within an hour. Press the button again once it is installed.");
+		throw said((m) => new Error(m), "setup.notFound");
 	}
 
 	private isReady(step: SetupStep): Promise<boolean> {

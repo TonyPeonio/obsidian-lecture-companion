@@ -776,7 +776,7 @@ describe("LectureSession: a note typed while recording", () => {
 			await idle(session);
 			box = "proof of thm 3 is on the exam";
 			if (how === "command") await session.stop();
-			else if (how === "auto-stop") await (session as unknown as { autoStop(reason: string): Promise<void> }).autoStop("no speech for 10 min");
+			else if (how === "auto-stop") await (session as unknown as { autoStop(reason: string, notice: string): Promise<void> }).autoStop("no speech for 10 min", "Stopped");
 			else await session.dispose();
 			expect(box, how).toBe("");
 			expect(world.transcript().split("\n\n"), how).toContain("**[0:03]** ✏ proof of thm 3 is on the exam");

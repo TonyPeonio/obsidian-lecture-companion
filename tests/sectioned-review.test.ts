@@ -130,7 +130,7 @@ describe("what a second request can cost", () => {
 		const progress: SummaryProgress[] = [];
 		const { client, requests } = fakeClient((req) => (partNo(req) === 0 ? written : partNo(req) === 3 && !secondFor(requests, req) ? "" : partNo(req) === 2 && !secondFor(requests, req) ? uncited(req) : cited(req)));
 		await summarizeLectureDetailed(client, CFG, { ...BASE, transcript: lecture(3) }, undefined, undefined, (p) => progress.push(p));
-		const again = progress.filter((p) => p.again).map(progressLabel);
+		const again = progress.filter((p) => p.again).map((p) => progressLabel(p));
 		expect(again).toHaveLength(2);
 		expect(again[0]).toMatch(/^Reading part 2 of 4 again \(\d\d:\d\d to 1:\d\d:\d\d\): the first notes had too few timestamps$/);
 		expect(again[1]).toMatch(/^Reading part 3 of 4 again \(1:\d\d:\d\d to 2:\d\d:\d\d\): the first answer was empty$/);
@@ -140,7 +140,7 @@ describe("what a second request can cost", () => {
 		const plain: SummaryProgress[] = [];
 		const none = fakeClient((req) => (partNo(req) === 0 ? written : partNo(req) === 1 && !secondFor(none.requests, req) ? "" : "### Key points\n- no time to cite"));
 		await summarizeLectureDetailed(none.client, CFG, { ...BASE, transcript: unmarked }, undefined, undefined, (p) => plain.push(p));
-		expect(plain.filter((p) => p.again).map(progressLabel)).toEqual([`Reading part 1 of ${plain[0]?.parts ?? 0} again: the first answer was empty`]);
+		expect(plain.filter((p) => p.again).map((p) => progressLabel(p))).toEqual([`Reading part 1 of ${plain[0]?.parts ?? 0} again: the first answer was empty`]);
 	});
 
 	it("takes headings with nothing under them for an empty answer", async () => {

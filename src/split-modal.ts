@@ -1,4 +1,6 @@
 import { type App, Modal } from "obsidian";
+import { t } from "./i18n";
+import { lectureCount } from "./core/waiting";
 import { LcNotice as Notice } from "./report-modal";
 import type { NoteEntry } from "./core/split";
 import { meetingCheckbox } from "./import";
@@ -38,35 +40,35 @@ export class SplitModal extends Modal {
 	onOpen(): void {
 		this.modalEl.addClass("lc-split-modal");
 		const dated = this.entries.filter((e) => e.date && !e.inherited).length;
-		this.titleEl.setText(`Split "${this.sourceName}" into ${dated} lecture${dated === 1 ? "" : "s"}`);
+		this.titleEl.setText(t("split.title", { name: this.sourceName, lectures: lectureCount(dated, t) }));
 		this.contentEl.createEl("p", {
 			cls: "lc-picker-hint",
-			text: "One lecture note per date; entries on the same day are merged. Entries whose header has no date assume the previous entry's date — fix the date or untick them. Text before the first header is skipped unless you tick it and give it a date.",
+			text: t("split.hint"),
 		});
 
 		const form = this.contentEl.createDiv({ cls: "lc-import-form" });
-		form.createEl("label", { text: "Course" });
-		const course = form.createEl("input", { attr: { list: "lc-split-courses", placeholder: "Course", spellcheck: "false" } });
+		form.createEl("label", { text: t("import.course") });
+		const course = form.createEl("input", { attr: { list: "lc-split-courses", placeholder: t("import.course"), spellcheck: "false" } });
 		const list = form.createEl("datalist", { attr: { id: "lc-split-courses" } });
 		for (const name of this.plugin.courseNames()) list.createEl("option", { attr: { value: name } });
 		course.value = this.defaults.course;
-		form.createEl("label", { text: "Slides" });
+		form.createEl("label", { text: t("import.slides") });
 		const slides = form.createEl("select");
 		for (const [v, label] of [
-			["auto", "Match automatically when one deck clearly wins, else ask"],
-			["always", "Always attach the best match, never ask (recommended for many entries)"],
-			["ask", "Match and ask for each lecture"],
-			["off", "Do not look for slides"],
+			["auto", t("split.slidesAuto")],
+			["always", t("split.slidesAlways")],
+			["ask", t("split.slidesAsk")],
+			["off", t("import.slidesOff")],
 		] as const) {
 			slides.createEl("option", { text: label, attr: { value: v } });
 		}
 		slides.value = this.plugin.settings.slideMatching;
 		const meeting = meetingCheckbox(form, course, this.plugin, slides);
-		form.createEl("label", { text: "Summary" });
+		form.createEl("label", { text: t("import.summary") });
 		const sumLabel = form.createEl("label", { cls: "lc-import-check" });
 		const summarize = sumLabel.createEl("input", { type: "checkbox" });
 		summarize.checked = true;
-		sumLabel.appendText(" Write a summary for each lecture (Ollama)");
+		sumLabel.appendText(` ${t("split.summaryHint")}`);
 
 		const table = this.contentEl.createDiv({ cls: "lc-split-list" });
 		const rows: { entry: NoteEntry; include: HTMLInputElement; date: HTMLInputElement }[] = [];
@@ -76,10 +78,10 @@ export class SplitModal extends Modal {
 			include.checked = !e.preamble && e.date !== null;
 			const body = row.createDiv({ cls: "lc-picker-body" });
 			body.createDiv({ cls: "lc-picker-name", text: e.title });
-			const meta: string[] = [`${e.text.length.toLocaleString()} characters`];
-			if (e.preamble) meta.push("before the first header");
-			if (e.inherited) meta.push("no date in header: assumed same day as the entry above");
-			if (!e.date && !e.preamble) meta.push("no date found");
+			const meta: string[] = [t("split.characters", { count: e.text.length.toLocaleString() })];
+			if (e.preamble) meta.push(t("split.beforeHeader"));
+			if (e.inherited) meta.push(t("split.inherited"));
+			if (!e.date && !e.preamble) meta.push(t("split.noDate"));
 			body.createDiv({ cls: "lc-picker-meta", text: meta.join(" · ") });
 			const date = row.createEl("input", { type: "date", cls: "lc-split-date" });
 			date.value = e.date ?? "";
@@ -90,10 +92,10 @@ export class SplitModal extends Modal {
 		}
 
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
-		const ok = buttons.createEl("button", { text: "Import lectures", cls: "mod-cta" });
+		const ok = buttons.createEl("button", { text: t("split.go"), cls: "mod-cta" });
 		ok.addEventListener("click", () => {
 			if (!course.value.trim()) {
-				new Notice("Choose a course.");
+				new Notice(t("import.needCourse"));
 				course.focus();
 				return;
 			}
@@ -101,14 +103,14 @@ export class SplitModal extends Modal {
 			for (const r of rows) {
 				if (!r.include.checked) continue;
 				if (!r.date.value) {
-					new Notice(`"${r.entry.title}" is ticked but has no date.`);
+					new Notice(t("split.tickedNoDate", { name: r.entry.title }));
 					r.date.focus();
 					return;
 				}
 				chosen.push({ ...r.entry, date: r.date.value, inherited: false });
 			}
 			if (chosen.length === 0) {
-				new Notice("Nothing is ticked.");
+				new Notice(t("split.nothing"));
 				return;
 			}
 			this.finish({
@@ -119,8 +121,8 @@ export class SplitModal extends Modal {
 				entries: chosen,
 			});
 		});
-		buttons.createEl("button", { text: "Import as one lecture instead" }).addEventListener("click", () => this.finish("single"));
-		buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.finish(null));
+		buttons.createEl("button", { text: t("split.single") }).addEventListener("click", () => this.finish("single"));
+		buttons.createEl("button", { text: t("import.cancel") }).addEventListener("click", () => this.finish(null));
 	}
 
 	onClose(): void {

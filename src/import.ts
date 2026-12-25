@@ -45,11 +45,11 @@ export async function importNotesAsLecture(plugin: LectureCompanionPlugin, opts:
 
 async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions): Promise<ImportResult> {
 	const course = opts.course.trim();
-	if (!course) throw new Error("Choose a course");
+	if (!course) throw new Error(t("err.chooseCourse"));
 	// Task lines go to the course note's TODO list instead of staying in the day's notes.
 	const { remaining, todos } = extractTodos(opts.text.trim());
 	const notes = remaining || (todos.length ? "_Only tasks; see the course TODO list._" : "");
-	if (!notes) throw new Error("The note is empty");
+	if (!notes) throw new Error(t("import.empty"));
 	if (opts.meeting) await plugin.markMeeting(course);
 	await plugin.learnCourseAlias(course);
 	const kind = plugin.noteKind(course);
@@ -132,10 +132,10 @@ export interface ImportChoice {
  * is already a meeting series; ticking it disables the Slides choice.
  */
 export function meetingCheckbox(form: HTMLElement, course: HTMLInputElement, plugin: LectureCompanionPlugin, slides: HTMLSelectElement): HTMLInputElement {
-	form.createEl("label", { text: "Meeting" });
+	form.createEl("label", { text: t("import.meeting") });
 	const label = form.createEl("label", { cls: "lc-import-check" });
 	const box = label.createEl("input", { type: "checkbox" });
-	label.appendText(" A meeting, not a class (no Canvas; summary lists decisions and action items)");
+	label.appendText(` ${t("import.meetingHint")}`);
 	let touched = false;
 	const sync = () => {
 		const known = plugin.isMeeting(course.value);
@@ -179,43 +179,43 @@ export class ImportModal extends Modal {
 		this.titleEl.setText(this.heading);
 		const form = this.contentEl.createDiv({ cls: "lc-import-form" });
 
-		form.createEl("label", { text: "Course" });
-		const course = form.createEl("input", { attr: { list: "lc-import-courses", placeholder: "Course", spellcheck: "false" } });
+		form.createEl("label", { text: t("import.course") });
+		const course = form.createEl("input", { attr: { list: "lc-import-courses", placeholder: t("import.course"), spellcheck: "false" } });
 		const list = form.createEl("datalist", { attr: { id: "lc-import-courses" } });
 		for (const name of this.plugin.courseNames()) list.createEl("option", { attr: { value: name } });
 		course.value = this.defaults.course ?? "";
 
 		let date: HTMLInputElement | undefined;
 		if (this.withDate) {
-			form.createEl("label", { text: "Lecture date" });
+			form.createEl("label", { text: t("import.date") });
 			date = form.createEl("input", { type: "date" });
 			date.value = this.defaults.date ?? toISODate();
 		}
 
-		form.createEl("label", { text: "Slides" });
+		form.createEl("label", { text: t("import.slides") });
 		const slides = form.createEl("select");
 		for (const [v, label] of [
-			["ask", "Match against my notes and ask"],
-			["auto", "Match automatically when one deck clearly wins"],
-			["always", "Always attach the best match, never ask"],
-			["off", "Do not look for slides"],
+			["ask", t("import.slidesAsk")],
+			["auto", t("import.slidesAuto")],
+			["always", t("import.slidesAlways")],
+			["off", t("import.slidesOff")],
 		] as const) {
 			slides.createEl("option", { text: label, attr: { value: v } });
 		}
 		slides.value = this.defaults.matchSlides ?? this.plugin.settings.slideMatching;
 		const meeting = meetingCheckbox(form, course, this.plugin, slides);
 
-		form.createEl("label", { text: "Summary" });
+		form.createEl("label", { text: t("import.summary") });
 		const summarizeLabel = form.createEl("label", { cls: "lc-import-check" });
 		const summarize = summarizeLabel.createEl("input", { type: "checkbox" });
 		summarize.checked = this.defaults.summarize ?? true;
-		summarizeLabel.appendText(" Write a summary from my notes and the slides (Ollama)");
+		summarizeLabel.appendText(` ${t("import.summaryHint")}`);
 
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
-		const ok = buttons.createEl("button", { text: "Import", cls: "mod-cta" });
+		const ok = buttons.createEl("button", { text: t("import.go"), cls: "mod-cta" });
 		ok.addEventListener("click", () => {
 			if (!course.value.trim()) {
-				new Notice("Choose a course.");
+				new Notice(t("import.needCourse"));
 				course.focus();
 				return;
 			}
@@ -227,7 +227,7 @@ export class ImportModal extends Modal {
 				meeting: meeting.checked,
 			});
 		});
-		buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.finish(null));
+		buttons.createEl("button", { text: t("import.cancel") }).addEventListener("click", () => this.finish(null));
 		window.setTimeout(() => course.focus(), 0);
 	}
 

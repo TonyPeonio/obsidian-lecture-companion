@@ -16,7 +16,7 @@ import { HostedSetupModal } from "./hosted-setup";
 import { hasOllama, SETUP_STEPS, type SetupStep } from "./core/local-setup";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
-import { currentLocale, t } from "./i18n";
+import { currentLocale, languageName, reasonOf, t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 
 type State = "ok" | "missing" | "optional" | "checking";
@@ -90,7 +90,8 @@ export class SetupModal extends Modal {
 		void machineRecommendation().then(({ hw, rec: r }) => {
 			rec.empty();
 			rec.createEl("strong", { text: `${t("setup.recommended")}: ` });
-			rec.appendText(`Whisper ${r.whisperModel}, chat model ${r.chatModel}. ${r.build} (${hw.cpuCores} cores, ${Math.round(hw.ramGb)} GB RAM${hw.gpu.name ? `, ${hw.gpu.name}` : hw.gpu.vendor === "apple" ? ", Apple silicon" : ""})`);
+			const computer = [t("setup.computer", { cores: hw.cpuCores, ram: Math.round(hw.ramGb) }), hw.gpu.name ?? (hw.gpu.vendor === "apple" ? "Apple silicon" : "")].filter(Boolean).join(", ");
+			rec.appendText(t("setup.models", { whisper: r.whisperModel, chat: r.chatModel, build: r.build, computer }));
 		});
 		const list = c.createEl("ul", { cls: "lc-setup-list", attr: { role: "list" } });
 		for (const [id, label] of [
@@ -144,16 +145,16 @@ export class SetupModal extends Modal {
 		text.createEl("label", { cls: "lc-setup-label", text: t("setup.language"), attr: { for: "lc-setup-language" } });
 		const hint = text.createDiv({ cls: "lc-setup-status", attr: { id: "lc-setup-language-hint", "aria-live": "polite" } });
 		const select = row.createEl("select", { cls: "dropdown", attr: { id: "lc-setup-language", "aria-describedby": "lc-setup-language-hint" } });
-		for (const { code, name } of languageChoices(s.language, currentLocale(), t("setup.languageSeveral"))) select.createEl("option", { value: code, text: name });
+		for (const { code, name } of languageChoices(s.language, currentLocale(), t("setup.languageSeveral"), languageName)) select.createEl("option", { value: code, text: name });
 		select.value = speechCode(s.language);
-		const own = SPEECH_LANGUAGES[interfaceCode(currentLocale())] ?? "English";
+		const own = interfaceCode(currentLocale()) || "en";
 		let answered = false;
 		const explain = (): void =>
 			hint.setText(
 				select.value === SEVERAL_LANGUAGES
 					? t("setup.languageSeveralDesc")
-					: select.value === "en" && own !== "English" && !answered
-						? t("setup.languageInterface", { language: own })
+					: select.value === "en" && own !== "en" && !answered
+						? t("setup.languageInterface", { language: languageName(own, SPEECH_LANGUAGES[own] ?? own) })
 						: t("setup.languageDesc"),
 			);
 		explain();
@@ -273,11 +274,11 @@ export class SetupModal extends Modal {
 				await this.refresh();
 			} }]);
 		}
-		if (s.remoteWhisperUrl) return this.set("whisper", "ok", `Remote whisper-server: ${s.remoteWhisperUrl}`);
+		if (s.remoteWhisperUrl) return this.set("whisper", "ok", t("setup.remoteWhisper", { url: s.remoteWhisperUrl }));
 		const found = await locateWhisperServer(s.whisperBinaryPath, nodeLocateDeps());
 		const problem = found ? await whisperProblem(this.plugin) : null;
 		if (found && !problem) return this.set("whisper", "ok", t("setup.whisperFound", { path: found }));
-		const hint = installHint(process.platform, process.arch);
+		const hint = installHint(process.platform, process.arch, t);
 		const { hw } = await machineRecommendation();
 		const actions: { label: string; cta?: boolean; run: () => unknown }[] = [];
 		const fix = problem?.fix;
@@ -294,7 +295,7 @@ export class SetupModal extends Modal {
 			const command = hint.command;
 			actions.push({ label: hint.commandLabel ? t("setup.copyCommand") : t("setup.copyBrew").replace("brew install whisper-cpp", command), cta: true, run: async () => {
 				await navigator.clipboard.writeText(command);
-				new Notice(`Copied ${hint.commandLabel ?? `“${command}”`}. Paste it into a terminal.`);
+				new Notice(t("setup.copied", { command: hint.commandLabel ?? `“${command}”` }));
 				this.watchWhisper();
 			} });
 		}
@@ -305,7 +306,7 @@ export class SetupModal extends Modal {
 	private async checkModel(): Promise<void> {
 		const s = this.plugin.settings;
 		if (s.speechProvider === "api") return this.set("model", "ok", t("setup.speechHostedModel", { model: s.speechApiModel }));
-		if (s.remoteWhisperUrl) return this.set("model", "ok", "The remote server has its own model.");
+		if (s.remoteWhisperUrl) return this.set("model", "ok", t("setup.remoteModel"));
 		const entry = findModel(s.whisperModel);
 		const { rec } = await machineRecommendation();
 		const suggested = offeredModel(s.whisperModel, rec.whisperModel, this.plugin.whisperSpeeds, processorOf(process.platform, process.arch));
@@ -318,11 +319,11 @@ export class SetupModal extends Modal {
 		} });
 		if (!knowsLanguage(s.whisperModel, s.language)) {
 			const code = speechCode(s.language);
-			const text = code === SEVERAL_LANGUAGES ? t("setup.modelEnglishSeveral", { model: s.whisperModel }) : t("setup.modelEnglish", { model: s.whisperModel, language: SPEECH_LANGUAGES[code] ?? code });
+			const text = code === SEVERAL_LANGUAGES ? t("setup.modelEnglishSeveral", { model: s.whisperModel }) : t("setup.modelEnglish", { model: s.whisperModel, language: languageName(code, SPEECH_LANGUAGES[code] ?? code) });
 			return this.set("model", "missing", text, [use(forEveryLanguage(s.whisperModel), true)]);
 		}
 		const useRec = suggested ? [use(suggested, sec !== undefined && !keepsUp(sec))] : [];
-		if (!entry) return this.set("model", "missing", `Unknown model "${s.whisperModel}".`, useRec);
+		if (!entry) return this.set("model", "missing", t("setup.unknownModel", { model: s.whisperModel }), useRec);
 		if (await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps())) {
 			const text = sec === undefined ? "setup.modelInstalled" : keepsUp(sec) ? (suggested ? "setup.modelRoom" : "setup.modelTested") : fasterModel(entry.id) ? "setup.modelSlow" : "setup.modelSlowest";
 			return this.set("model", "ok", t(text, { model: entry.id, sec: String(sec ?? ""), better: suggested ?? "" }), [{ label: t("setup.test"), run: (btn: HTMLButtonElement) => this.testModel(btn) }, ...useRec]);
@@ -358,7 +359,7 @@ export class SetupModal extends Modal {
 			if (sec === null) this.rows.get("model")?.status.setText(t("setup.testBusy"));
 		} catch (err) {
 			btn.disabled = false;
-			status?.setText(t("setup.testFailed", { reason: (err as Error).message }));
+			status?.setText(t("setup.testFailed", { reason: reasonOf(err) }));
 		}
 	}
 
@@ -366,7 +367,7 @@ export class SetupModal extends Modal {
 		const s = this.plugin.settings;
 		const ollama = s.llmProvider === "ollama";
 		const client = this.plugin.llm();
-		const name = ollama ? "Ollama" : "The OpenAI-compatible server";
+		const name = ollama ? "Ollama" : t("setup.openAiServer");
 		try {
 			await Promise.race([client.version(), new Promise((_, reject) => window.setTimeout(() => reject(new Error("timed out")), 4000))]);
 		} catch {
@@ -376,10 +377,10 @@ export class SetupModal extends Modal {
 				...(ollama && !stopped ? [{ label: t("setup.getOllama"), cta: true, run: () => window.open("https://ollama.com/download") }] : []),
 				{ label: t("setup.retry"), run: () => this.checkChat() },
 			]);
-			this.set("chatModel", "missing", "Needs the chat model server first.");
+			this.set("chatModel", "missing", t("setup.chatFirst"));
 			return;
 		}
-		this.set("chat", "ok", t("setup.chatReachable", { name: ollama ? "Ollama" : "The server", url: client.baseUrl }));
+		this.set("chat", "ok", t("setup.chatReachable", { name, url: client.baseUrl }));
 		const model = this.plugin.chatModel();
 		const models = await client.listModels().catch(() => []);
 		const { hw, rec } = await machineRecommendation();
@@ -403,10 +404,10 @@ export class SetupModal extends Modal {
 							const status = this.rows.get("chatModel")?.status;
 							try {
 								await this.plugin.ollama.pull(model, (st, f) => status?.setText(t("setup.pulling", { model, status: f >= 0 ? `${Math.round(f * 100)}%` : st })), this.abort.signal);
-								new Notice(`${model} downloaded.`);
+								new Notice(t("setup.downloaded", { model }));
 								await this.checkChat();
 							} catch (err) {
-								if (!(err instanceof Error && err.name === "AbortError")) status?.setText(`Download failed: ${(err as Error).message}`);
+								if (!(err instanceof Error && err.name === "AbortError")) status?.setText(t("setup.downloadFailed", { reason: reasonOf(err) }));
 								btn.disabled = false;
 							}
 						},

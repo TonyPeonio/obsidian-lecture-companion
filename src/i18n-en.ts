@@ -146,6 +146,21 @@ export const EN = {
 	"server.stopped": "Whisper stopped",
 	"server.api": "Speech service",
 
+	"panel.catchUpReading": "Summarizing the last {minutes} min…",
+	"panel.catchUpFailed": "Catch-up failed: {reason}",
+	"panel.makingFlashcards": "Making flashcards…",
+	"panel.chunkFailed": "A chunk could not be transcribed: {reason}",
+	"panel.merging": "Merging the notes on {parts} parts into one summary",
+	"panel.reading": "Reading part {part} of {parts}{range}",
+	"panel.readingAgain": "Reading part {part} of {parts} again{range}: the first notes had too few timestamps",
+	"panel.readingAgainEmpty": "Reading part {part} of {parts} again{range}: the first answer was empty",
+	"panel.range": " ({from} to {to})",
+	"source.microphone": "Microphone",
+	"source.system": "Computer audio",
+	"source.both": "Mic + computer",
+	"count.lecture": "{count} lecture",
+	"count.lectures": "{count} lectures",
+
 	// ----------------------------------------------------------- status bar
 	"statusBar.recording": "● {time} {course}",
 	"statusBar.paused": "⏸ {time} {course}",
@@ -166,6 +181,49 @@ export const EN = {
 	"url.label": "Link to an audio or video file",
 	"url.go": "Download and transcribe",
 	"url.cancel": "Cancel",
+
+	// ------------------------------------------------ import and split dialogs
+	"import.title": "Import \"{name}\" as a lecture",
+	"import.course": "Course",
+	"import.date": "Lecture date",
+	"import.slides": "Slides",
+	"import.slidesAsk": "Match against my notes and ask",
+	"import.slidesAuto": "Match automatically when one deck clearly wins",
+	"import.slidesAlways": "Always attach the best match, never ask",
+	"import.slidesOff": "Do not look for slides",
+	"import.meeting": "Meeting",
+	"import.meetingHint": "A meeting, not a class (no Canvas; summary lists decisions and action items)",
+	"import.summary": "Summary",
+	"import.summaryHint": "Write a summary from my notes and the slides (Ollama)",
+	"import.go": "Import",
+	"import.cancel": "Cancel",
+	"import.needCourse": "Choose a course.",
+	"import.empty": "The note is empty",
+	"import.noText": "There is no text to import.",
+	"import.importing": "Importing…",
+	"import.importingOne": "Importing {name} ({number}/{total})…",
+	"import.created": "Created {path}.",
+	"import.createdSummary": "Created {path} with a summary.",
+	"import.updated": "Updated {path}.",
+	"import.updatedSummary": "Updated {path} with a summary.",
+	"import.failed": "Import failed: {reason}",
+	"import.doneLectures": "Imported {done} of {total} lectures into {path}.",
+	"import.doneMeetings": "Imported {done} of {total} meetings into {path}.",
+	"import.someFailed": "Failed: {list}",
+	"split.title": "Split \"{name}\" into {lectures}",
+	"split.hint": "One lecture note per date; entries on the same day are merged. Entries whose header has no date assume the previous entry's date — fix the date or untick them. Text before the first header is skipped unless you tick it and give it a date.",
+	"split.slidesAuto": "Match automatically when one deck clearly wins, else ask",
+	"split.slidesAlways": "Always attach the best match, never ask (recommended for many entries)",
+	"split.slidesAsk": "Match and ask for each lecture",
+	"split.summaryHint": "Write a summary for each lecture (Ollama)",
+	"split.characters": "{count} characters",
+	"split.beforeHeader": "before the first header",
+	"split.inherited": "no date in header: assumed same day as the entry above",
+	"split.noDate": "no date found",
+	"split.go": "Import lectures",
+	"split.tickedNoDate": "\"{name}\" is ticked but has no date.",
+	"split.nothing": "Nothing is ticked.",
+	"split.single": "Import as one lecture instead",
 
 	// --------------------------------------------------------------- setup
 	"setup.title": "Lecture Companion setup",
@@ -250,7 +308,55 @@ export const EN = {
 	"setup.speechHostedModel": "{model}, at the service.",
 	"setup.useLocal": "Use this computer instead",
 
+	"setup.models": "Whisper {whisper}, chat model {chat}. {build} ({computer})",
+	"setup.computer": "{cores} cores, {ram} GB RAM",
+	"setup.buildGpu": "Use the GPU (CUDA) build of whisper.cpp.",
+	"setup.buildMetal": "Install with Homebrew (brew install whisper-cpp): it is built with Metal.",
+	"setup.buildIntelMac": "Intel Mac: the Homebrew build runs on the CPU.",
+	"setup.buildCpu": "No NVIDIA GPU found: use the CPU build.",
+	"setup.remoteWhisper": "Remote whisper-server: {url}",
+	"setup.remoteModel": "The remote server has its own model.",
+	"setup.copied": "Copied {command}. Paste it into a terminal.",
+	"setup.installCommand": "the install command",
+	"setup.unknownModel": "Unknown model \"{model}\".",
+	"setup.openAiServer": "The OpenAI-compatible server",
+	"setup.chatFirst": "Needs the chat model server first.",
+	"setup.downloaded": "{model} downloaded.",
+	"setup.downloadFailed": "Download failed: {reason}",
+	"setup.cancel": "Cancel",
+	"setup.notFound": "It was not found within an hour. Press the button again once it is installed.",
+	"setup.hintWindows": "Easiest: run the install script from the install guide (Install guide button) in Command Prompt or PowerShell; it downloads the official whisper-bin-x64.zip, verifies it and unpacks it to %LOCALAPPDATA%\\whisper.cpp. Or unzip whisper-bin-x64.zip from the releases page yourself (use a bNNNN build tag; the vX.Y.Z tags carry no files) and paste the path to whisper-server.exe in the settings (whisper-server binary). The CPU build is the right one; no NVIDIA card needed.",
+	"setup.hintMac": "Install with Homebrew (brew install whisper-cpp). On Apple silicon (M1 and later) Homebrew's build uses the GPU through Metal, which makes even the large models keep up live; nothing else to set. Or build whisper.cpp from source (Metal is on by default on macOS) and paste the path to build/bin/whisper-server in the settings (whisper-server binary).",
+	"setup.hintSource": "Build whisper.cpp from source (the install guide says how) and paste the path to build/bin/whisper-server in the settings (whisper-server binary).",
+	"setup.hintLinux": "Copy the install command and run it in a terminal. It downloads the official {file} ({size}), checks it, and unpacks it to {folder}. Or build whisper.cpp from source and paste the path to build/bin/whisper-server in the settings (whisper-server binary).",
+	"setup.runRuntime": "whisper.cpp is installed, but Windows cannot start it: Microsoft's Visual C++ runtime is missing or too old. Install it from Microsoft, then press Detect again.",
+	"setup.getRuntime": "Get the Visual C++ runtime",
+	"setup.runDamaged": "whisper.cpp is installed, but one of its files is damaged or made for another kind of processor. Install it again.",
+	"setup.runOldProcessor": "whisper.cpp is installed, but this computer's processor is too old for this build. You can use an API key instead.",
+	"setup.runLibrary": "whisper-server is there, but a library it needs is not ({library}). Install it again with the command from the setup checklist: the program does not work without the files it comes with.",
+	"setup.runOldLinux": "whisper-server is there, but it was built for a newer Linux than this one (it needs {version}). Build whisper.cpp from source; the install guide says how.",
+	"setup.runDenied": "whisper-server is there, but the system does not let it run ({reason}). An antivirus program or missing rights can be the reason.",
+	"setup.buildFileCpu": "whisper-bin-x64.zip (9 MB; on an ARM computer whisper-bin-win-cpu-arm64.zip, 4 MB)",
+	"setup.buildFileGpu": "whisper-bin-win-cuda-12.4.0-x64.zip (650 MB; needs an NVIDIA driver from 2024 or later)",
+	"setup.installTitleGpu": "Install whisper.cpp (GPU build)",
+	"setup.installTitleCpu": "Install whisper.cpp (CPU build)",
+	"setup.installWindow": "A PowerShell window will open and run the installer script that ships with this plugin.",
+	"setup.installFile": "It downloads {file} from github.com/ggml-org/whisper.cpp (release {release}), verifies its SHA-256, and unpacks it to %LOCALAPPDATA%\\whisper.cpp.",
+	"setup.installRights": "Nothing is installed system-wide and no administrator rights are needed. Close the window when it prints \"Installed\". The setup checklist sees it by itself; in the settings, click Detect.",
+	"setup.installOpen": "Open installer",
+	"setup.installRunning": "The installer is running in a PowerShell window.",
+	"setup.installFailed": "Could not start the installer: {reason}",
+	"setup.modelTitle": "Download Whisper model",
+	"setup.modelFrom": "This downloads {file} ({size}) from",
+	"setup.modelInto": "into the plugin folder and verifies its SHA-256. Continue?",
+	"setup.modelProgress": "Downloading {file}: {done} of {total}",
+	"setup.modelVerified": "{file} downloaded and verified.",
+
 	// -------------------------------------------------------- hosted service
+	"hosted.noteGroq": "Listed at $0.04 per hour of audio, plus well under a cent for a summary. An account may be limited to 30 minutes of audio per hour, which is too little for a whole lecture: look at Settings → Limits in Groq's console. What goes over a limit is transcribed later from the recording.",
+	"hosted.noteOpenai": "Needs an account with credit. See openai.com/api/pricing for the current price of Whisper and of the chat model you choose.",
+	"hosted.labelCustom": "Another service or your own server",
+	"hosted.noteCustom": "Any server with the OpenAI speech endpoint (/v1/audio/transcriptions), for example Speaches or LocalAI on a computer of yours.",
 	"hosted.title": "Set up with an API key",
 	"hosted.intro": "Use a service you have an account with, or a server of your own, in place of the programs on this computer. You can switch back at any time in the settings.",
 	"hosted.service": "Service",
@@ -359,6 +465,107 @@ export const EN = {
 	"notice.waitsForChat": "{lectures} still waiting: the chat model is not set up or could not be reached. The setup checklist shows what is missing.",
 	"notice.stillWaiting": "{lectures} still waiting: nothing more could be done for now. The log in “Report a problem” says why.",
 
+	"notice.report": "Report",
+	"notice.reportHint": "Report this problem on GitHub (you review the report first)",
+	"notice.couldNotStart": "Could not start: {reason}",
+	"notice.catchUpOnlyLive": "Catch-up works while recording.",
+	"notice.nothingToAdd": "Nothing to add yet.",
+	"notice.catchUpAdded": "Catch-up added to My notes.",
+	"notice.decoding": "Decoding {name}…",
+	"notice.noteWritten": "Note written: {path}",
+	"notice.lectureWritten": "Lecture note written: {path}",
+	"notice.linkFailed": "Could not transcribe the link: {reason}",
+	"notice.fileFailed": "Could not transcribe {name}: {reason}",
+	"notice.stopFailed": "Stop failed: {reason}",
+	"notice.summaryFailed": "Summary failed: {reason}",
+	"notice.whisperDidNotStart": "Whisper did not start ({reason}). The audio is being recorded. Once Whisper works (see the setup checklist), the transcript is written from the recording by itself.",
+	"notice.autoStopMax": "Lecture Companion stopped recording: the {minutes}-minute maximum was reached. Writing the note…",
+	"notice.autoStopSilence": "Lecture Companion stopped recording: no speech for {minutes} min. Writing the note…",
+	"notice.autoStopSleep": "Lecture Companion stopped recording: the computer was asleep for {minutes} min. Writing the note…",
+	"notice.autoStopMicrophone": "Lecture Companion stopped recording: the microphone stopped (device removed or access revoked). Writing the note…",
+	"notice.autoStopSystem": "Lecture Companion stopped recording: the computer's audio capture stopped (screen capture ended or access revoked). Writing the note…",
+	"notice.autoStopFailed": "Auto-stop failed: {reason}",
+	"notice.slidesFailed": "Slide matching failed: {reason}",
+	"notice.linkSlidesFailed": "Linking transcript to slides failed: {reason}",
+	"notice.tooShort": "Transcript too short to summarize ({seconds} s); slides alone would be summarized instead.",
+	"notice.leftOut": "Part of the material, or the timestamps of a stretch, are not in the summary; the end of the summary says what is missing and why.",
+	"notice.courseNoteFailed": "Could not update the course note: {reason}",
+	"notice.actionItem": "{count} action item added to the {course} TODO list.",
+	"notice.actionItems": "{count} action items added to the {course} TODO list.",
+	"notice.deadline": "{count} deadline added to {course} TODO",
+	"notice.deadlines": "{count} deadlines added to {course} TODO",
+	"notice.deadlinesFailed": "Could not add the deadlines to the {course} TODO list: {reason}",
+	"notice.noCards": "No flashcards: the model could not answer the review questions from the transcript.",
+	"notice.card": "{count} flashcard written.",
+	"notice.cards": "{count} flashcards written.",
+	"notice.audioHeld": "The audio copy could not be written to {path}: {reason}. It is kept in memory and written as soon as the file can be reached again.",
+	"notice.audioFailed": "The audio copy could not be saved: {reason}",
+	"notice.audioEndMissing": "The end of the audio copy could not be written ({size} KB are missing): {reason}. The file holds the recording up to there.",
+	"notice.fileUnreachable": "the file could not be reached",
+	"notice.markedImportant": "⭐ Marked important at {time}",
+	"notice.markedConfusing": "❓ Marked confusing at {time}",
+	"notice.summaryWritten": "Summary written.",
+	"notice.recordingRuns": "A recording is already running.",
+	"notice.matchingSlides": "Matching slides to the lecture…",
+	"notice.slidesAttached": "Attached: {list}",
+	"notice.batteryNow": "Battery: {state}.",
+	"notice.waitingList": "{lectures} waiting: {items}.",
+	"notice.waitingLevels": "The transcript is written above {above}%, the summary from {atLeast}%.",
+	"battery.unknown": "not known (no battery, or this computer does not report one)",
+	"battery.charging": "{percent}%, charging",
+	"battery.onBattery": "{percent}%, on battery",
+	"length.underMinute": "under 1 min",
+	"length.minutes": "{minutes} min",
+	"length.hours": "{hours} h",
+	"length.hoursMinutes": "{hours} h {minutes} min",
+
+	// -------------------------------------- lectures that are finished later
+	"wait.transcriptAbove": "the transcript when the battery is above {percent}%",
+	"wait.summaryAt": "the summary at {percent}% or more",
+	"wait.battery": "{lecture}: the recording is saved. Lecture Companion will write {what}, by itself.",
+	"wait.batteryRest": "{lecture}: the recording is saved. The rest is done by itself when the battery allows it.",
+	"wait.whisper": "{lecture}: the recording is saved. Lecture Companion will write the transcript from it by itself, once Whisper starts.",
+	"wait.both": "{lecture}: the recording is saved. Lecture Companion will write the transcript and the summary by itself.",
+	"wait.transcript": "{lecture}: the recording is saved. Lecture Companion will write the transcript by itself.",
+	"wait.summary": "{lecture}: the recording is saved. Lecture Companion will write the summary by itself.",
+	"wait.rest": "{lecture}: the recording is saved. Lecture Companion will write the rest by itself.",
+	"wait.finished": "{lecture} is finished.",
+	"wait.finishedTranscript": "{lecture} is finished: the transcript was written from the recording.",
+	"wait.finishedSummary": "{lecture} is finished: the summary was written.",
+	"wait.finishedBoth": "{lecture} is finished: the transcript was written from the recording and the summary was written.",
+	"wait.givenUp": "{lecture} was tried {times} times in the background and is still not finished, so it was taken off the waiting list. To try by hand, open {note} and run “{command}”.",
+	"wait.givenUpBoth": "{lecture} was tried {times} times in the background and is still not finished, so it was taken off the waiting list. To try by hand, open {note} and run “{first}” and then “{second}”.",
+	"wait.noteGone": "The note of {lecture} is no longer where the lecture was recorded (moved, renamed or deleted), so the lecture was taken off the list of lectures waiting to be finished. Nothing was written.",
+
+	// ------------------------------- why something did not work (as "{reason}")
+	"err.ollama": "Cannot reach Ollama at {url}. Is it running? Start it with `ollama serve`.{why}",
+	"err.ollamaModel": "Model \"{model}\" is not installed on Ollama at {url}. Run: ollama pull {model}",
+	"err.openai": "Cannot reach the OpenAI-compatible server at {url}. Is it running, with its local server started? ({why})",
+	"err.whisperMissing": "whisper-server was not found. Install whisper.cpp or set the binary path in settings.",
+	"err.whisperPath": "whisper-server binary not found at {path}",
+	"err.whisperModel": "The Whisper model is not downloaded yet. Use \"Download model\" in settings.",
+	"err.speechModel": "No speech model is set. Choose one under Settings → Transcription.",
+	"err.speechUnreachable": "Cannot reach {host}: {why}",
+	"err.speechLimit": "{host} has reached the limit of your account: {why}",
+	"err.speechKey": "{host} did not accept the API key (HTTP {status}). Check it under Settings → Transcription.",
+	"err.microphoneRefused": "Microphone access was refused: {why}. Windows: Settings → Privacy & security → Microphone → allow desktop apps. macOS: System Settings → Privacy & Security → Microphone → Obsidian.",
+	"err.screenRefused": "Screen and audio capture was refused: {why}. Windows: Settings → Privacy & security → let desktop apps access the screen; or pick a loopback device under Microphone.",
+	"err.microphoneMissing": "The selected microphone was not found: {why}. Settings → Recording → Microphone → System default.",
+	"err.noAudioTrack": "{why} Make sure something is playing and that the output device is not exclusive-mode; or pick Stereo Mix under Microphone.",
+	"err.noAudioTrackLinux": "{why} On Linux, pick the PulseAudio or PipeWire monitor device under Microphone instead.",
+	"err.systemAudioMac": "macOS does not let apps record what the computer plays. Install a free virtual audio device such as BlackHole, set it as the output (or in a Multi-Output Device with your speakers), pick it under Microphone, and set the audio source back to Microphone.",
+	"err.systemAudioMissing": "This Obsidian build does not expose the desktop capturer the plugin needs. On Windows, enable Stereo Mix in Sound settings (or install VB-Cable) and pick it under Microphone; on Linux, pick the PulseAudio or PipeWire monitor device under Microphone.",
+	"err.sessionRunning": "A session is already running",
+	"err.chooseCourse": "Choose a course first",
+	"err.audioOnlyYet": "Nothing of the last {minutes} min is transcribed yet: this recording is audio only for now, and its transcript is written later.",
+	"err.tooLittleYet": "Not enough has been transcribed in the last {minutes} min yet.",
+	"err.captionsEmpty": "There is no text in these captions",
+	"err.waitUntilDone": "Wait until the transcription or summary has finished",
+	"err.stopFirst": "Stop the recording first",
+	"err.nothingToSummarize": "Nothing to summarize: the Transcript and My notes sections are empty. Record the lecture or paste your notes under My notes first.",
+	"err.linkAnswered": "The link answered HTTP {status}.",
+	"err.unknownType": "an unknown type",
+
 	// ------------------------------------------------------------ settings
 	"h.whisper": "Whisper (transcription)",
 	"h.recording": "Recording",
@@ -373,3 +580,32 @@ export const EN = {
 } as const;
 
 export type Messages = { [K in keyof typeof EN]: string };
+export type MessageKey = keyof Messages;
+/** What a translation has to have: everything but the headings of the settings, which are English. */
+export type Translation = Omit<Messages, Extract<MessageKey, `h.${string}`>>;
+export type Vars = Record<string, string | number>;
+/** Looks a text up: `t` (i18n.ts) in Obsidian's language, `english` below in English. */
+export type Translate = (key: MessageKey, vars?: Vars) => string;
+
+/** Fills in the `{name}` placeholders; one that is not in `vars` stays as it is. */
+export function fill(text: string, vars?: Vars): string {
+	return vars ? text.replace(/\{(\w+)\}/g, (m, name: string) => (name in vars ? String(vars[name]) : m)) : text;
+}
+
+/** What the pure modules use when they are not given `t`: in the tests and in the scripts. */
+export const english: Translate = (key, vars) => fill(EN[key], vars);
+
+/** What an error says, as a text that can be looked up in another language. */
+export interface Said {
+	key: MessageKey;
+	vars?: Vars;
+}
+
+/**
+ * An error whose text can be shown in the interface's language (`reasonOf` in i18n.ts). Its `message`
+ * stays English: for the log, for a problem report, and for whoever reads the code.
+ */
+export function said<E extends Error>(make: (message: string) => E, key: MessageKey, vars?: Vars): E {
+	const said: Said = { key, vars };
+	return Object.assign(make(english(key, vars)), { said });
+}

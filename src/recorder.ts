@@ -5,6 +5,7 @@
 
 import { Platform } from "obsidian";
 import { resample, rms } from "./core/audio/wav";
+import { t } from "./i18n";
 import { microphoneConstraints, pickScreenSource, systemAudioConstraints, systemAudioUnavailable, type AudioSource, type DesktopPlatform, type DesktopSource } from "./core/audio/sources";
 
 export const TARGET_RATE = 16000;
@@ -20,7 +21,7 @@ export interface RecorderCallbacks {
 	onFrame(pcm: Float32Array): void;
 	onLevel(level: number): void;
 	/** A source went away (microphone unplugged, OS revoked access, screen capture ended). */
-	onLost?(reason: string): void;
+	onLost?(source: "microphone" | "system"): void;
 	/**
 	 * The next slice of the Opus copy (every `AUDIO_SLICE_MS`, and once more when capture stops).
 	 * The slices, appended in the order they arrive, are one playable file.
@@ -137,12 +138,12 @@ export class MicRecorder implements LectureRecorder {
 			if (wantSystem) {
 				const system = await openSystemAudio(options.platform);
 				this.streams.push(system);
-				for (const track of system.getAudioTracks()) track.addEventListener("ended", () => cb.onLost?.("the computer's audio capture stopped (screen capture ended or access revoked)"));
+				for (const track of system.getAudioTracks()) track.addEventListener("ended", () => cb.onLost?.("system"));
 			}
 			if (wantMic) {
 				const mic = await navigator.mediaDevices.getUserMedia(microphoneConstraints(options.deviceId));
 				this.streams.push(mic);
-				for (const track of mic.getAudioTracks()) track.addEventListener("ended", () => cb.onLost?.("the microphone stopped (device removed or access revoked)"));
+				for (const track of mic.getAudioTracks()) track.addEventListener("ended", () => cb.onLost?.("microphone"));
 			}
 		} catch (err) {
 			this.releaseStreams();
@@ -261,7 +262,7 @@ export class MicRecorder implements LectureRecorder {
  */
 async function openSystemAudio(platform: DesktopPlatform): Promise<MediaStream> {
 	const dc = desktopCapturer();
-	const why = systemAudioUnavailable(platform, dc !== undefined);
+	const why = systemAudioUnavailable(platform, dc !== undefined, t);
 	if (why || !dc) throw new Error(why ?? "System audio capture is not available.");
 	const sources = await dc.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 }, fetchWindowIcons: false });
 	const screen = pickScreenSource(sources);

@@ -1,6 +1,8 @@
 // Where the audio comes from: the microphone, what the computer is playing (a Zoom, Teams or
 // YouTube lecture), or both mixed. Pure helpers; the renderer-only capture lives in recorder.ts.
 
+import { EN, english, type Translate } from "../../i18n-en";
+
 export type AudioSource = "microphone" | "system" | "both";
 
 export const AUDIO_SOURCES: AudioSource[] = ["microphone", "system", "both"];
@@ -13,9 +15,9 @@ export const AUDIO_SOURCE_LABELS: Record<AudioSource, string> = {
 
 /** The same three, short enough for the panel's toolbar. */
 export const AUDIO_SOURCE_SHORT_LABELS: Record<AudioSource, string> = {
-	microphone: "Microphone",
-	system: "Computer audio",
-	both: "Mic + computer",
+	microphone: EN["source.microphone"],
+	system: EN["source.system"],
+	both: EN["source.both"],
 };
 
 export function parseAudioSource(value: unknown): AudioSource {
@@ -73,37 +75,28 @@ export function pickScreenSource(sources: DesktopSource[]): DesktopSource | unde
  * macOS never exposes system audio to Chromium; Obsidian builds without the remote module have
  * no desktop capturer.
  */
-export function systemAudioUnavailable(platform: DesktopPlatform, hasDesktopCapturer: boolean): string | undefined {
+export function systemAudioUnavailable(platform: DesktopPlatform, hasDesktopCapturer: boolean, tr: Translate = english): string | undefined {
 	if (platform === "macos") {
-		return (
-			"macOS does not let apps record what the computer plays. Install a free virtual audio device such as BlackHole, " +
-			"set it as the output (or in a Multi-Output Device with your speakers), pick it under Microphone, and set the audio source back to Microphone."
-		);
+		return tr("err.systemAudioMac");
 	}
 	if (!hasDesktopCapturer) {
-		return (
-			"This Obsidian build does not expose the desktop capturer the plugin needs. On Windows, enable Stereo Mix in Sound settings " +
-			"(or install VB-Cable) and pick it under Microphone; on Linux, pick the PulseAudio or PipeWire monitor device under Microphone."
-		);
+		return tr("err.systemAudioMissing");
 	}
 	return undefined;
 }
 
 /** A sentence for the Notice when capture fails, naming the source that failed and the usual fix. */
-export function explainCaptureError(err: unknown, source: AudioSource, platform: DesktopPlatform): string {
+export function explainCaptureError(err: unknown, source: AudioSource, platform: DesktopPlatform, tr: Translate = english): string {
 	const msg = err instanceof Error ? err.message : String(err);
 	const name = err instanceof Error ? err.name : "";
 	if (/NotAllowed|Permission denied|permission/i.test(name + " " + msg)) {
-		if (source === "system") return `Screen and audio capture was refused: ${msg}. Windows: Settings → Privacy & security → let desktop apps access the screen; or pick a loopback device under Microphone.`;
-		return `Microphone access was refused: ${msg}. Windows: Settings → Privacy & security → Microphone → allow desktop apps. macOS: System Settings → Privacy & Security → Microphone → Obsidian.`;
+		return tr(source === "system" ? "err.screenRefused" : "err.microphoneRefused", { why: msg });
 	}
 	if (/NotFound|Requested device not found|OverconstrainedError/i.test(name + " " + msg)) {
-		return `The selected microphone was not found: ${msg}. Settings → Recording → Microphone → System default.`;
+		return tr("err.microphoneMissing", { why: msg });
 	}
 	if (source !== "microphone" && /no audio track/i.test(msg)) {
-		return platform === "linux"
-			? `${msg} On Linux, pick the PulseAudio or PipeWire monitor device under Microphone instead.`
-			: `${msg} Make sure something is playing and that the output device is not exclusive-mode; or pick Stereo Mix under Microphone.`;
+		return tr(platform === "linux" ? "err.noAudioTrackLinux" : "err.noAudioTrack", { why: msg });
 	}
-	return `Could not start: ${msg}`;
+	return tr("notice.couldNotStart", { reason: msg });
 }

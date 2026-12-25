@@ -7,6 +7,7 @@
 
 import { detectDate, safeFileName, SECTION_TRANSCRIPT, toISODate } from "./notes";
 import { occurrencesOn, type ClassOccurrence, type WeeklyClass } from "./schedule";
+import { english, type Translate } from "../i18n-en";
 
 /** The extensions the panel's "Transcribe an audio file" picker lists (see view.ts). */
 export const INBOX_AUDIO_EXTENSIONS = ["webm", "m4a", "mp3", "wav", "ogg", "opus", "flac", "aac", "mp4"] as const;
@@ -232,23 +233,26 @@ function pad(n: number): string {
 	return String(n).padStart(2, "0");
 }
 
-/** "Mon 10:02" within the last week, "Mon 2 Nov 10:02" before that (with the year when it is another one); without a time, the day alone. */
-export function describeWhen(at: Date, withClock: boolean, now: Date): string {
+/** "Mon 10:02" within the last week, "Mon 2 Nov 10:02" before that (with the year when it is another one); without a time, the day alone. With a `locale`, its own names: "Montag 10:02". */
+export function describeWhen(at: Date, withClock: boolean, now: Date, locale?: string): string {
 	const midnight = (d: Date): number => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 	const daysAgo = Math.round((midnight(now) - midnight(at)) / DAY);
 	let day = DAY_NAMES[at.getDay()] ?? "";
-	if (daysAgo < 0 || daysAgo > 6) day += ` ${at.getDate()} ${MONTH_NAMES[at.getMonth()] ?? ""}${at.getFullYear() === now.getFullYear() ? "" : ` ${at.getFullYear()}`}`;
+	const lately = daysAgo >= 0 && daysAgo <= 6;
+	const thisYear = at.getFullYear() === now.getFullYear();
+	if (locale) day = new Intl.DateTimeFormat(locale, { weekday: "long", ...(lately ? {} : { day: "numeric", month: "long", ...(thisYear ? {} : { year: "numeric" }) }) }).format(at);
+	else if (!lately) day += ` ${at.getDate()} ${MONTH_NAMES[at.getMonth()] ?? ""}${thisYear ? "" : ` ${at.getFullYear()}`}`;
 	return withClock ? `${day} ${pad(at.getHours())}:${pad(at.getMinutes())}` : day;
 }
 
 /** "51 min", "1 h 25 min", "under 1 min"; "" when the length is not known. */
-export function describeLength(durationSec?: number): string {
+export function describeLength(durationSec?: number, tr: Translate = english): string {
 	if (durationSec === undefined || !Number.isFinite(durationSec) || durationSec <= 0) return "";
-	if (durationSec < 60) return "under 1 min";
+	if (durationSec < 60) return tr("length.underMinute");
 	const minutes = Math.round(durationSec / 60);
-	if (minutes < 60) return `${minutes} min`;
-	const rest = minutes % 60;
-	return rest ? `${Math.floor(minutes / 60)} h ${rest} min` : `${Math.floor(minutes / 60)} h`;
+	if (minutes < 60) return tr("length.minutes", { minutes });
+	const [hours, rest] = [Math.floor(minutes / 60), minutes % 60];
+	return rest ? tr("length.hoursMinutes", { hours, minutes: rest }) : tr("length.hours", { hours });
 }
 
 export interface InboxOffer {
@@ -263,14 +267,14 @@ export interface InboxOffer {
 	course: string | null;
 }
 
-/** Everything the notice says about one file. `durationSec` is left out when it could not be read. */
-export function describeOffer(file: InboxFile, classes: WeeklyClass[], durationSec: number | undefined, now: Date = new Date()): InboxOffer {
+/** Everything the notice says about one file. `durationSec` is left out when it could not be read; `tr` and `locale` are those of an interface that is not English. */
+export function describeOffer(file: InboxFile, classes: WeeklyClass[], durationSec: number | undefined, now: Date = new Date(), tr: Translate = english, locale?: string): InboxOffer {
 	const name = file.path.split("/").pop() ?? file.path;
 	const time = recordingTime(name, file.mtime, now);
 	const { start, end } = recordingSpan(time, durationSec);
 	const shown = start ?? end ?? time.at;
-	const length = describeLength(durationSec);
-	const when = describeWhen(shown, time.kind !== "day", now);
+	const length = describeLength(durationSec, tr);
+	const when = describeWhen(shown, time.kind !== "day", now, locale);
 	return {
 		file,
 		when: length ? `${when}, ${length}` : when,

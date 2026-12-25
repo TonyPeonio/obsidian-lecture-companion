@@ -1,3 +1,4 @@
+import { english, type Translate } from "../i18n-en";
 import { citeFromTranscript } from "./cite";
 import { lectureLanguage } from "./language";
 import { tfidfSimilarities } from "./match";
@@ -191,10 +192,10 @@ export function transcriptLength(transcript: string): { seconds: number; chars: 
 }
 
 /** Why a transcript is too short to summarize (see MIN_TRANSCRIPT_SEC), or null when it is long enough. */
-export function tooShortToSummarize(transcript: string): string | null {
+export function tooShortToSummarize(transcript: string, tr: Translate = english): string | null {
 	const { seconds, chars } = transcriptLength(transcript);
 	if (seconds >= MIN_TRANSCRIPT_SEC && chars >= MIN_TRANSCRIPT_CHARS) return null;
-	return `Transcript too short to summarize (${Math.round(seconds)} s); slides alone would be summarized instead.`;
+	return tr("notice.tooShort", { seconds: Math.round(seconds) });
 }
 
 /**
@@ -551,11 +552,10 @@ export interface SummaryProgress {
 }
 
 /** "Reading part 2 of 3 (48:12 to 1:36:02)" / "Reading part 2 of 3 again (…): the first notes had too few timestamps" / "… again (…): the first answer was empty" / "Merging the notes on 3 parts into one summary". */
-export function progressLabel(p: SummaryProgress): string {
-	if (p.step === "merge") return `Merging the notes on ${p.parts} parts into one summary`;
-	const range = rangeLabel(p);
-	const why = p.again ? (p.empty ? ": the first answer was empty" : ": the first notes had too few timestamps") : "";
-	return `Reading part ${p.part} of ${p.parts}${p.again ? " again" : ""}${range ? ` (${range})` : ""}${why}`;
+export function progressLabel(p: SummaryProgress, tr: Translate = english): string {
+	if (p.step === "merge") return tr("panel.merging", { parts: p.parts });
+	const range = p.fromSec === null || p.toSec === null ? "" : tr("panel.range", { from: formatTimestamp(p.fromSec), to: formatTimestamp(p.toSec) });
+	return tr(!p.again ? "panel.reading" : p.empty ? "panel.readingAgainEmpty" : "panel.readingAgain", { part: p.part, parts: p.parts, range });
 }
 
 export interface SummaryResult {
