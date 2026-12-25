@@ -50,6 +50,8 @@ comes back. The others start the whole plugin and do what a person does:
 | --- | --- |
 | `recording.test.ts`, `recorder.test.ts` | A lecture from Record to the finished note; no microphone, no Whisper, a crash, a full disk, a low battery |
 | `panel.test.ts`, `commands.test.ts`, `settings-tab.test.ts` | Every button, menu entry, command and setting |
+| `no-english.test.ts` | Text that was written into the code instead of into `src/i18n-en.ts` |
+| `edges.test.ts` | The first and the last value a rule accepts: dates, sizes, addresses, class times |
 | `setup-dialogs.test.ts` | The first start, the checklist, *Set it up for me*, a service with a key, the report without secrets |
 | `slides.test.ts`, `campus-clients.test.ts` | Canvas, Moodle, decks of one's own, the picker |
 | `waiting-list.test.ts`, `unattended.test.ts` | What happens by itself: waiting lectures, reminders, the recording inbox, start and unload |

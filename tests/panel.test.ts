@@ -174,6 +174,15 @@ describe("the fields", () => {
 		expect(app.saved().audioSource).toBe("both");
 	});
 
+	it("the source shows what was chosen in the settings, too", async () => {
+		const app = await startPlugin(quiet);
+		const panel = await app.panel();
+		expect(panel.get("select.lc-source").value).toBe("microphone");
+		app.plugin.settings.audioSource = "system";
+		app.plugin.refreshViews();
+		expect(panel.get("select.lc-source").value).toBe("system");
+	});
+
 	it("a known meeting ticks the box by itself; ticked by hand, it is remembered", async () => {
 		haveWhisper();
 		const app = await startPlugin({ settings: { meetings: "Standup", summarizeOnStop: false } });

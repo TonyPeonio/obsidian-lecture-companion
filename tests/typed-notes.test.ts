@@ -1033,6 +1033,13 @@ describe("typed notes after a crash", () => {
 		expect(w.section()?.split("\n\n")).toEqual(["![[first.webm]]", "**[0:00]** Monday's words.", "**[0:06]** ✏ exam", "![[rec.webm]]", "**[0:00]** Tuesday's words.", "**[0:12]** ✏ already written", "**[0:06]** ✏ exam", "**[0:18]** ✏ not written yet", "**[0:20]** ⚠ Not transcribed (0:20–end)"]);
 	});
 
+	it("the same words typed twice in the same second are two notes, and the note gets the one it lacks", async () => {
+		const twice = [{ at: 6, text: "exam" }, { at: 6, text: "exam" }, { at: 6, text: "exam" }];
+		const w = world(`![[rec.webm]]\n\n${note(6, "exam")}`, entry({ typed: twice }));
+		expect(await recoverInterrupted(w.journal, w.io)).toMatchObject({ typedRestored: 2 });
+		expect(w.section()?.split("✏ exam")).toHaveLength(4);
+	});
+
 	it("are put back without an audio copy too, and are not taken for transcript", async () => {
 		const w = world("_Recording…_", entry({ audioPath: "", typed: [{ at: 3, text: "the only thing that was written down" }] }), 0);
 		const result = await recoverInterrupted(w.journal, w.io);

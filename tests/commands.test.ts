@@ -205,6 +205,7 @@ describe("Rename a course", () => {
 		await newName(app, "Biology");
 		await app.press("Rename");
 		await until("the end", () => /Renamed "Bio" to "Biology"/.test(app.notices()));
+		expect(app.notices()).toMatch(/folder and course note moved, 1 note updated, 1 recording renamed\./);
 		expect(app.has("Courses/Biology/2026-03-02.md")).toBe(true);
 		expect(app.has("Courses/Biology/Biology.md")).toBe(true);
 		expect(app.paths().filter((p) => p.startsWith("Courses/Bio/"))).toEqual([]);
@@ -241,7 +242,7 @@ describe("the course's own note", () => {
 		for (let i = 0; i < 2; i++) {
 			app.clearNotices();
 			await app.command("rebuild-course-index");
-			await until("the end", () => app.notices().includes("Course notes updated for 1 course"));
+			await until("the end", () => app.notices().includes("Course notes updated for 1 course (2 notes linked)."));
 		}
 		const course = app.read("Courses/Bio/Bio.md");
 		expect(course).toContain("My own words.");

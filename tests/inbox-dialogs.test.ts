@@ -31,6 +31,9 @@ describe("the list of the recording inbox", () => {
 		machine.audio = 20;
 		const app = await startPlugin({ files, settings: { ...settings, classSchedule: "Bio = Mon 10:00-11:00" } });
 		await look(app);
+		// The row says when it was recorded and which course that is; the other file has no such answer.
+		expect(rowOf(app, "Recording 20260302").textContent).toMatch(/10:02[\s\S]*Bio/);
+		expect(rowOf(app, "lab.mp3").textContent).not.toContain("Bio");
 		await app.press(t("inbox.transcribe"), rowOf(app, "Recording 20260302"));
 		await until("the note", () => app.notices().includes("Courses/Bio/2026-03-02.md"));
 		expect(section(app.read("Courses/Bio/2026-03-02.md"), "Transcript")).toContain("Bubble sort");

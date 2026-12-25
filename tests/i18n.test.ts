@@ -154,7 +154,7 @@ describe("translations", () => {
 
 	it("give a failure its link to a report in every language", () => {
 		// What is only shown in a list (a row of the panel, a line of the setup or of the settings) has no such link.
-		const listed = /^(?:panel\.row|hosted\.|model\.|set\.(?!lvaFailed)|setup\.(?!installFailed|downloadFailed))/;
+		const listed = /^(?:panel\.row|hosted\.|model\.|rec\.|set\.(?!lvaFailed)|setup\.(?!installFailed|downloadFailed))/;
 		expect(complaints((text, english, key) => (listed.test(key) || looksLikeError(text) === looksLikeError(english) ? undefined : text))).toEqual([]);
 		expect(looksLikeError(translate("de", "notice.summaryFailed", { reason: "x" }))).toBe(true);
 	});

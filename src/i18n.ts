@@ -1,8 +1,8 @@
 // A small translation layer. `t("panel.record")` looks the key up in the dictionary for
 // Obsidian's interface language and falls back to English; `{name}` placeholders are filled from
-// `vars`. The setup, the panel, their dialogs and messages are translated; the settings are English,
-// so a translation names a setting by its English name. To add a language, copy `EN` in i18n-en.ts
-// (without the `h.` keys), translate the values, and register it in LOCALES (docs/development.md).
+// `vars`. The setup, the panel, the settings, their dialogs and messages are translated; a text that
+// sends the reader to a setting names it as that language does. To add a language, copy `EN` in
+// i18n-en.ts, translate the values, and register it in LOCALES (docs/development.md).
 
 import { getLanguage } from "obsidian";
 import { DE } from "./i18n-de";
