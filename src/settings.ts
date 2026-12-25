@@ -385,6 +385,25 @@ export function addMeeting(settings: LectureCompanionSettings, name: string): bo
 	return true;
 }
 
+/** The names of courses and meetings in the settings: all that {@link renameCourseInSettings} finds there. */
+export function coursesInSettings(settings: LectureCompanionSettings): string[] {
+	const before = (text: string, find: "indexOf" | "lastIndexOf") =>
+		text
+			.split("\n")
+			.filter((line) => !line.trim().startsWith("#"))
+			.map((line) => line.slice(0, Math.max(0, line[find]("="))));
+	return [
+		...parseKeyValueLines(settings.courseAliases).map((alias) => alias.value),
+		...meetingList(settings),
+		...manualCourseList(settings),
+		...before(settings.courseNotes, "indexOf"),
+		...before(settings.vocabularyExtra, "indexOf"),
+		...before(settings.classSchedule, "lastIndexOf"),
+	]
+		.map((name) => name.trim())
+		.filter(Boolean);
+}
+
 /**
  * Renames a course everywhere the settings mention it by name: the value of a Canvas alias
  * (`id = name`), the meeting list, the manual course list, the keys of course-note overrides, and

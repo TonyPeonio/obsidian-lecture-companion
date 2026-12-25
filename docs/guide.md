@@ -48,7 +48,11 @@ to set it up, [Installing](install.md).
   `course:` in its notes, keeps links working, and remembers the new name for the Canvas course,
   so new lectures and slide pulls use it. The weekly class schedule and the extra vocabulary follow
   the new name as well (the vocabulary not to a name with a `=` in it: that setting cannot hold
-  one). Recordings named after the course are renamed too, and
+  one). With a note of the course open, the command starts with the full name that the course has in
+  its notes and settings, also when the folder cannot hold it (`CS 101: Intro` is in
+  `CS 101- Intro`). If one of them has the folder's name, or none has the full one, it starts with
+  the folder's name and renames what has that. A course cannot be renamed while it is being
+  recorded. Recordings named after the course are renamed too, and
   every note in the vault that embeds or links one follows it: `![[name]]`, `[[folder/name|label]]`,
   `[[name#t=90]]`, `[[name\|label]]` in a table, and markdown links (`![](name%20x.webm)`,
   `[text](<name x.webm>)`), in any letter case. A name inside a code block or inline code is left

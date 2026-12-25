@@ -34,7 +34,7 @@ import {
 	upsertSection,
 } from "../src/core/notes";
 import { buildSummaryMessages, capSlideText, fitToContext, MIN_TRANSCRIPT_CHARS, MIN_TRANSCRIPT_SEC, SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO, stripThinkTags, tooShortToSummarize, transcriptLength } from "../src/core/summarize";
-import { addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, hiddenCourseIds, meetingList, parseCourseNotes, parseKeyValueLines, renameCourseInSettings, setCourseAlias, setCourseHidden, vaultCourseName, visibleCourses } from "../src/settings";
+import { addCourseAlias, addMeeting, courseNoteOverride, coursesInSettings, DEFAULT_SETTINGS, hiddenCourseIds, meetingList, parseCourseNotes, parseKeyValueLines, renameCourseInSettings, setCourseAlias, setCourseHidden, vaultCourseName, visibleCourses } from "../src/settings";
 import { parseWeeklySchedule } from "../src/core/schedule";
 import { extraVocabulary } from "../src/core/vocab";
 
@@ -199,6 +199,23 @@ describe("paths and formatting", () => {
 		// The schedule's course ends at the last "=", so one with a "=" in its name is found, too.
 		renameCourseInSettings(s, "E = mc2", "Physics");
 		expect(parseWeeklySchedule(s.classSchedule).classes.at(-1)).toMatchObject({ course: "Physics", days: [2], start: 540, end: 590 });
+	});
+
+	it("lists every course the settings name, and a rename finds each of them", () => {
+		const s = {
+			...DEFAULT_SETTINGS,
+			courseAliases: "# 1 = Old\n5 = A: 1",
+			manualCourses: "B: 2\n\n",
+			meetings: " C: 3 ",
+			courseNotes: "D: 4 = Notes/a=b.md\n# X = Notes/x.md",
+			vocabularyExtra: "E: 5 = E = mc2\nfor every course\n# Y = z",
+			classSchedule: "F = 6 = Mon 10:00-11:00\nG: 7 = Mon\n# Z = Tue 9:00-10:00\n = Wed 9:00-10:00",
+		};
+		const names = coursesInSettings(s);
+		expect(names).toEqual(["A: 1", "C: 3", "B: 2", "D: 4", "E: 5", "F = 6", "G: 7"]);
+		names.forEach((name, n) => renameCourseInSettings(s, name, `New ${n}`));
+		expect(coursesInSettings(s)).toEqual(names.map((_, n) => `New ${n}`));
+		expect(coursesInSettings(DEFAULT_SETTINGS)).toEqual([]);
 	});
 
 	it("takes neither a line for all courses nor a comment nor a course of the same folder for the renamed course", () => {

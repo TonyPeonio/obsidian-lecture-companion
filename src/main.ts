@@ -63,7 +63,7 @@ import { ActivityFeed, FileReads, readActivity } from "./core/lc-activity";
 import { captureBegins, captureRunning } from "./core/play-target";
 import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
-import { migrateSettings, addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
+import { migrateSettings, addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, coursesInSettings, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
 import { LectureCompanionSettingTab } from "./settings-tab";
 import { VaultIO, type NoteTarget } from "./vault";
 import { LectureView, VIEW_TYPE } from "./view";
@@ -322,8 +322,8 @@ export default class LectureCompanionPlugin extends Plugin {
 			name: t("cmd.renameCourse"),
 			callback: () => {
 				const active = this.app.workspace.getActiveFile();
-				const current = active ? this.courseOfPath(active.path) : "";
-				new RenameCourseModal(this.app, this, current, (from, to) => {
+				const folder = active ? this.courseOfPath(active.path) : "";
+				new RenameCourseModal(this.app, this, folder ? this.courseInFolder(folder) : "", (from, to) => {
 					this.renameCourse(from, to).then(
 						(r) => new Notice(`Renamed "${from}" to "${to}": ${r.moved ? "folder and course note moved, " : ""}${r.notes} note${r.notes === 1 ? "" : "s"} updated${r.attachments ? `, ${r.attachments} recording${r.attachments === 1 ? "" : "s"} renamed` : ""}.${r.skipped.length ? ` Could not read or update ${r.skipped.length === 1 ? "this file; check it for links to the old names" : "these files; check them for links to the old names"}: ${r.skipped.join(", ")}.` : ""}`, r.skipped.length ? 20_000 : 8000),
 						(err: Error) => new Notice(`Rename failed: ${err.message}`, 10_000),
@@ -1119,6 +1119,37 @@ export default class LectureCompanionPlugin extends Plugin {
 		return "";
 	}
 
+	/** Every name the settings and the course site have for a course or meeting. */
+	courseNamesInUse(): string[] {
+		return [...this.courses.map((c) => vaultCourseName(this.settings, c)), ...coursesInSettings(this.settings)];
+	}
+
+	/**
+	 * The full name of the course in a folder, for a rename. A folder cannot hold every character of
+	 * a name ("CS 101: Intro" is in "CS 101- Intro"), and a rename changes only what has the very name
+	 * it is given. So of the names in the settings (`inUse`) and in the `course:` of the folder's notes,
+	 * those that belong in this folder must all be the one full name. When one of them is the folder's
+	 * own, or they are several, or there is none, it is the folder's.
+	 */
+	courseInFolder(folder: string, inUse = this.courseNamesInUse()): string {
+		const names = [...inUse];
+		const paths = new Set([this.settings.courseFolder, this.settings.meetingFolder].map((root) => normalizePath(`${root}/${folder}`)));
+		const dirs = [...paths].map((path) => this.app.vault.getAbstractFileByPath(path)).filter((dir) => dir instanceof TFolder);
+		// A course and a meeting with folders of the same name: a rename moves only one of them.
+		if (dirs.length > 1) return folder;
+		for (const path of dirs.flatMap((dir) => this.notesUnder(dir))) {
+			const file = this.vault.file(path);
+			const course: unknown = file ? this.app.metadataCache.getFileCache(file)?.frontmatter?.course : undefined;
+			if (typeof course === "string") names.push(course.trim());
+		}
+		if (names.some((name) => name.toLowerCase() === folder.toLowerCase())) return folder;
+		// "[[Bio]]" is a link to the course note, not a name.
+		const full = [...new Set(names.filter((name) => name && !name.startsWith("[[") && safeFileName(name) === folder))];
+		const [only] = full;
+		// A listed meeting whose notes are still in the course folder is found there by the folder's name only.
+		return only && full.length === 1 && this.folderFor(only) === this.folderFor(folder) ? only : folder;
+	}
+
 	/** Markdown files that link to any of `paths` (by resolved link), so their links can be fixed after a move. */
 	private linkersOf(paths: string[]): string[] {
 		const wanted = new Set(paths);
@@ -1289,7 +1320,9 @@ export default class LectureCompanionPlugin extends Plugin {
 		const to = toName.trim();
 		if (!from || !to) throw new Error("Both names are needed.");
 		if (safeFileName(to) !== to.replace(/\s+/g, " ")) throw new Error(`"${to}" has characters a file name cannot hold (\\ / : * ? " < > | # ^ [ ]).`);
-		if (this.session.isBusy && this.session.course.toLowerCase() === from.toLowerCase()) throw new Error("Stop the recording of this course first.");
+		// By folder: that is what moves, whichever of its names the recording was started with.
+		const recordedThere = () => safeFileName(this.session.course).toLowerCase() === safeFileName(from).toLowerCase();
+		if (this.session.isBusy && recordedThere()) throw new Error("Stop the recording of this course first.");
 		await this.waitForLinkIndex();
 		await this.moveCourseNotesIntoFolders();
 		const root = normalizePath(this.folderFor(from));
@@ -1319,8 +1352,11 @@ export default class LectureCompanionPlugin extends Plugin {
 		// would file lectures under Canvas's own title again.
 		if (this.lms().configured && this.courses.length === 0) await this.refreshCourses().catch(() => undefined);
 		const canvasCourse = this.canvasCourseFor(from);
+		const filedThere = this.courses.filter((c) => vaultCourseName(this.settings, c).toLowerCase() === from.toLowerCase());
 		const aliased = renameCourseInSettings(this.settings, from, to);
 		if (!aliased && canvasCourse) setCourseAlias(this.settings, canvasCourse, to);
+		// An alias of another course can have had the same name; this one's own is still the old one then.
+		for (const c of filedThere) if (vaultCourseName(this.settings, c) !== to) setCourseAlias(this.settings, c, to);
 		this.reminders.courseRenamed(from, to);
 		await this.saveSettings();
 		let notes = 0;
@@ -1349,7 +1385,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (folder instanceof TFolder) this.waiting?.rename(oldDir, newDir, to);
 		this.waiting?.renameCourse(from, to);
 		const attachments = await this.renameCourseAttachments(from, to, newDir, backedUp);
-		if (this.session.course.toLowerCase() === from.toLowerCase() && !this.session.isBusy) this.session.reset();
+		if (recordedThere() && !this.session.isBusy) this.session.reset();
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refreshCourses();
 		return { moved: folder instanceof TFolder, notes, attachments: attachments.renamed, skipped: attachments.skipped };
 	}
@@ -2527,11 +2563,17 @@ class RenameCourseModal extends Modal {
 		form.createEl("label", { text: "Course" });
 		const from = form.createEl("input", { attr: { list: "lc-rename-courses", placeholder: "Current name", spellcheck: "false" } });
 		const list = form.createEl("datalist", { attr: { id: "lc-rename-courses" } });
-		for (const name of this.plugin.courseNames()) list.createEl("option", { attr: { value: name } });
+		const inUse = this.plugin.courseNamesInUse();
+		for (const name of new Set(this.plugin.courseNames().map((n) => this.plugin.courseInFolder(n, inUse)))) list.createEl("option", { attr: { value: name } });
 		from.value = this.current;
+		// A folder's name typed here becomes the full name of its course when the field is left.
+		from.addEventListener("change", () => (from.value = this.plugin.courseInFolder(from.value.trim(), inUse)));
 		form.createEl("label", { text: "New name" });
 		const to = form.createEl("input", { attr: { placeholder: "e.g. Advanced Software Engineering", spellcheck: "false" } });
-		to.value = this.current;
+		// The new name must be one a folder can have, so the current one is offered as its folder has it.
+		to.value = this.current ? safeFileName(this.current) : "";
+		let typed = false;
+		for (const field of [from, to]) field.addEventListener("input", () => (typed = true));
 		this.contentEl.createEl("p", {
 			cls: "setting-item-description",
 			text: "Renames the course folder and its course note, sets course: in its notes, keeps links working, and remembers the new name for the course-site course so new lectures and slide pulls use it.",
@@ -2539,7 +2581,7 @@ class RenameCourseModal extends Modal {
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
 		const ok = buttons.createEl("button", { text: "Rename", cls: "mod-cta" });
 		const submit = () => {
-			if (!from.value.trim() || !to.value.trim() || from.value.trim() === to.value.trim()) {
+			if (!typed || !from.value.trim() || !to.value.trim() || from.value.trim() === to.value.trim()) {
 				new Notice("Choose a course and type a different new name.");
 				return;
 			}
