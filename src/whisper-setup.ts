@@ -1,6 +1,7 @@
 // Installing whisper.cpp and downloading models, shared by the settings tab and the setup checklist.
 
 import { type App, Modal } from "obsidian";
+import { forEveryLanguage, knowsLanguage } from "./core/whisper/languages";
 import { downloadModel, findModel, formatBytes, isModelInstalled, modelUrl, type ModelEntry } from "./core/whisper/models";
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { hasOllama, LocalSetup } from "./core/local-setup";
@@ -185,7 +186,9 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 		return entry !== undefined && (await isModelInstalled(plugin.modelsDir, entry, deps));
 	};
 	const elsewhere = speechElsewhere(plugin);
-	const whisperModel = !elsewhere && s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? suggestedModel(rec.whisperModel, plugin.whisperSpeeds) : s.whisperModel;
+	const wanted = !elsewhere && s.whisperModel === DEFAULT_SETTINGS.whisperModel && !(await has(s.whisperModel)) ? suggestedModel(rec.whisperModel, plugin.whisperSpeeds) : s.whisperModel;
+	// One that knows English only is of no use for lectures in another language.
+	const whisperModel = elsewhere || knowsLanguage(wanted, s.language) ? wanted : forEveryLanguage(wanted);
 	const installed = s.llmProvider === "ollama" ? await plugin.ollama.listModels().catch(() => []) : [];
 	const hasChat = installed.some((m) => m.name === s.ollamaModel || m.name === `${s.ollamaModel}:latest`);
 	const chatModel = s.ollamaModel === DEFAULT_SETTINGS.ollamaModel && !hasChat ? rec.chatModel : s.ollamaModel;

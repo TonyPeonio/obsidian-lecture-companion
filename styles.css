@@ -700,6 +700,15 @@
 	flex: 1 1 16em;
 }
 
+/* 0.11.3: the language of the lectures, asked before anything else */
+.lc-setup-language {
+	margin-bottom: var(--size-4-3);
+}
+
+.lc-setup-language > .dropdown {
+	max-width: 100%;
+}
+
 .lc-setup-ways {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(15em, 1fr));

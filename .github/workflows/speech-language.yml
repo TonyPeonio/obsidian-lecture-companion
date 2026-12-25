@@ -1,0 +1,71 @@
+name: Language of speech
+
+# What the language chosen in the setup does to a transcript: lectures in eight languages, read by the
+# voices of macOS and written down by Whisper with the right language, with English, and without one
+# (scripts/speech-language.ts). By hand only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "What to transcribe: models, languages, settings, seconds of sound (JSON list, one job each)"
+        default: >-
+          ["small-q8_0 de own,en,auto 120", "small-q8_0 es own,en,auto 120", "small-q8_0 fr own,en,auto 120", "small-q8_0 pt own,en,auto 120",
+          "small-q8_0 it own,en,auto 120", "small-q8_0 pl own,en,auto 120", "small-q8_0 zh own,en,auto 120", "small-q8_0 ja own,en,auto 120",
+          "large-v3-turbo-q8_0 de own,auto 60", "large-v3-turbo-q8_0 de en 60", "large-v3-turbo-q8_0 es own,auto 60", "large-v3-turbo-q8_0 es en 60",
+          "large-v3-turbo-q8_0 pl own,auto 60", "large-v3-turbo-q8_0 pl en 60", "large-v3-turbo-q8_0 ja own,auto 60", "large-v3-turbo-q8_0 ja en 60",
+          "small.en de own 120"]
+
+permissions:
+  contents: read
+
+jobs:
+  speak:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build the check
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts=false --prefix "$RUNNER_TEMP/tools" esbuild@$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+          for script in setup-check speech-language; do
+            "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" "scripts/$script.ts" --bundle --platform=node --format=cjs --outfile=".e2e/$script.cjs" --log-level=warning
+          done
+      - name: Read the lectures aloud
+        run: node .e2e/speech-language.cjs speak .e2e/speech
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speech
+          path: .e2e/
+          include-hidden-files: true
+          retention-days: 3
+  hear:
+    needs: speak
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.jobs) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: speech
+          path: .e2e/
+      - name: Install whisper.cpp as the setup does
+        run: node .e2e/setup-check.cjs install
+      - name: Whisper knows the languages the setup offers
+        run: node .e2e/speech-language.cjs codes
+      - name: Transcribe
+        env:
+          JOB: ${{ matrix.job }}
+        run: |
+          read -r models languages settings seconds <<< "$JOB"
+          node .e2e/speech-language.cjs hear .e2e/speech "$models" "$languages" "$settings" "$seconds"

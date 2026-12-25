@@ -72,6 +72,58 @@ describe("Lecture Companion for the first time", function () {
 		expect(provider).toBe("whisper");
 	});
 
+	it("asks for the language of the lectures first, tells Whisper, and does not leave it with a model for English", async function () {
+		type Speech = Plugin & { modelsDir: string; serverConfigSync(): { language: string } };
+		await browser.executeObsidian(({ app }) => {
+			const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Speech;
+			plugin.settings.whisperModel = "small.en";
+			// A file as large as the model, with nothing in it.
+			const fs = (window as unknown as { require(id: string): typeof import("fs") }).require("fs");
+			fs.mkdirSync(plugin.modelsDir, { recursive: true });
+			const file = fs.openSync(`${plugin.modelsDir}/ggml-small.en.bin`, "w");
+			fs.ftruncateSync(file, 487614201);
+			fs.closeSync(file);
+			plugin.openSetup();
+		});
+		const select = await browser.$(".lc-setup-modal select#lc-setup-language");
+		await select.waitForDisplayed({ timeout: 10_000 });
+		expect(await select.getValue()).toBe("en");
+		const now = (): Promise<{ set: unknown; told: string; model: unknown }> =>
+			browser.executeObsidian(({ app }) => {
+				const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Speech;
+				return { set: plugin.settings.language, told: plugin.serverConfigSync().language, model: plugin.settings.whisperModel };
+			});
+		const dialog = (): Promise<string> => browser.execute(() => document.querySelector(".lc-setup-modal")?.textContent ?? "");
+		await browser.waitUntil(async () => (await dialog()).includes("small.en is downloaded"), { timeout: 20_000, timeoutMsg: "the model for English is not there" });
+		// The question comes before everything that can be pressed, and it fits into the dialog.
+		const place = await browser.execute(() => {
+			const at = (el: Element | null | undefined): DOMRect => el!.getBoundingClientRect();
+			const modal = document.querySelector(".lc-setup-modal")!;
+			const [question, content] = [at(modal.querySelector(".lc-setup-language")), at(modal.querySelector(".modal-content"))];
+			const list = at(modal.querySelector("#lc-setup-language"));
+			return { first: Math.min(...Array.from(modal.querySelectorAll<HTMLElement>(".modal-content button")).filter((b) => b.offsetParent).map((b) => at(b).top)) >= question.bottom, fits: list.left >= question.left && list.right <= question.right + 0.5 && question.right <= content.right + 0.5, focused: document.activeElement === modal.querySelector("#lc-setup-language") };
+		});
+		// Not focused either: a letter typed by accident would choose another language.
+		expect(place).toEqual({ first: true, fits: true, focused: false });
+
+		await select.selectByAttribute("value", "de");
+		await browser.waitUntil(async () => (await dialog()).includes("small.en knows English only, and your lectures are in German."), { timeout: 10_000, timeoutMsg: "the setup does not say that the model is for English" });
+		expect(await now()).toEqual({ set: "de", told: "de", model: "small.en" });
+		await shot("setup-language");
+		await (await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Use small-q8_0']")).click();
+		await browser.waitUntil(async () => (await now()).model === "small-q8_0", { timeout: 10_000, timeoutMsg: "the model for all languages was not chosen" });
+		await browser.waitUntil(async () => !(await dialog()).includes("knows English only"), { timeout: 10_000, timeoutMsg: "the note about the model for English stays" });
+
+		await select.selectByAttribute("value", "auto");
+		await browser.waitUntil(async () => (await now()).set === "auto", { timeout: 10_000, timeoutMsg: "several languages were not chosen" });
+		await closeModals();
+		// The answer is there when the dialog is opened again.
+		await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].openSetup());
+		await (await browser.$("#lc-setup-language")).waitForDisplayed({ timeout: 10_000 });
+		expect(await (await browser.$("#lc-setup-language")).getValue()).toBe("auto");
+		await closeModals();
+	});
+
 	it("tests the model from the checklist, and offers a smaller one when it is too slow here", async function () {
 		// Stands in for whisper-server: the plugin's own request goes to it.
 		let requests = 0;

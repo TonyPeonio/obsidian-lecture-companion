@@ -3,6 +3,7 @@
 // around all of it: a service the student has an API key for.
 
 import { type App, Modal, setIcon } from "obsidian";
+import { forEveryLanguage, interfaceCode, knowsLanguage, languageChoices, SEVERAL_LANGUAGES, SPEECH_LANGUAGES, speechCode } from "./core/whisper/languages";
 import { findModel, formatBytes, isModelInstalled } from "./core/whisper/models";
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
@@ -15,7 +16,7 @@ import { HostedSetupModal } from "./hosted-setup";
 import { hasOllama, SETUP_STEPS, type SetupStep } from "./core/local-setup";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
-import { t } from "./i18n";
+import { currentLocale, t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 
 type State = "ok" | "missing" | "optional" | "checking";
@@ -53,6 +54,7 @@ export class SetupModal extends Modal {
 		this.titleEl.setText(t("setup.title"));
 		const c = this.contentEl;
 		c.createEl("p", { cls: "setting-item-description", text: t("setup.intro") });
+		this.askLanguage(c);
 		const sample = c.createDiv({ cls: "lc-setup-sample" });
 		const sampleText = sample.createDiv();
 		sampleText.createDiv({ cls: "lc-setup-label", text: t("setup.sample") });
@@ -125,6 +127,39 @@ export class SetupModal extends Modal {
 		this.abort.abort();
 		this.contentEl.empty();
 		this.plugin.servicesChanged();
+	}
+
+	/**
+	 * The language of the lectures, before the ways to set it up: it counts for both of them. Whisper is
+	 * told it with every request, and a wrong one gives a transcript that is of no use.
+	 */
+	private askLanguage(parent: HTMLElement): void {
+		const s = this.plugin.settings;
+		const row = parent.createDiv({ cls: "lc-setup-sample lc-setup-language" });
+		const text = row.createDiv();
+		text.createEl("label", { cls: "lc-setup-label", text: t("setup.language"), attr: { for: "lc-setup-language" } });
+		const hint = text.createDiv({ cls: "lc-setup-status", attr: { id: "lc-setup-language-hint", "aria-live": "polite" } });
+		const select = row.createEl("select", { cls: "dropdown", attr: { id: "lc-setup-language", "aria-describedby": "lc-setup-language-hint" } });
+		for (const { code, name } of languageChoices(s.language, currentLocale(), t("setup.languageSeveral"))) select.createEl("option", { value: code, text: name });
+		select.value = speechCode(s.language);
+		const own = SPEECH_LANGUAGES[interfaceCode(currentLocale())] ?? "English";
+		let answered = false;
+		const explain = (): void =>
+			hint.setText(
+				select.value === SEVERAL_LANGUAGES
+					? t("setup.languageSeveralDesc")
+					: select.value === "en" && own !== "English" && !answered
+						? t("setup.languageInterface", { language: own })
+						: t("setup.languageDesc"),
+			);
+		explain();
+		select.addEventListener("change", () => {
+			answered = true;
+			s.language = select.value;
+			explain();
+			// A Whisper that is running is started again with the language at the next request.
+			void this.plugin.saveSettings().then(() => this.checkModel());
+		});
 	}
 
 	/** What "Set it up for me" is doing, in the rows it works on; the rows it is done with are checked again. */
@@ -269,12 +304,18 @@ export class SetupModal extends Modal {
 		const { rec } = await machineRecommendation();
 		const suggested = offeredModel(s.whisperModel, rec.whisperModel, this.plugin.whisperSpeeds, processorOf(process.platform, process.arch));
 		const sec = this.plugin.whisperSpeeds[s.whisperModel];
-		const useRec = suggested ? [{ label: t("setup.use", { model: suggested }), cta: sec !== undefined && !keepsUp(sec), run: async () => {
-			s.whisperModel = suggested;
+		const use = (id: string, cta: boolean): { label: string; cta: boolean; run: () => Promise<void> } => ({ label: t("setup.use", { model: id }), cta, run: async () => {
+			s.whisperModel = id;
 			await this.plugin.saveSettings();
 			this.plugin.server.stop();
 			await this.checkModel();
-		} }] : [];
+		} });
+		if (!knowsLanguage(s.whisperModel, s.language)) {
+			const code = speechCode(s.language);
+			const text = code === SEVERAL_LANGUAGES ? t("setup.modelEnglishSeveral", { model: s.whisperModel }) : t("setup.modelEnglish", { model: s.whisperModel, language: SPEECH_LANGUAGES[code] ?? code });
+			return this.set("model", "missing", text, [use(forEveryLanguage(s.whisperModel), true)]);
+		}
+		const useRec = suggested ? [use(suggested, sec !== undefined && !keepsUp(sec))] : [];
 		if (!entry) return this.set("model", "missing", `Unknown model "${s.whisperModel}".`, useRec);
 		if (await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps())) {
 			const text = sec === undefined ? "setup.modelInstalled" : keepsUp(sec) ? (suggested ? "setup.modelRoom" : "setup.modelTested") : fasterModel(entry.id) ? "setup.modelSlow" : "setup.modelSlowest";
