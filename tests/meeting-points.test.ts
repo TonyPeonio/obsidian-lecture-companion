@@ -156,6 +156,7 @@ class World {
 				return { status: res.status, headers: {}, text: res.text, arrayBuffer: new ArrayBuffer(0) };
 			},
 			matchSlidesForSession: async () => undefined,
+			readOwnDecks: async () => [],
 			alignSlidesInNote: async () => 0,
 			recoverInterruptedRecording: async (force = false) => {
 				await recoverInterrupted(this.journal, this.recoveryIO, Date.now(), { force });
@@ -477,6 +478,7 @@ describe("unloading the plugin while a stopped recording is still being transcri
 				matches++;
 				await slides.wait;
 			},
+			readOwnDecks: async () => [],
 			alignSlidesInNote: async () => {
 				aligns++;
 				return 0;

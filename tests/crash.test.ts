@@ -540,6 +540,7 @@ class World {
 				return { status: res.status, headers: {}, text: res.text, arrayBuffer: new ArrayBuffer(0) };
 			},
 			matchSlidesForSession: async () => undefined,
+			readOwnDecks: async () => [],
 			alignSlidesInNote: async () => 0,
 			// As in main.ts, without the notice.
 			recoverInterruptedRecording: async (force = false) => {

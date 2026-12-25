@@ -61,6 +61,7 @@ class World {
 			server: { ensureRunning: async () => "http://127.0.0.1:1", touch: () => undefined },
 			http: async () => ({ status: 200, headers: {}, text: JSON.stringify({ text: " Gradient descent.", segments: [{ start: 0, end: 10, text: " Gradient descent." }] }), arrayBuffer: new ArrayBuffer(0) }),
 			matchSlidesForSession: async () => undefined,
+			readOwnDecks: async () => [],
 			alignSlidesInNote: async () => 0,
 			llm: () => ({}),
 		};

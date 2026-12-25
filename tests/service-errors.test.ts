@@ -31,6 +31,16 @@ describe("whether a failure is the lecture's or the service's", () => {
 		const request = { model: "m", messages: [{ role: "user" as const, content: "hi" }] };
 		expect(serviceNotReady(await failure(new OllamaClient(() => "http://127.0.0.1:1", refused).chat(request)))).toBe("chat");
 		expect(serviceNotReady(await failure(new OpenAiClient(() => "http://127.0.0.1:1", () => "", refused).chat(request)))).toBe("chat");
+		// As the plugin asks: when fetch fails, once more through Obsidian's requestUrl, which throws as well.
+		const again = async (): Promise<never> => {
+			throw new Error("net::ERR_CONNECTION_REFUSED");
+		};
+		for (const client of [new OllamaClient(() => "http://127.0.0.1:1", refused, again), new OpenAiClient(() => "http://127.0.0.1:1", () => "", refused, again)]) {
+			for (const err of [await failure(client.chat(request)), await failure(client.listModels()), await failure(client.version())]) {
+				expect(serviceNotReady(err)).toBe("chat");
+				expect((err as Error).message).toMatch(/Cannot reach .*127\.0\.0\.1:1.*ERR_CONNECTION_REFUSED/);
+			}
+		}
 		// A whisper-server of one's own that is off is not there; one started here may have died of the audio.
 		expect(serviceNotReady(await failure(transcribeWav(refused, "http://desk:8080", WAV, {}, true)))).toBe("speech");
 		expect(serviceNotReady(await failure(transcribeWav(refused, "http://127.0.0.1:1", WAV)))).toBeNull();

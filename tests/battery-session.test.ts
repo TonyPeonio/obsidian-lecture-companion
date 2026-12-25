@@ -406,6 +406,7 @@ class World {
 			matchSlidesForSession: async () => {
 				this.slideRuns++;
 			},
+			readOwnDecks: async () => [],
 			alignSlidesInNote: async () => 0,
 			recoverInterruptedRecording: async (force = false) => {
 				await recoverInterrupted(this.journal, { fileSize: this.vault.fileSize, readSection: this.vault.readSection, writeSection: (t, h, b) => this.vault.writeSection(t, h, b, "replace"), removeFile: this.vault.removeFile }, Date.now(), { force });

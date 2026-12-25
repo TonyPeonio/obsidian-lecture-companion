@@ -701,6 +701,7 @@ class World {
 				return { status: 200, headers: {}, text: JSON.stringify({ text, segments: [{ start: 0, end: 2, text }] }), arrayBuffer: new ArrayBuffer(0) };
 			},
 			matchSlidesForSession: async () => undefined,
+			readOwnDecks: async () => [],
 			alignSlidesInNote: async () => 0,
 			recoverInterruptedRecording: async (force = false) => {
 				await recoverInterrupted(this.journal, this.recoveryIO, Date.now(), { force });

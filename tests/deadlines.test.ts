@@ -312,6 +312,7 @@ class World {
 			llm: () => ({ chat: async () => this.reply }),
 			// As in main.ts since 0.6.0: the waiting list's summary borrows the chat model (core/chat-owner).
 			backgroundLlm: () => ({ chat: async () => this.reply }),
+			readOwnDecks: async () => [],
 			chatModel: () => "fake-model",
 			noteKind: () => this.kind,
 			seriesOfNote: async () => "Machine Learning",
