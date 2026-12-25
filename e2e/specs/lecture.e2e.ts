@@ -93,7 +93,7 @@ describe("Lecture Companion in Obsidian", function () {
 			if (!(file instanceof obsidian.TFile)) throw new Error("note missing");
 			await app.workspace.getLeaf(true).openFile(file, { state: { mode: "preview" } });
 		});
-		const stamp = await browser.$("//span[contains(@class,'lc-timestamp') and text()='[0:02]']");
+		const stamp = browser.$("//span[contains(@class,'lc-timestamp') and text()='[0:02]']");
 		await stamp.waitForExist({ timeout: 20_000 });
 		await stamp.click();
 		await browser.waitUntil(
@@ -140,7 +140,11 @@ describe("Lecture Companion in Obsidian", function () {
 
 	it("creates the sample lecture without any setup", async function () {
 		await browser.executeObsidianCommand("lecture-companion:try-sample");
-		const today = await browser.executeObsidian(({ obsidian }) => obsidian.moment().format("YYYY-MM-DD"));
+		// The day it is in Obsidian's own time zone, written as in a note's name.
+		const today = await browser.execute(() => {
+			const now = new Date();
+			return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+		});
 		const path = `Courses/Sample course/${today}.md`;
 		await browser.waitUntil(() => exists(path), { timeout: 20_000 });
 		expect(await exists("Courses/Sample course/attachments/Binary search slides.pdf")).toBe(true);
@@ -176,7 +180,7 @@ describe("Lecture Companion in Obsidian", function () {
 			}, path);
 
 		await browser.executeObsidianCommand("lecture-companion:open-panel");
-		await (await browser.$(".lc-root input.lc-note-input")).waitForExist({ timeout: 10_000 });
+		await browser.$(".lc-root input.lc-note-input").waitForExist({ timeout: 10_000 });
 		expect(await boxShown()).toBe(false);
 		expect(await browser.executeObsidian(({ app }) => "lecture-companion:insert-recording-time" in (app as unknown as { commands: { commands: Record<string, unknown> } }).commands.commands)).toBe(true);
 
@@ -206,7 +210,7 @@ describe("Lecture Companion in Obsidian", function () {
 
 	it("switches between the microphone and this computer's audio in the panel", async function () {
 		await browser.executeObsidianCommand("lecture-companion:open-panel");
-		const select = await browser.$(".lc-toolbar select.lc-source");
+		const select = browser.$(".lc-toolbar select.lc-source");
 		await select.waitForExist({ timeout: 10_000 });
 		const source = (): Promise<unknown> => browser.executeObsidian(({ app }) => (app as unknown as { plugins: { plugins: Record<string, Lc> } }).plugins.plugins["lecture-companion"].settings.audioSource);
 		expect(await select.getValue()).toBe("microphone");
@@ -227,7 +231,7 @@ describe("Lecture Companion in Obsidian", function () {
 		const note = "Courses/Algo/2026-09-01.md";
 		await browser.waitUntil(() => exists(note), { timeout: 30_000 });
 		await browser.executeObsidianCommand("lecture-companion:open-panel");
-		const queue = await browser.$("details.lc-queue");
+		const queue = browser.$("details.lc-queue");
 		await queue.waitForExist({ timeout: 10_000 });
 		// Nothing waits: nothing is shown.
 		expect(await queue.isDisplayed()).toBe(false);
@@ -240,16 +244,16 @@ describe("Lecture Companion in Obsidian", function () {
 			plugin.waiting.add({ path, course: "Algo", date: "2026-09-01", owed: { transcript: false, slides: false, summary: true } });
 			plugin.refreshViews();
 		}, note);
-		const line = await browser.$("details.lc-queue > summary");
+		const line = browser.$("details.lc-queue > summary");
 		await browser.waitUntil(async () => (await queue.isDisplayed()) && (await line.getText()).includes("1 lecture waiting for battery"), { timeout: 10_000, timeoutMsg: "the panel shows no line for the waiting lecture" });
 		expect(await browser.$("details.lc-queue .lc-queue-row").isExisting()).toBe(false); // folded: no rows
 
 		await browser.executeObsidianCommand("lecture-companion:show-waiting");
-		const row = await browser.$("details.lc-queue .lc-queue-row");
+		const row = browser.$("details.lc-queue .lc-queue-row");
 		await row.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the command did not unfold the list" });
-		expect(await (await row.$(".lc-queue-open")).getText()).toBe("Algo 2026-09-01");
-		expect(await (await row.$(".lc-queue-owed")).getText()).toContain("still to do: summary");
-		expect(await (await row.$(".lc-queue-state")).getText()).toBe("waiting for the battery to be at 40% or more");
+		expect(await row.$(".lc-queue-open").getText()).toBe("Algo 2026-09-01");
+		expect(await row.$(".lc-queue-owed").getText()).toContain("still to do: summary");
+		expect(await row.$(".lc-queue-state").getText()).toBe("waiting for the battery to be at 40% or more");
 
 		// The summary is written by hand (as Summarize says it): the lecture waits no more, and the line is gone.
 		await browser.executeObsidian(({ app }, path) => {
@@ -274,7 +278,7 @@ describe("Lecture Companion in Obsidian", function () {
 			(app as unknown as { plugins: { plugins: Record<string, { settings: { setupShown: boolean } }> } }).plugins.plugins["lecture-companion"].settings.setupShown = true;
 		});
 		await browser.executeObsidianCommand("lecture-companion:open-panel");
-		await (await browser.$(".lc-root input.lc-note-input")).waitForExist({ timeout: 10_000 });
+		await browser.$(".lc-root input.lc-note-input").waitForExist({ timeout: 10_000 });
 		await browser.execute(() => {
 			for (const button of Array.from(document.querySelectorAll<HTMLElement>(".modal-container .modal-close-button, .modal-container .modal-header-button"))) button.click();
 		});
@@ -290,7 +294,7 @@ describe("Lecture Companion in Obsidian", function () {
 			plugin.refreshViews();
 		}, note);
 		await browser.executeObsidianCommand("lecture-companion:show-waiting");
-		await (await browser.$("details.lc-queue .lc-queue-row")).waitForDisplayed({ timeout: 10_000, timeoutMsg: "the list did not unfold during the recording" });
+		await browser.$("details.lc-queue .lc-queue-row").waitForDisplayed({ timeout: 10_000, timeoutMsg: "the list did not unfold during the recording" });
 		const shown = (): Promise<{ box: boolean; line: boolean; transcript: boolean; status: string }> =>
 			browser.execute(() => {
 				// Shown, and not covered by another element of the panel at its centre.
@@ -331,7 +335,7 @@ describe("Lecture Companion in Obsidian", function () {
 
 	it("greys out Summarize and Open note until the course and date have a lecture note, and hides Ask without Local Vault Agent", async function () {
 		await browser.executeObsidianCommand("lecture-companion:open-panel");
-		await (await browser.$(".lc-toolbar button.lc-summarize")).waitForExist({ timeout: 10_000 });
+		await browser.$(".lc-toolbar button.lc-summarize").waitForExist({ timeout: 10_000 });
 		// Read from the page, nothing is clicked: the setup checklist may be open over the panel.
 		const greyed = (): Promise<boolean[]> =>
 			browser.execute(() => ["lc-summarize", "lc-open-note"].map((cls) => document.querySelector(`.lc-toolbar button.${cls}`)?.getAttribute("aria-disabled") === "true"));
@@ -486,7 +490,7 @@ describe("Lecture Companion in Obsidian", function () {
 			await app.workspace.getLeaf(true).openFile(file);
 		});
 		await browser.executeObsidianCommand("lecture-companion:import-note");
-		const modal = await browser.$(".modal .lc-import-form");
+		const modal = browser.$(".modal .lc-import-form");
 		await modal.waitForExist({ timeout: 10_000 });
 		await browser.execute(() => {
 			const form = document.querySelector(".modal .lc-import-form");
@@ -500,7 +504,7 @@ describe("Lecture Companion in Obsidian", function () {
 			if (slides) slides.value = "off";
 			if (summarize) summarize.checked = false;
 		});
-		await (await browser.$("//div[contains(@class,'modal')]//button[text()='Import']")).click();
+		await browser.$("//div[contains(@class,'modal')]//button[text()='Import']").click();
 		await browser.waitUntil(() => exists("Courses/Algorithms/2026-11-02.md"), { timeout: 20_000 });
 		const note = await read("Courses/Algorithms/2026-11-02.md");
 		expect(note).toContain("Hash tables map keys to buckets");

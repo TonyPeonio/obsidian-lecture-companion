@@ -17,3 +17,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      # What Obsidian's community site finds in a release is shown on the plugin's page, warnings
+      # included, and an error there fails the release: here it fails before there is one.
+      - run: npx eslint . --max-warnings 0
+      - run: npx tsc -p e2e/tsconfig.json --noEmit

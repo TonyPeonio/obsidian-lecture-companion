@@ -28,8 +28,9 @@ type WithPlugins = { plugins: { plugins: Record<string, Plugin | undefined> }; c
 async function useLanguage(code: string): Promise<void> {
 	await browser.execute((language) => {
 		(window as unknown as { beforeReload?: boolean }).beforeReload = true;
-		if (language === "en") localStorage.removeItem("language");
-		else localStorage.setItem("language", language);
+		// Obsidian's own setting, the same for every vault: not something the plugin stores.
+		if (language === "en") window.localStorage.removeItem("language");
+		else window.localStorage.setItem("language", language);
 		location.reload();
 	}, code);
 	await browser.waitUntil(
@@ -61,7 +62,7 @@ async function closeModals(): Promise<void> {
 
 /** What stands in the first element that matches `selector`, and what of it does not fit. */
 async function look(selector: string): Promise<{ texts: string[]; cut: string[] }> {
-	await (await browser.$(selector)).waitForDisplayed({ timeout: 10_000 });
+	await browser.$(selector).waitForDisplayed({ timeout: 10_000 });
 	await browser.pause(400);
 	return browser.execute((sel) => {
 		const root = document.querySelector<HTMLElement>(sel)!;
@@ -148,11 +149,11 @@ describe("Lecture Companion in Obsidian's language", function () {
 			expect(idle).toContain(words["panel.recordShort"]);
 			expect(idle).toContain(words["panel.transcriptPlaceholder"]);
 			// Without a course the menu's entries ask for one.
-			await (await browser.$(".lc-root .lc-course")).setValue("Algo");
-			await (await browser.$(".lc-root button[aria-haspopup='menu']")).click();
+			await browser.$(".lc-root .lc-course").setValue("Algo");
+			await browser.$(".lc-root button[aria-haspopup='menu']").click();
 			await fits(".menu", "menu");
 			// A menu wants the mouse, not a click made by a script.
-			await (await browser.$(`//div[contains(@class, 'menu-item') and contains(., "${words["panel.captions"]}")]`)).click();
+			await browser.$(`//div[contains(@class, 'menu-item') and contains(., "${words["panel.captions"]}")]`).click();
 			const captions = await fits(".modal", "captions");
 			expect(captions).toContain(words["captions.go"]);
 			await closeModals();

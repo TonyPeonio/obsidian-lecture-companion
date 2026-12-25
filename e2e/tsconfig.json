@@ -7,5 +7,5 @@
 		"skipLibCheck": true,
 		"types": ["@wdio/globals/types", "@wdio/mocha-framework", "wdio-obsidian-service"]
 	},
-	"include": ["specs/**/*.ts", "../wdio.conf.mts"]
+	"include": ["specs/**/*.ts", "slow/**/*.ts", "../wdio.conf.mts"]
 }

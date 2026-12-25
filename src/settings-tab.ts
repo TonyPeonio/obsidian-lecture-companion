@@ -59,13 +59,13 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 	/** Re-evaluates which rows are visible (a dropdown changed what applies). */
 	private refreshRows(): void {
 		if (requireApiVersion("1.13.0")) this.refreshDomState();
-		else this.display();
+		else this.draw();
 	}
 
 	/** Re-renders everything (new data to show, e.g. after loading courses). */
 	private rerender(): void {
 		if (requireApiVersion("1.13.0")) this.update();
-		else this.display();
+		else this.draw();
 	}
 
 	/** Whether a row is on the page: what it depends on applies, and it is not one of the hidden few-people-need-it rows. */
@@ -100,6 +100,10 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 
 	/** For Obsidian before 1.13 (and as the declarative API's fallback). */
 	display(): void {
+		this.draw();
+	}
+
+	private draw(): void {
 		const { containerEl } = this;
 		containerEl.empty();
 		for (const sec of this.sections()) {
@@ -118,7 +122,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 	// ------------------------------------------------------------- helpers
 
 	private text(key: StringKey, opts: { placeholder?: string; trim?: boolean; fallback?: string; after?: () => void } = {}): (st: Setting) => void {
-		return (st) =>
+		return (st) => {
 			st.addText((c) =>
 				c.setPlaceholder(opts.placeholder ?? "").setValue(this.s[key]).onChange(async (v) => {
 					const value = opts.trim === false ? v : v.trim();
@@ -127,10 +131,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					opts.after?.();
 				}),
 			);
+		};
 	}
 
 	private area(key: StringKey, placeholder = "", after?: () => void): (st: Setting) => void {
-		return (st) =>
+		return (st) => {
 			st.addTextArea((c) =>
 				c.setPlaceholder(placeholder).setValue(this.s[key]).onChange(async (v) => {
 					this.s[key] = v;
@@ -138,10 +143,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					after?.();
 				}),
 			);
+		};
 	}
 
 	private toggle(key: BoolKey, after?: (v: boolean) => void | Promise<void>): (st: Setting) => void {
-		return (st) =>
+		return (st) => {
 			st.addToggle((c) =>
 				c.setValue(this.s[key]).onChange(async (v) => {
 					this.s[key] = v;
@@ -149,10 +155,11 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					await after?.(v);
 				}),
 			);
+		};
 	}
 
 	private number(key: NumberKey, min: number, after?: () => void): (st: Setting) => void {
-		return (st) =>
+		return (st) => {
 			st.addText((c) => {
 				c.inputEl.type = "number";
 				c.inputEl.min = String(min);
@@ -163,6 +170,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					after?.();
 				});
 			});
+		};
 	}
 
 	private result(st: Setting): HTMLElement {

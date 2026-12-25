@@ -31,9 +31,12 @@
   "author": "Tony Peonio",
   "license": "MIT",
   "devDependencies": {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.13",
     "@types/mocha": "^10.0.10",
     "@types/node": "^24.19.2",
     "@wdio/cli": "^9.32.0",
+    "@wdio/globals": "^9.31.3",
     "@wdio/local-runner": "^9.32.0",
     "@wdio/mocha-framework": "^9.32.0",
     "@wdio/spec-reporter": "^9.32.0",

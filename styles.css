@@ -229,7 +229,8 @@
 	width: 1px;
 	height: 1px;
 	overflow: hidden;
-	clip-path: inset(50%);
+	opacity: 0;
+	pointer-events: none;
 	white-space: nowrap;
 }
 
@@ -515,8 +516,7 @@
 .lc-timestamp {
 	cursor: pointer;
 	color: var(--text-accent);
-	text-decoration: underline dotted;
-	text-underline-offset: 2px;
+	border-bottom: 1px dotted currentcolor;
 }
 
 .lc-timestamp:hover {

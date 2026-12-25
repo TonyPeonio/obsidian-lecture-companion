@@ -15,14 +15,11 @@ type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
 
 async function shot(name: string): Promise<void> {
 	mkdirSync(SHOTS, { recursive: true });
-	// What Obsidian or the test vault's repairs announce is not part of the picture. A rule, not a
-	// style on the element: a notice that comes later makes a container of its own.
-	await browser.execute(() => {
-		const rule = document.createElement("style");
-		rule.textContent = ".notice-container { display: none !important; }";
-		document.head.append(rule);
-	});
 	await browser.pause(400); // fonts and transitions
+	// What Obsidian or the test vault's repairs announce is not part of the picture.
+	await browser.execute(() => {
+		for (const notice of Array.from(document.querySelectorAll(".notice"))) notice.remove();
+	});
 	await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
 }
 
@@ -41,7 +38,7 @@ async function openPanel(): Promise<void> {
 		settings.summarizeOnStop = false;
 	});
 	await browser.executeObsidianCommand("lecture-companion:open-panel");
-	await (await browser.$(".lc-root .lc-course")).waitForDisplayed({ timeout: 10_000 });
+	await browser.$(".lc-root .lc-course").waitForDisplayed({ timeout: 10_000 });
 	await closeModals();
 }
 
@@ -53,19 +50,19 @@ describe("Lecture Companion for the first time", function () {
 
 	it("offers the sample and two ways to set it up, and the key dialog switches nothing before the key is checked", async function () {
 		await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].openSetup());
-		const ways = await browser.$(".lc-setup-modal .lc-setup-ways");
+		const ways = browser.$(".lc-setup-modal .lc-setup-ways");
 		await ways.waitForDisplayed({ timeout: 10_000 });
 		expect(await browser.$$(".lc-setup-modal .lc-setup-way").length).toBe(2);
 		// Nothing is installed on this machine: the one button that gets it all is offered (and not pressed).
-		const here = await ways.$("//button[contains(., 'Set it up for me')]");
+		const here = ways.$("//button[contains(., 'Set it up for me')]");
 		await here.waitForDisplayed({ timeout: 15_000 });
 		await shot("setup");
 
-		await (await ways.$("//button[contains(., 'Set up with a key')]")).click();
-		const hosted = await browser.$(".lc-hosted-modal");
+		await ways.$("//button[contains(., 'Set up with a key')]").click();
+		const hosted = browser.$(".lc-hosted-modal");
 		await hosted.waitForDisplayed({ timeout: 10_000 });
-		expect(await (await hosted.$(".modal-button-container .mod-cta")).isEnabled()).toBe(false);
-		expect(await (await hosted.$(".lc-hosted-privacy")).getText()).toContain("api.groq.com");
+		expect(await hosted.$(".modal-button-container .mod-cta").isEnabled()).toBe(false);
+		expect(await hosted.$(".lc-hosted-privacy").getText()).toContain("api.groq.com");
 		await shot("api-key");
 		await closeModals();
 		const provider = await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings.speechProvider);
@@ -85,7 +82,7 @@ describe("Lecture Companion for the first time", function () {
 			fs.closeSync(file);
 			plugin.openSetup();
 		});
-		const select = await browser.$(".lc-setup-modal select#lc-setup-language");
+		const select = browser.$(".lc-setup-modal select#lc-setup-language");
 		await select.waitForDisplayed({ timeout: 10_000 });
 		expect(await select.getValue()).toBe("en");
 		const now = (): Promise<{ set: unknown; told: string; model: unknown }> =>
@@ -115,7 +112,7 @@ describe("Lecture Companion for the first time", function () {
 		await browser.waitUntil(async () => (await dialog()).includes("small.en knows English only, and your lectures are in German."), { timeout: 10_000, timeoutMsg: "the setup does not say that the model is for English" });
 		expect(await now()).toEqual({ set: "de", told: "de", model: "small.en" });
 		await shot("setup-language");
-		await (await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Use small-q8_0']")).click();
+		await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Use small-q8_0']").click();
 		await browser.waitUntil(async () => (await now()).model === "small-q8_0", { timeout: 10_000, timeoutMsg: "the model for all languages was not chosen" });
 		await browser.waitUntil(async () => !(await dialog()).includes("knows English only"), { timeout: 10_000, timeoutMsg: "the note about the model for English stays" });
 
@@ -131,8 +128,8 @@ describe("Lecture Companion for the first time", function () {
 		await closeModals();
 		// The answer is there when the dialog is opened again.
 		await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].openSetup());
-		await (await browser.$("#lc-setup-language")).waitForDisplayed({ timeout: 10_000 });
-		expect(await (await browser.$("#lc-setup-language")).getValue()).toBe("auto");
+		await browser.$("#lc-setup-language").waitForDisplayed({ timeout: 10_000 });
+		expect(await browser.$("#lc-setup-language").getValue()).toBe("auto");
 		await closeModals();
 	});
 
@@ -168,12 +165,12 @@ describe("Lecture Companion for the first time", function () {
 			}, url);
 			const row = (): Promise<string> => browser.execute(() => Array.from(document.querySelectorAll(".lc-setup-modal .lc-setup-row")).map((el) => el.textContent ?? "").find((text) => text.includes("large-v3-turbo is downloaded")) ?? "");
 			await browser.waitUntil(async () => (await row()).includes("Test"), { timeout: 20_000, timeoutMsg: "the model's row has no Test button" });
-			await (await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Test']")).click();
+			await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Test']").click();
 			await browser.waitUntil(async () => (await row()).includes("keeps up with speech on this computer"), { timeout: 20_000, timeoutMsg: "the test's result is not shown" });
 			expect([requests, withLanguage]).toEqual([2, 2]);
 			// For lectures in several languages it is timed as they are transcribed: Whisper finds the language.
 			await browser.executeObsidian(({ app }) => void ((app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings.language = "auto"));
-			await (await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Test']")).click();
+			await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Test']").click();
 			await browser.waitUntil(() => requests === 4, { timeout: 20_000, timeoutMsg: "the model is not tested again" });
 			expect(withLanguage).toBe(2);
 			await browser.waitUntil(async () => (await row()).includes("keeps up with speech on this computer"), { timeout: 20_000, timeoutMsg: "the second test's result is not shown" });
@@ -185,7 +182,7 @@ describe("Lecture Companion for the first time", function () {
 				plugin.openSetup();
 			});
 			await browser.waitUntil(async () => (await row()).includes("too slow here"), { timeout: 20_000, timeoutMsg: "the row does not say that the model is too slow" });
-			const smaller = await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Use small-q8_0']");
+			const smaller = browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Use small-q8_0']");
 			expect(await smaller.getAttribute("class")).toContain("mod-cta");
 			await shot("setup-slow");
 			await smaller.click();
@@ -198,17 +195,17 @@ describe("Lecture Companion for the first time", function () {
 
 	it("makes a lecture note from a transcript pasted through the Import menu, with the video's address", async function () {
 		await openPanel();
-		await (await browser.$(".lc-root .lc-course")).setValue("Algo");
-		await (await browser.$(".lc-root button[aria-haspopup='menu']")).click();
-		const item = await browser.$("//div[contains(@class, 'menu-item') and contains(., 'Captions')]");
+		await browser.$(".lc-root .lc-course").setValue("Algo");
+		await browser.$(".lc-root button[aria-haspopup='menu']").click();
+		const item = browser.$("//div[contains(@class, 'menu-item') and contains(., 'Captions')]");
 		await item.waitForDisplayed({ timeout: 10_000, timeoutMsg: "the Import menu has no entry for captions" });
 		await shot("import-menu");
 		await item.click();
-		const area = await browser.$("textarea.lc-paste-area");
+		const area = browser.$("textarea.lc-paste-area");
 		await area.waitForDisplayed({ timeout: 10_000 });
 		await area.setValue("0:00\nToday is about graphs.\n0:07\nA graph has nodes and edges.\n1:05\nThat is all for today.");
-		await (await browser.$(".modal .lc-url-input")).setValue("https://www.youtube.com/watch?v=abc");
-		await (await browser.$(".modal .modal-button-container .mod-cta")).click();
+		await browser.$(".modal .lc-url-input").setValue("https://www.youtube.com/watch?v=abc");
+		await browser.$(".modal .modal-button-container .mod-cta").click();
 		const note = async (): Promise<string> =>
 			browser.executeObsidian(({ app }) =>
 				Promise.all(
@@ -276,8 +273,8 @@ describe("Lecture Companion for the first time", function () {
 			app.workspace.getMostRecentLeaf()?.view.setEphemeralState({ scroll: line });
 		});
 		await browser.pause(1000);
-		await (await browser.$(".lc-root .lc-transcript")).waitForDisplayed({ timeout: 10_000 });
-		expect(await (await browser.$("//*[contains(@class, 'lc-btn-label') and contains(., 'Stop')]")).isDisplayed()).toBe(true);
+		await browser.$(".lc-root .lc-transcript").waitForDisplayed({ timeout: 10_000 });
+		expect(await browser.$("//*[contains(@class, 'lc-btn-label') and contains(., 'Stop')]").isDisplayed()).toBe(true);
 		await shot("panel");
 	});
 });

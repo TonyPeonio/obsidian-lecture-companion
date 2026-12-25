@@ -50,14 +50,18 @@ describe("a chat model that thinks for minutes", () => {
 				Object.assign(plugin.settings, { setupShown: true, llmProvider: "ollama", ollamaUrl: url, ollamaModel: "slow", flashcards: false });
 				void plugin.createSample();
 			}, `http://127.0.0.1:${(ollama.address() as AddressInfo).port}`);
-			const written = (): Promise<boolean> =>
-				browser.executeObsidian(({ app }) => Promise.all(app.vault.getMarkdownFiles().filter((f) => f.path.includes("Sample course")).map((f) => app.vault.read(f))).then((all) => all.some((text) => text.includes("Patience pays"))));
+			const written = async (): Promise<boolean> =>
+				await browser.executeObsidian(async ({ app }) => {
+					const notes = app.vault.getMarkdownFiles().filter((f) => f.path.includes("Sample course"));
+					const texts = await Promise.all(notes.map((f) => app.vault.read(f)));
+					return texts.some((text) => text.includes("Patience pays"));
+				});
 			await browser.waitUntil(written, { timeout: SILENT_MS + 120_000, interval: 5000, timeoutMsg: "the summary was not written" }).catch((err: Error) => {
 				throw new Error(`${err.message}: ${log.join("; ")}`);
 			});
 			expect(asked).toBe(1);
 		} finally {
-			console.log(`slow chat: ${log.join("; ")}`);
+			console.debug(`slow chat: ${log.join("; ")}`);
 			ollama.closeAllConnections();
 			ollama.close();
 		}
