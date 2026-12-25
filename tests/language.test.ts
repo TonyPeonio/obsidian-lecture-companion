@@ -106,10 +106,13 @@ describe("a lecture in a language that is not recognized by its words", () => {
 	it("is in the language chosen in the setup, also where its words look like another one's", () => {
 		// What it is for: without the answer these are summarized in the wrong language.
 		expect(short.filter(([, text]) => languageOf(text) !== "").map(([name, text]) => `${name}: ${languageOf(text)}`)).toEqual(["Galician: Portuguese", "Macedonian: Bulgarian", "Malay: Indonesian", "Serbian: Bulgarian"]);
-		for (const [name, text] of short) {
-			expect(lectureLanguage(text, name)).toBe(name);
+		for (const [code, paragraphs] of Object.entries(SHORT_LECTURES)) {
+			const text = paragraphs.flat().join(" ");
+			// Serbian in the script that the transcript is in.
+			const name = code === "sr" ? "Serbian (Cyrillic script)" : code === "sr-Latn" ? "Serbian (Latin script)" : nameOf(code);
+			expect(lectureLanguage(text, nameOf(code))).toBe(name);
 			const pieces = text.split(/(?<=\s)/);
-			for (let i = 0; i + 45 <= pieces.length; i += 5) expect(lectureLanguage(pieces.slice(i, i + 45).join(""), name)).toBe(name);
+			for (let i = 0; i + 45 <= pieces.length; i += 5) expect(lectureLanguage(pieces.slice(i, i + 45).join(""), nameOf(code))).toBe(name);
 		}
 	});
 

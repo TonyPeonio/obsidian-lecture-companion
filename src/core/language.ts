@@ -120,5 +120,7 @@ export const NOT_RECOGNIZED: Readonly<Record<string, readonly string[]>> = {
 export function lectureLanguage(text: string, chosen = ""): string {
 	const found = languageOf(text);
 	const takenFor = NOT_RECOGNIZED[chosen];
-	return takenFor && (found === "" || takenFor.includes(found)) ? chosen : found;
+	if (!takenFor || (found !== "" && !takenFor.includes(found))) return found;
+	// Written in both scripts: told only "Serbian", qwen3.5:4b and gemma4:e4b answered a Cyrillic transcript in Latin letters.
+	return chosen === "Serbian" ? `Serbian (${count(text, /\p{Script=Cyrillic}/gu) > count(text, /\p{Script=Latin}/gu) ? "Cyrillic" : "Latin"} script)` : chosen;
 }
