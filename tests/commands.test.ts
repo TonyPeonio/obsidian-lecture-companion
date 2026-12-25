@@ -59,6 +59,23 @@ describe("the command palette", () => {
 	});
 });
 
+describe("when Obsidian only asks what can be done", () => {
+	it("no command does anything yet", async () => {
+		const app = await startPlugin({ files: { [NOTE]: lectureOnDisk({ transcript: LONG_TRANSCRIPT, summary: "Sorting." }), "Old/notes.md": "# Lecture 2026-03-01\n\nSome words." } });
+		await app.panel();
+		const before = JSON.stringify(app.paths().map((p) => [p, p.endsWith(".md") ? app.read(p) : ""]));
+		for (const path of [NOTE, "Old/notes.md"]) {
+			app.open(path);
+			for (const id of app.commandIds()) app.offers(id);
+			await tick(50);
+		}
+		expect(app.modals).toEqual([]);
+		expect(app.notices()).toBe("");
+		expect(app.plugin.session.status).toBe("idle");
+		expect(JSON.stringify(app.paths().map((p) => [p, p.endsWith(".md") ? app.read(p) : ""]))).toBe(before);
+	});
+});
+
 describe("Import this note as a lecture", () => {
 	const notes = "# Sorting\nBubble sort swaps neighbours.\n- [ ] read chapter 3\n";
 
@@ -304,6 +321,25 @@ describe("what the chat model writes", () => {
 		expect(section(md, "Summary")).toContain("Two ways of sorting.");
 		expect(section(md, "Transcript")).toBe(LONG_TRANSCRIPT);
 		expect(section(md, "My notes")).toBe("My own words.");
+	});
+
+	it("a lecture's deadlines go to the course's list once: what the student deleted there stays away", async () => {
+		const homework = "- Homework 3 is due on Friday [01:10]";
+		const summary = (...deadlines: string[]): string => `### In one sentence\nTwo ways of sorting.\n\n### Announcements and deadlines\n${deadlines.join("\n")}`;
+		haveOllama(summary(homework, "- The exam is on 20 March [04:55]"));
+		const again = await startPlugin({ files: { [NOTE]: lectureOnDisk({ transcript: LONG_TRANSCRIPT, summary: summary(homework) }) } });
+		again.open(NOTE);
+		await again.command("summarize-lecture-note");
+		await until("the deadline", () => again.has("Courses/Bio/Bio.md") && again.read("Courses/Bio/Bio.md").includes("20 March"));
+		expect(again.read("Courses/Bio/Bio.md")).not.toContain("Homework 3");
+		expect(section(again.read(NOTE), "Summary")).toContain("Homework 3");
+		again.unload();
+		// For a lecture that had no summary yet both are new.
+		const first = await startPlugin({ files: { [NOTE]: lectureOnDisk({ transcript: LONG_TRANSCRIPT }) } });
+		first.open(NOTE);
+		await first.command("summarize-lecture-note");
+		await until("the deadlines", () => first.has("Courses/Bio/Bio.md") && first.read("Courses/Bio/Bio.md").includes("20 March"));
+		expect(first.read("Courses/Bio/Bio.md")).toMatch(/- \[ \] .*Homework 3/);
 	});
 
 	it("Summarize says why it could not", async () => {
