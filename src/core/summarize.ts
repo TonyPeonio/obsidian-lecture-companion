@@ -1,5 +1,5 @@
 import { citeFromTranscript } from "./cite";
-import { languageOf } from "./language";
+import { lectureLanguage } from "./language";
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { formatTimestamp, sectionBody } from "./notes";
@@ -38,6 +38,8 @@ export interface SummaryInput {
 	kind?: "lecture" | "meeting";
 	/** Write the summary in this language (empty: the lecture's language). */
 	language?: string;
+	/** The language that speech recognition is set to, by its English name: for lectures whose words do not tell theirs. */
+	spoken?: string;
 }
 
 /**
@@ -48,7 +50,7 @@ export interface SummaryInput {
 function summaryLanguage(input: SummaryInput): string {
 	const set = input.language?.trim();
 	if (set) return set;
-	const spoken = languageOf(input.transcript);
+	const spoken = lectureLanguage(input.transcript, input.spoken);
 	return spoken === "English" ? "" : spoken;
 }
 

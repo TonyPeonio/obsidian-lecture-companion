@@ -201,6 +201,20 @@ describe("summary language", () => {
 		expect(user({ ...base, transcript: english })).toBe(`Course: Biology\nDate: d\n\n## Transcript\n\n${english}`);
 	});
 
+	it("names the language chosen in the setup where the words do not tell, in every request", () => {
+		const said = "**[0:00]** Добро утро на сите. Денес ќе зборуваме за фотосинтезата, односно за процесот со кој растенијата ја користат светлината за да произведат шеќер. Хлоропластите се многу мали, но тие се најважниот дел, бидејќи сѐ се случува таму. Што се случува кога нема вода?";
+		const input: SummaryInput = { ...base, transcript: said, spoken: "Macedonian" };
+		const part = { text: "**[9:00]** ATP.", fromSec: 540, toSec: 540, slideText: "" };
+		for (const text of [system(input), buildPartMessages(input, part, 1, 2)[0]?.content ?? "", buildMergeMessages(input, [part, part], ["- a", "- b"])[0]?.content ?? ""]) {
+			expect(text).toContain("Write your whole answer in Macedonian");
+			expect(text).not.toContain("Bulgarian");
+		}
+		expect(user(input)).toContain("Write your answer in Macedonian, from the first line on.");
+		// Not for what is recognized, and the Summary language still wins.
+		expect(system({ ...base, spoken: "Macedonian" })).toContain("Write your whole answer in German");
+		expect(system({ ...input, language: "English" })).not.toContain("Macedonian");
+	});
+
 	it("lets the setting win, and the student's own instructions", () => {
 		expect(system({ ...base, language: "English" })).toContain("Write your whole answer in English");
 		expect(system({ ...base, language: "English" })).not.toContain("German");

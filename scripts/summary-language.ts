@@ -15,7 +15,9 @@ import { type ChatMessage, OllamaClient } from "../src/core/ollama";
 import { judgeNotes } from "../src/core/sectioned";
 import { summarizeLectureDetailed, type SummaryInput } from "../src/core/summarize";
 import { DEFAULT_SETTINGS } from "../src/settings";
+import { SPEECH_LANGUAGES } from "../src/core/whisper/languages";
 import { type Lecture, LECTURES } from "./lectures";
+import { SHORT_LECTURES } from "./lectures-short";
 import { patientFetch } from "./patient-fetch";
 
 interface Case {
@@ -30,6 +32,8 @@ interface Case {
 	cards?: boolean;
 	/** The request says nothing about the language but "in the language of the lecture", as before 0.11.2. */
 	unnamed?: boolean;
+	/** The plugin is not told which language was chosen in the setup, as before 0.11.4. */
+	unanswered?: boolean;
 	/** Print the last answer as the model wrote it. */
 	raw?: boolean;
 	english?: boolean;
@@ -38,6 +42,7 @@ interface Case {
 const CASES: Record<string, Case> = {
 	plain: { cards: true },
 	before: { unnamed: true },
+	unanswered: { unanswered: true },
 	/** Fifty minutes: the instruction is far from the end of what the model reads. */
 	long: { times: 17, cards: true },
 	/** Too long for the window: read in parts. */
@@ -74,6 +79,17 @@ const count = (text: string, re: RegExp): number => (text.match(re) ?? []).lengt
 const isHeading = (line: string): boolean => /^\s*#{1,6}\s/.test(line);
 const spokenIn = (lines: string[], own: RegExp, other: RegExp): number => lines.filter((l) => count(l, own) > count(l, other)).length;
 
+/** A lecture of either file. What is looked for in the summary of a short one is the lecture's own words. */
+function lectureIn(code: string): Lecture {
+	const long = (LECTURES as Record<string, Lecture>)[code];
+	if (long) return long;
+	const paragraphs = SHORT_LECTURES[code];
+	const language = SPEECH_LANGUAGES[code.split("-")[0] ?? ""];
+	if (!paragraphs || !language) throw new Error(`no lecture in ${code}`);
+	const own = new Set(paragraphs.flat().join(" ").toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []);
+	return { language, terms: [], common: new RegExp(`(?<![\\p{L}\\p{M}])(?:${[...own].join("|")})(?![\\p{L}\\p{M}])`, "giu"), announced: ["4", "12"], paragraphs };
+}
+
 async function main(): Promise<void> {
 	const [model = "", languages = "de", cases = "plain"] = process.argv.slice(2);
 	let asked = "";
@@ -92,15 +108,14 @@ async function main(): Promise<void> {
 	note("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 	const texts: string[] = [];
 	for (const code of languages.split(",")) {
-		const lecture = (LECTURES as Record<string, Lecture>)[code];
-		if (!lecture) throw new Error(`no lecture in ${code}`);
+		const lecture = lectureIn(code);
 		for (const name of cases.split(",")) {
 			const it = CASES[name];
 			if (!it) throw new Error(`no case ${name}`);
 			unnamed = it.unnamed ? lecture.language : "";
 			asked = "";
 			const transcript = transcriptOf(it.noEnd ? lecture.paragraphs.slice(0, -1) : lecture.paragraphs, it.times ?? Math.ceil((it.chars ?? 1) / lecture.paragraphs.flat().join(" ").length));
-			const input: SummaryInput = { course: "BIO 101", date: "2026-12-24", transcript, kind: "lecture", ...it.input };
+			const input: SummaryInput = { course: "BIO 101", date: "2026-12-24", transcript, kind: "lecture", spoken: it.unanswered ? undefined : lecture.language, ...it.input };
 			const cfg = { model, numCtx: it.numCtx ?? DEFAULT_SETTINGS.numCtx, temperature: 0.2, think: false };
 			const start = Date.now();
 			try {

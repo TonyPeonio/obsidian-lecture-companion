@@ -19,6 +19,7 @@ import { requestPrompt } from "./core/vocab";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { serviceNotReady } from "./core/service-errors";
 import { chunkLengths, sendWav, speechUrl } from "./speech";
+import { SPEECH_LANGUAGES, speechCode } from "./core/whisper/languages";
 import { fasterModel, keepsUp, median } from "./core/whisper/speed";
 import type { ChatClient } from "./core/ollama";
 import { t } from "./i18n";
@@ -1106,6 +1107,7 @@ export class LectureSession {
 				slideText: slideText || undefined,
 				extraInstructions: settings.summaryInstructions,
 				language: settings.summaryLanguage,
+				spoken: SPEECH_LANGUAGES[speechCode(settings.language)],
 			},
 			(delta) => {
 				if (background) return;

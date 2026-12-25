@@ -2,7 +2,8 @@
 // and "in the language of the lecture" was not enough: qwen3.5 and gemma4 answered in English in every
 // language that was tried. Told the language by name they write in it (docs/measured.md), so the name
 // is needed. It is read from the words, not taken from the speech settings: those may say "auto", and
-// a transcript can be imported or typed. Pure.
+// a transcript can be imported or typed. Only for the languages that are not recognized by their words
+// the speech settings are asked (`lectureLanguage`). Pure.
 
 /**
  * Frequent short words of languages written with spaces. What related languages share is left out
@@ -77,4 +78,47 @@ export function languageOf(text: string): string {
 	const [best, next] = found;
 	if (!best || best.hits < words.length * MIN_SHARE || best.hits < (next?.hits ?? 0) * MIN_LEAD) return "";
 	return LISTS.some(([language, list]) => language === best.language && new Set(words.filter((w) => list.has(w))).size >= MIN_DIFFERENT) ? best.language : "";
+}
+
+/**
+ * The languages that Whisper writes and that have no list above, each with the ones it can be taken for:
+ * short lectures in Macedonian and in Serbian were read as Bulgarian, in Malay as Indonesian, in Galician
+ * as Portuguese, stretches of one in Afrikaans as Dutch. The others are close relatives of theirs.
+ */
+export const NOT_RECOGNIZED: Readonly<Record<string, readonly string[]>> = {
+	Afrikaans: ["Dutch"],
+	Armenian: [],
+	Azerbaijani: ["Turkish"],
+	Belarusian: ["Russian", "Ukrainian", "Bulgarian"],
+	Bosnian: ["Czech", "Slovak", "Bulgarian"],
+	Croatian: ["Czech", "Slovak"],
+	Estonian: ["Finnish"],
+	Galician: ["Portuguese", "Spanish", "Catalan"],
+	Icelandic: ["Danish", "Norwegian", "Swedish"],
+	Kannada: [],
+	Kazakh: [],
+	Latvian: [],
+	Lithuanian: [],
+	Macedonian: ["Bulgarian", "Russian", "Ukrainian"],
+	Malay: ["Indonesian"],
+	Maori: [],
+	Marathi: ["Hindi"],
+	Nepali: ["Hindi"],
+	Serbian: ["Bulgarian", "Russian", "Ukrainian", "Czech", "Slovak"],
+	Slovenian: ["Czech", "Slovak"],
+	Swahili: [],
+	Tagalog: [],
+	Tamil: [],
+	Welsh: [],
+};
+
+/**
+ * The language a lecture was given in: by its words, or `chosen`, the English name of the language that
+ * speech recognition is set to, where the words cannot tell. A transcript that is clearly in another
+ * language (captions that were imported, notes typed in English) keeps its own.
+ */
+export function lectureLanguage(text: string, chosen = ""): string {
+	const found = languageOf(text);
+	const takenFor = NOT_RECOGNIZED[chosen];
+	return takenFor && (found === "" || takenFor.includes(found)) ? chosen : found;
 }

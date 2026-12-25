@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { LECTURE_SCRIPTS } from "../src/core/bench/scripts";
-import { languageOf } from "../src/core/language";
+import { languageOf, lectureLanguage, NOT_RECOGNIZED } from "../src/core/language";
+import { SPEECH_LANGUAGES } from "../src/core/whisper/languages";
 import { LECTURES, type Lecture } from "../scripts/lectures";
+import { SHORT_LECTURES } from "../scripts/lectures-short";
 
 /** What someone says in a lecture, about fifty words of it: the shortest transcript that is summarized. */
 const SAID: Record<string, string> = {
@@ -86,5 +88,45 @@ describe("the language a lecture was given in", () => {
 		expect(languageOf("Dijkstra, heap, O(E log V), Fibonacci, relax edge, negative cycle. ".repeat(12))).toBe("");
 		const half = `${LECTURES.fr.paragraphs[0]?.join(" ")} ${LECTURES.de.paragraphs[0]?.join(" ")}`;
 		expect(["", "French", "German"]).toContain(languageOf(half));
+	});
+});
+
+describe("a lecture in a language that is not recognized by its words", () => {
+	const nameOf = (code: string): string => SPEECH_LANGUAGES[code.split("-")[0] ?? ""] ?? "";
+	const short = Object.entries(SHORT_LECTURES).map(([code, paragraphs]): [string, string] => [nameOf(code), paragraphs.flat().join(" ")]);
+
+	it("is every one that the setup offers for speech and that has no list of words", () => {
+		const recognized = [...Object.keys(SAID), ...Object.values(LECTURES).map((l) => l.language), "English"];
+		const others = Object.values(SPEECH_LANGUAGES).filter((name) => !recognized.includes(name));
+		expect(Object.keys(NOT_RECOGNIZED).sort()).toEqual(others.sort());
+		expect([...new Set(short.map(([name]) => name))].sort()).toEqual(others);
+		for (const takenFor of Object.values(NOT_RECOGNIZED)) for (const name of takenFor) expect(recognized).toContain(name);
+	});
+
+	it("is in the language chosen in the setup, also where its words look like another one's", () => {
+		// What it is for: without the answer these are summarized in the wrong language.
+		expect(short.filter(([, text]) => languageOf(text) !== "").map(([name, text]) => `${name}: ${languageOf(text)}`)).toEqual(["Galician: Portuguese", "Macedonian: Bulgarian", "Malay: Indonesian", "Serbian: Bulgarian"]);
+		for (const [name, text] of short) {
+			expect(lectureLanguage(text, name)).toBe(name);
+			const pieces = text.split(/(?<=\s)/);
+			for (let i = 0; i + 45 <= pieces.length; i += 5) expect(lectureLanguage(pieces.slice(i, i + 45).join(""), name)).toBe(name);
+		}
+	});
+
+	it("is not looked for in a transcript that is in another language", () => {
+		const english = Object.values(LECTURE_SCRIPTS)[0]?.paragraphs.flatMap((p) => p.say).join(" ") ?? "";
+		const german = LECTURES.de.paragraphs.flat().join(" ");
+		for (const name of Object.keys(NOT_RECOGNIZED)) {
+			expect(lectureLanguage(english, name)).toBe("English");
+			expect(lectureLanguage(german, name)).toBe("German");
+		}
+	});
+
+	it("changes nothing for the languages that are recognized", () => {
+		expect(lectureLanguage(SAID.Bulgarian ?? "", "Bulgarian")).toBe("Bulgarian");
+		expect(lectureLanguage(SAID.Czech ?? "", "German")).toBe("Czech");
+		expect(lectureLanguage(SAID.Czech ?? "")).toBe("Czech");
+		expect(lectureLanguage("Dijkstra, heap, Fibonacci. ".repeat(20), "German")).toBe("");
+		expect(lectureLanguage("Dijkstra, heap, Fibonacci. ".repeat(20), "English")).toBe("");
 	});
 });
