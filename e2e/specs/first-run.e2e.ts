@@ -73,7 +73,7 @@ describe("Lecture Companion for the first time", function () {
 	});
 
 	it("asks for the language of the lectures first, tells Whisper, and does not leave it with a model for English", async function () {
-		type Speech = Plugin & { modelsDir: string; serverConfigSync(): { language: string } };
+		type Speech = Plugin & { modelsDir: string; serverConfigSync(): { language: string }; recordSpeed(model: string, sec: number): void; whisperSpeeds: Record<string, number> };
 		await browser.executeObsidian(({ app }) => {
 			const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Speech;
 			plugin.settings.whisperModel = "small.en";
@@ -119,8 +119,15 @@ describe("Lecture Companion for the first time", function () {
 		await browser.waitUntil(async () => (await now()).model === "small-q8_0", { timeout: 10_000, timeoutMsg: "the model for all languages was not chosen" });
 		await browser.waitUntil(async () => !(await dialog()).includes("knows English only"), { timeout: 10_000, timeoutMsg: "the note about the model for English stays" });
 
+		// Recognizing the language takes longer: what was timed with one language does not count for several.
+		const speeds = (): Promise<string[]> => browser.executeObsidian(({ app }) => Object.keys(((app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Speech).whisperSpeeds));
+		await browser.executeObsidian(({ app }) => ((app as unknown as WithPlugins).plugins.plugins["lecture-companion"] as unknown as Speech).recordSpeed("small-q8_0", 5));
+		await select.selectByAttribute("value", "fr");
+		await browser.waitUntil(async () => (await now()).set === "fr", { timeout: 10_000, timeoutMsg: "French was not chosen" });
+		expect(await speeds()).toEqual(["small-q8_0"]);
 		await select.selectByAttribute("value", "auto");
 		await browser.waitUntil(async () => (await now()).set === "auto", { timeout: 10_000, timeoutMsg: "several languages were not chosen" });
+		expect(await speeds()).toEqual([]);
 		await closeModals();
 		// The answer is there when the dialog is opened again.
 		await browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].openSetup());
@@ -132,9 +139,12 @@ describe("Lecture Companion for the first time", function () {
 	it("tests the model from the checklist, and offers a smaller one when it is too slow here", async function () {
 		// Stands in for whisper-server: the plugin's own request goes to it.
 		let requests = 0;
+		let withLanguage = 0;
 		const whisper = createServer((req, res) => {
-			req.resume().on("end", () => {
+			const body: Buffer[] = [];
+			req.on("data", (part: Buffer) => body.push(part)).on("end", () => {
 				requests++;
+				if (Buffer.concat(body).includes('name="language"')) withLanguage++;
 				res.setHeader("Access-Control-Allow-Origin", "*");
 				res.setHeader("Content-Type", "application/json");
 				res.end(JSON.stringify({ text: "", segments: [] }));
@@ -160,7 +170,13 @@ describe("Lecture Companion for the first time", function () {
 			await browser.waitUntil(async () => (await row()).includes("Test"), { timeout: 20_000, timeoutMsg: "the model's row has no Test button" });
 			await (await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Test']")).click();
 			await browser.waitUntil(async () => (await row()).includes("keeps up with speech on this computer"), { timeout: 20_000, timeoutMsg: "the test's result is not shown" });
-			expect(requests).toBe(2);
+			expect([requests, withLanguage]).toEqual([2, 2]);
+			// For lectures in several languages it is timed as they are transcribed: Whisper finds the language.
+			await browser.executeObsidian(({ app }) => void ((app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings.language = "auto"));
+			await (await browser.$("//div[contains(@class, 'lc-setup-modal')]//button[text()='Test']")).click();
+			await browser.waitUntil(() => requests === 4, { timeout: 20_000, timeoutMsg: "the model is not tested again" });
+			expect(withLanguage).toBe(2);
+			await browser.waitUntil(async () => (await row()).includes("keeps up with speech on this computer"), { timeout: 20_000, timeoutMsg: "the second test's result is not shown" });
 			await closeModals();
 
 			await browser.executeObsidian(({ app }) => {

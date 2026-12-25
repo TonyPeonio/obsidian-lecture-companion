@@ -173,7 +173,7 @@ export const EN = {
 	"setup.language": "Which language are your lectures in?",
 	"setup.languageDesc": "Speech is written down in this language, on this computer or by a service. You can change it here at any time.",
 	"setup.languageSeveral": "Several languages",
-	"setup.languageSeveralDesc": "Whisper recognizes the language of each stretch of speech, and can get it wrong. If your lectures are all in one language, choose that one.",
+	"setup.languageSeveralDesc": "Whisper recognizes the language of each stretch of speech, which takes it longer. If your lectures are all in one language, choose that one.",
 	"setup.languageInterface": "Obsidian is in {language}. If your lectures are too, choose it here: until then, speech is taken for English.",
 	"setup.recommended": "Recommended for this computer",
 	"setup.checking": "Checking…",

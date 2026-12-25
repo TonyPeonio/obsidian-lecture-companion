@@ -159,6 +159,8 @@ export class SetupModal extends Modal {
 		explain();
 		select.addEventListener("change", () => {
 			answered = true;
+			// With several languages every request takes longer: what was timed before says nothing now.
+			if ((speechCode(s.language) === SEVERAL_LANGUAGES) !== (select.value === SEVERAL_LANGUAGES)) this.plugin.vault.speeds().write({});
 			s.language = select.value;
 			explain();
 			// A Whisper that is running is started again with the language at the next request.

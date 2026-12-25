@@ -1,7 +1,7 @@
 // Installing whisper.cpp and downloading models, shared by the settings tab and the setup checklist.
 
 import { type App, Modal } from "obsidian";
-import { forEveryLanguage, knowsLanguage } from "./core/whisper/languages";
+import { forEveryLanguage, knowsLanguage, SEVERAL_LANGUAGES, speechCode } from "./core/whisper/languages";
 import { downloadModel, findModel, formatBytes, isModelInstalled, modelUrl, type ModelEntry } from "./core/whisper/models";
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { hasOllama, LocalSetup } from "./core/local-setup";
@@ -79,7 +79,8 @@ export async function testWhisper(plugin: LectureCompanionPlugin): Promise<numbe
 	// Twice, because the first request also warms the model up; not when that would take a minute.
 	for (let i = 0; i < 2 && (i === 0 || best < 30); i++) {
 		const began = performance.now();
-		await sendWav(plugin, url, clip, { language: "en" });
+		// As in a lecture: with a language to recognize, a request takes 1.5 to 1.9 times as long (docs/measured.md).
+		await sendWav(plugin, url, clip, { language: speechCode(plugin.settings.language) === SEVERAL_LANGUAGES ? undefined : "en" });
 		best = Math.min(best, (performance.now() - began) / 1000);
 	}
 	plugin.server.touch();
