@@ -705,6 +705,10 @@
 	margin-bottom: var(--size-4-3);
 }
 
+.lc-setup-modal .modal-content:focus {
+	outline: none;
+}
+
 .lc-setup-language > .dropdown {
 	max-width: 100%;
 }

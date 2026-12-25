@@ -118,6 +118,10 @@ export class SetupModal extends Modal {
 		this.stopListening = this.plugin.localSetup.subscribe(() => this.showProgress());
 		this.showProgress();
 		void this.refresh();
+		// Obsidian gives the keyboard to the first control, which is the list of languages: a letter or an
+		// arrow key, pressed to scroll, would choose another one. Tab still goes there first.
+		c.tabIndex = -1;
+		window.setTimeout(() => c.focus({ preventScroll: true }), 0);
 	}
 
 	onClose(): void {

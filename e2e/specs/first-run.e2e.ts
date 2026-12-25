@@ -106,6 +106,11 @@ describe("Lecture Companion for the first time", function () {
 		// Not focused either: a letter typed by accident would choose another language.
 		expect(place).toEqual({ first: true, fits: true, focused: false });
 
+		await browser.keys("ArrowDown");
+		expect((await now()).set).toBe("en");
+		await browser.keys("Tab");
+		expect(await select.isFocused()).toBe(true);
+
 		await select.selectByAttribute("value", "de");
 		await browser.waitUntil(async () => (await dialog()).includes("small.en knows English only, and your lectures are in German."), { timeout: 10_000, timeoutMsg: "the setup does not say that the model is for English" });
 		expect(await now()).toEqual({ set: "de", told: "de", model: "small.en" });
