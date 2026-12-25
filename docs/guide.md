@@ -668,7 +668,15 @@ recognizes the language by the frequent words of the transcript and names it in 
 happens on your computer. It knows Arabic, Bulgarian, Catalan, Chinese (simplified and traditional),
 Czech, Danish, Dutch, English, Finnish, French, German, Greek, Hebrew, Hindi, Hungarian, Indonesian,
 Italian, Japanese, Korean, Norwegian, Persian, Polish, Portuguese, Romanian, Russian, Slovak, Spanish,
-Swedish, Thai, Turkish, Ukrainian, Urdu and Vietnamese. For another language, or a lecture held in two,
+Swedish, Thai, Turkish, Ukrainian, Urdu and Vietnamese.
+
+It cannot tell the other 24 languages of the [setup's question](install.md#the-language-of-your-lectures) by
+their words: Afrikaans, Armenian, Azerbaijani, Belarusian, Bosnian, Croatian, Estonian, Galician, Icelandic,
+Kannada, Kazakh, Latvian, Lithuanian, Macedonian, Malay, Maori, Marathi, Nepali, Serbian, Slovenian, Swahili,
+Tagalog, Tamil and Welsh. For these, the summary is in the language you chose there (Serbian in the script
+of the transcript, except from Gemma), unless the transcript is clearly in another one, such as captions in English.
+
+For any other language, a lecture held in two, or one of the 24 with **Several languages** chosen in the setup,
 write the language into **Summary language**. Whether a chat model writes a language well is
 another matter; the larger ones do better.
 

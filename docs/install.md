@@ -23,6 +23,9 @@ until you change it. For lectures in more than one language there is **Several l
 then recognizes the language of each stretch of speech. You can change the answer at any time, in the
 checklist or in the settings (*Language*, where it is a code such as `de`, or `auto` for several).
 
+Summaries follow the language of the transcript. For the languages the plugin
+[cannot tell by their words](guide.md#the-language-of-a-summary), such as Croatian, they use your answer here.
+
 The Whisper models whose name ends in `.en` know English only. If you use one and choose another
 language, the checklist offers a model that knows it.
 

@@ -269,3 +269,26 @@ What this does not say: these are clear synthetic voices without noise, one for 
 each recording. A lecture hall, an accent, or a change of language in the middle of a sentence is harder, for
 *Several languages* above all. That whisper.cpp takes the codes of all 57 languages the setup offers was
 checked; how well it writes the other 48 (without English) was not.
+
+## Summaries in the languages the plugin does not recognize (0.11.4)
+
+The setup offers 24 languages for speech that the plugin cannot tell by the words of a transcript. A short lecture
+in each of them (`scripts/lectures-short.ts`, about a hundred words, Serbian in both scripts) was summarized by the
+same four chat models with the same workflow, with and without the language chosen in the setup:
+
+| | Mostly in English | Lines in English |
+|---|---|---|
+| Without it (until 0.11.3) | 75 of 93 summaries | 1,151 of 1,591 |
+| With it (0.11.4) | 0 of 100 summaries | 2 of 1,790 |
+
+- The words of four of the lectures were taken for another language: Macedonian and Cyrillic Serbian for Bulgarian,
+  Malay for Indonesian, Galician for Portuguese. For these the setup's answer now counts for more than the words.
+- The request has the language's own name too, "Icelandic (íslenska)". With the English name alone, `qwen3.5:4b` wrote
+  three of four Icelandic summaries wholly or half in English, and `qwen3.5:2b` two of four each in Latvian and Swahili.
+  With both names all twelve were right.
+- A lecture in Cyrillic Serbian got a Cyrillic summary from `qwen3.5:2b` and `qwen3.5:4b` (eight of eight), but
+  `gemma4:e4b-it-qat` answered in Latin letters every time, whatever it was told.
+
+What this does not say: how good the summaries are. The lectures were written for this test by a language
+model and not checked by native speakers, the lines were counted, and only some summaries were read. The small
+models make more mistakes here than in the larger languages.
