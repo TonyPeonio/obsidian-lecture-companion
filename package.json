@@ -1,6 +1,6 @@
 {
   "name": "lecture-companion",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Record lectures and watch the transcript appear live, then get a summary with clickable timestamps, matched slides, deadlines and flashcards. Runs fully on your computer, or with your own API key.",
   "main": "main.js",
   "private": true,
