@@ -219,6 +219,25 @@ describe("Rename a course, of a name no folder can have", () => {
 		expect(app.saved().courseAliases).toBe("8 = Intro CS\n5 = Intro CS\n7 = Intro CS");
 	});
 
+	it("leaves an ordinary name to this year's course when last year's is renamed", async () => {
+		haveCanvas([{ id: 2, name: "Biology", code: "BIO", decks: [] }]);
+		const app = await startPlugin({ files: { "Courses/Biology/2026-03-02.md": lectureOnDisk({ course: "Biology" }) }, settings: { ...CANVAS, courseAliases: "1 = Biology" } });
+		await app.plugin.renameCourse("Biology", "Biology 2025");
+		expect(app.saved().courseAliases).toBe("1 = Biology 2025");
+		expect(app.plugin.courseNames()).toEqual(expect.arrayContaining(["Biology", "Biology 2025"]));
+	});
+
+	it("renames a course in the folder Untitled while a note of another one is summarized", async () => {
+		const app = await startPlugin({ files: { "Courses/Untitled/2026-03-02.md": lectureOnDisk({ course: "Untitled" }) } });
+		// So it is for a summary of an open note: busy, and of no course.
+		app.plugin.session.status = "summarizing";
+		expect(app.plugin.session.isBusy).toBe(true);
+		expect(app.plugin.session.course).toBe("");
+		await app.plugin.renameCourse("Untitled", "Physics");
+		expect(app.paths()).toEqual(["Courses/Physics/2026-03-02.md"]);
+		expect(app.plugin.session.status).toBe("summarizing");
+	});
+
 	it("while another course is recorded, is done", async () => {
 		haveWhisper();
 		const app = await startPlugin({ files, settings: { summarizeOnStop: false } });

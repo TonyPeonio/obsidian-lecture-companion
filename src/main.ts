@@ -1321,7 +1321,8 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (!from || !to) throw new Error("Both names are needed.");
 		if (safeFileName(to) !== to.replace(/\s+/g, " ")) throw new Error(`"${to}" has characters a file name cannot hold (\\ / : * ? " < > | # ^ [ ]).`);
 		// By folder: that is what moves, whichever of its names the recording was started with.
-		const recordedThere = () => safeFileName(this.session.course).toLowerCase() === safeFileName(from).toLowerCase();
+		// (A summary of an open note has no course, and safeFileName makes "untitled" of none.)
+		const recordedThere = () => !!this.session.course && safeFileName(this.session.course).toLowerCase() === safeFileName(from).toLowerCase();
 		if (this.session.isBusy && recordedThere()) throw new Error("Stop the recording of this course first.");
 		await this.waitForLinkIndex();
 		await this.moveCourseNotesIntoFolders();
@@ -1352,7 +1353,9 @@ export default class LectureCompanionPlugin extends Plugin {
 		// would file lectures under Canvas's own title again.
 		if (this.lms().configured && this.courses.length === 0) await this.refreshCourses().catch(() => undefined);
 		const canvasCourse = this.canvasCourseFor(from);
-		const filedThere = this.courses.filter((c) => vaultCourseName(this.settings, c).toLowerCase() === from.toLowerCase());
+		// Only for a name no folder can have: with any other, renaming the "Biology" of last year, which has
+		// an alias, leaves the name to the "Biology" that the site has this year.
+		const filedThere = safeFileName(from) === from ? [] : this.courses.filter((c) => vaultCourseName(this.settings, c).toLowerCase() === from.toLowerCase());
 		const aliased = renameCourseInSettings(this.settings, from, to);
 		if (!aliased && canvasCourse) setCourseAlias(this.settings, canvasCourse, to);
 		// An alias of another course can have had the same name; this one's own is still the old one then.
