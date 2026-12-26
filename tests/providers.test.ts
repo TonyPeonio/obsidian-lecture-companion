@@ -105,6 +105,18 @@ describe("Moodle client", () => {
 		expect(seen[1]?.url).toBe("https://m.test/webservice/rest/server.php?wstoken=tok&wsfunction=core_enrol_get_users_courses&moodlewsrestformat=json&userid=3");
 	});
 
+	// So that this year's course is told from last year's of the same name.
+	it("a course has the day it began, when the site has one", async () => {
+		const { client } = fakeMoodle({
+			core_webservice_get_site_info: { userid: 3, fullname: "Ada" },
+			core_enrol_get_users_courses: [
+				{ id: 5, fullname: "Biology", shortname: "B1", visible: 1, startdate: Date.parse("2026-08-31T06:00:00Z") / 1000 },
+				{ id: 6, fullname: "Chemistry", shortname: "C1", visible: 1, startdate: 0 },
+			],
+		});
+		expect((await client.listCourses()).map((c) => c.began)).toEqual(["2026-08-31", undefined]);
+	});
+
 	it("lists slide files from resources and folders, newest first, within the window", () => {
 		const files = moodleFiles(CONTENTS);
 		expect(files.map((f) => [f.id, f.displayName, f.moduleName, f.linkText])).toEqual([

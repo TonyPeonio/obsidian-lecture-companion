@@ -44,6 +44,19 @@ describe("CanvasClient", () => {
 		]);
 	});
 
+	// So that this year's course is told from last year's of the same name.
+	it.each([
+		["its start", { start_at: "2026-08-31T06:00:00Z", term: { name: "Fall", start_at: "2026-08-01T00:00:00Z" }, created_at: "2026-06-01T09:00:00Z" }, "2026-08-31"],
+		["its term's start", { start_at: null, term: { name: "Fall", start_at: "2026-08-01T00:00:00Z" }, created_at: "2026-06-01T09:00:00Z" }, "2026-08-01"],
+		["the day it was made", { start_at: null, term: { name: "Fall", start_at: null }, created_at: "2026-06-01T09:00:00Z" }, "2026-06-01"],
+		["the day it was made, when a term without end began long before", { term: { name: "Default", start_at: "2010-01-01T00:00:00Z" }, created_at: "2026-06-01T09:00:00Z" }, "2026-06-01"],
+		["nothing", { start_at: "soon", created_at: 12 }, undefined],
+	])("a course began on %s", async (_what, dates, began) => {
+		const { client, routes } = fakeCanvas();
+		routes.set("/api/v1/courses?enrollment_state=active&include%5B%5D=term&include%5B%5D=teachers&per_page=50", { body: [{ id: 1, name: "CS101", ...dates }] });
+		expect((await client.listCourses())[0]?.began).toBe(began);
+	});
+
 	it("merges Files and Module items, filters by date and type, newest first", async () => {
 		const { client, routes } = fakeCanvas();
 		const files = "/api/v1/courses/1/files?sort=updated_at&order=desc&per_page=50&content_types%5B%5D=application%2Fpdf&content_types%5B%5D=application%2Fvnd.openxmlformats-officedocument.presentationml.presentation&content_types%5B%5D=application%2Fvnd.ms-powerpoint";

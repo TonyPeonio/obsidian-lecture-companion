@@ -83,7 +83,7 @@ export class MoodleClient implements CourseFilesProvider {
 		const now = Date.now() / 1000;
 		return (Array.isArray(rows) ? rows : [])
 			.filter((c) => c.visible !== 0 && !(Number(c.enddate) > 0 && Number(c.enddate) < now - 30 * 86400))
-			.map((c) => ({ id: Number(c.id), name: str(c.fullname) || str(c.shortname) || str(c.id), courseCode: typeof c.shortname === "string" ? c.shortname : "" }));
+			.map((c) => ({ id: Number(c.id), name: str(c.fullname) || str(c.shortname) || str(c.id), courseCode: typeof c.shortname === "string" ? c.shortname : "", ...(Number(c.startdate) > 0 ? { began: new Date(Number(c.startdate) * 1000).toISOString().slice(0, 10) } : {}) }));
 	}
 
 	/** PDF and PowerPoint files in the course's resources and folders, newest first. */

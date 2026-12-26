@@ -77,6 +77,10 @@ export interface LectureCompanionSettings {
 	/** Append the lecture-note conventions to Local Vault Agent's AGENT.md when it exists. */
 	agentBridge: boolean;
 	// Meetings
+	/** `old name = name now` of renamed courses, one per line: another course can have the old name now (see `noteSetFor`). */
+	formerCourseNames: string;
+	/** `name now = name before` of last year's courses, one per line: the site's course with a similar name is this year's. */
+	pastCourses: string;
 	/** Meeting series (work, club, 1:1s), one name per line: never looked up in Canvas, filed under `meetingFolder`, summarized as meetings. */
 	meetings: string;
 	meetingFolder: string;
@@ -193,6 +197,8 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	manualCourses: "",
 	agentBridge: true,
 	meetings: "",
+	formerCourseNames: "",
+	pastCourses: "",
 	meetingFolder: "Meetings",
 	courseNotesInFolders: false,
 	courseLinksRepaired: false,
@@ -293,6 +299,31 @@ export function withCourseNotesAt(text: string, now: (path: string) => string): 
 			const [entry] = parseCourseNotes(line);
 			const path = entry && now(entry.path);
 			return !entry || path === entry.path ? line : `${line.slice(0, line.indexOf("=")).trim()} = ${path}`;
+		})
+		.join("\n");
+}
+
+/** The `course = note` lines, with the course `to` in those that `isTheirs` picks by their key (lower case) and path. Other lines stay as they are, and so do the ones that `stays` picks: they get the new line after them. */
+export function withCourseNotesOf(text: string, to: string, isTheirs: (key: string, path: string) => boolean, stays: (key: string) => boolean = () => false): string {
+	return mapLines(text, (line) => {
+		const [entry] = parseCourseNotes(line);
+		if (!entry || !isTheirs(entry.key, entry.path)) return null;
+		const renamed = `${to} = ${line.slice(line.indexOf("=") + 1).trim()}`;
+		return stays(entry.key) ? `${line}\n${renamed}` : renamed;
+	});
+}
+
+/** Renames in a setting with one entry per line. `fn` gives the renamed line, or null for a line of another course. No line is there twice. */
+function mapLines(text: string, fn: (line: string) => string | null): string {
+	const renamed = new Set<string>();
+	return text
+		.split("\n")
+		.flatMap((line) => {
+			const now = fn(line);
+			if (now === null) return [line];
+			if (renamed.has(now)) return [];
+			renamed.add(now);
+			return [now];
 		})
 		.join("\n");
 }
@@ -430,20 +461,6 @@ export function renameCourseInSettings(settings: LectureCompanionSettings, oldNa
 	const isOld = (name: string) => from.has(name.trim().toLowerCase());
 	const to = newName.trim();
 	let aliased = false;
-	/** `fn` gives the renamed line, or null for a line of another course. */
-	const mapLines = (text: string, fn: (line: string) => string | null) => {
-		const renamed = new Set<string>();
-		return text
-			.split("\n")
-			.flatMap((line) => {
-				const now = fn(line);
-				if (now === null) return [line];
-				if (renamed.has(now)) return [];
-				renamed.add(now);
-				return [now];
-			})
-			.join("\n");
-	};
 	settings.courseAliases = mapLines(settings.courseAliases, (line) => {
 		const idx = line.indexOf("=");
 		if (idx <= 0 || !isOld(line.slice(idx + 1))) return null;

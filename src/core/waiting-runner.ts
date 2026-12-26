@@ -497,10 +497,11 @@ export class WaitingRunner {
 		return this.list().some((e) => sameLecture(e, target) && e.owed.transcript);
 	}
 
-	/** A course was renamed: its lectures on the list carry the new name. */
-	renameCourse(from: string, to: string): void {
+	/** A course was renamed: its lectures on the list carry the new name. With `isIn`, just those in the notes it picks. */
+	renameCourse(from: string, to: string, isIn: (path: string) => boolean = () => true): void {
 		const list = this.list();
-		if (list.some((e) => e.course.toLowerCase() === from.toLowerCase())) this.save(list.map((e) => (e.course.toLowerCase() === from.toLowerCase() ? { ...e, course: to } : e)));
+		const isIts = (e: WaitingEntry) => e.course.toLowerCase() === from.toLowerCase() && isIn(e.path);
+		if (list.some(isIts)) this.save(list.map((e) => (isIts(e) ? { ...e, course: to } : e)));
 	}
 
 	/** A note or folder was renamed or moved: the entries follow. */

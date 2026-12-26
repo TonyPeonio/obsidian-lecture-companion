@@ -85,7 +85,7 @@ describe("the settings in data.json", () => {
 			canvasUrl: "", canvasToken: "", lookbackDays: 1, slideMatching: "ask", convertPptxToPdf: true, keepPptx: false, courseAliases: "", hiddenCourses: "",
 			courseFolder: "Courses", courseNotes: "", dateHeading: "## {{date}}", autoPullDaily: false, lastCanvasPull: "",
 			ollamaUrl: "http://localhost:11434", ollamaModel: "qwen3.5:9b", summarizeOnStop: true, numCtx: 32768, thinking: "off", summaryInstructions: "", flashcards: false,
-			noteMode: "per-lecture", manualCourses: "", agentBridge: true, meetings: "", meetingFolder: "Meetings", courseNotesInFolders: false, courseLinksRepaired: false,
+			noteMode: "per-lecture", manualCourses: "", agentBridge: true, formerCourseNames: "", pastCourses: "", meetings: "", meetingFolder: "Meetings", courseNotesInFolders: false, courseLinksRepaired: false,
 			whisperVocabulary: true, vocabularyExtra: "", alignSlides: true, readOwnSlides: true, detectQuestions: true, catchUpMinutes: 5,
 			classReminders: true, classRemindersCanvas: true, classSchedule: "", reminderLeadMinutes: 2, lms: "none", moodleUrl: "", moodleToken: "",
 			llmProvider: "ollama", openaiUrl: "http://localhost:1234", openaiModel: "", openaiKey: "", summaryLanguage: "", translateLanguage: "English", setupShown: false,

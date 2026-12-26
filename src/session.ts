@@ -331,7 +331,7 @@ export class LectureSession {
 					whisperError = err instanceof Error ? err : new Error(String(err));
 				}
 			}
-			await this.plugin.learnCourseAlias(name);
+			await this.plugin.learnCourseAlias(name, date);
 			this.target = await this.plugin.ensureLectureNote(name, date);
 			this.settle();
 			// The journal has one slot. An entry that is still in it is a recording whose saving on
@@ -811,7 +811,7 @@ export class LectureSession {
 			await this.plugin.startServer();
 			// Unloaded while Whisper was started: no note is written by a plugin that is gone.
 			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
-			await this.plugin.learnCourseAlias(name);
+			await this.plugin.learnCourseAlias(name, date);
 			this.target = await this.plugin.ensureLectureNote(name, date);
 			// Or while the note was made: nothing is written into it.
 			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
@@ -887,7 +887,7 @@ export class LectureSession {
 		this.awaitTarget();
 		this.plugin.waiting?.interrupt();
 		try {
-			await this.plugin.learnCourseAlias(name);
+			await this.plugin.learnCourseAlias(name, date);
 			this.target = await this.plugin.ensureLectureNote(name, date);
 			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is imported.");
 			this.settle();

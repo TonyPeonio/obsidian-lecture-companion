@@ -92,6 +92,8 @@ const NOT_IN_THE_TAB: Partial<Record<Key, string>> = {
 	courseNotesInFolders: "set by a one-time move",
 	courseLinksRepaired: "set by a one-time repair",
 	lastCanvasPull: "set by a pull",
+	formerCourseNames: "set by a rename",
+	pastCourses: "set by a rename",
 };
 
 /** Two sections have a "Model". */

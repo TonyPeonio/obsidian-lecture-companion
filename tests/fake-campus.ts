@@ -22,6 +22,8 @@ export interface CourseOnSite {
 	name: string;
 	code?: string;
 	decks?: Deck[];
+	/** The day it began (YYYY-MM-DD). */
+	began?: string;
 }
 
 const PDF = "application/pdf";
@@ -56,7 +58,7 @@ export function haveCanvas(courses: CourseOnSite[]): void {
 		if (headers.Authorization !== "Bearer test-token") return { status: 401, json: { errors: [{ message: "Invalid access token." }] } };
 		if (/\/users\/self/.test(url)) return { json: { id: 1, name: "Sam" } };
 		if (/\/calendar_events/.test(url)) return { json: [] };
-		if (/\/courses\?/.test(url)) return { json: courses.map((c) => ({ id: c.id, name: c.name, course_code: c.code ?? c.name })) };
+		if (/\/courses\?/.test(url)) return { json: courses.map((c) => ({ id: c.id, name: c.name, course_code: c.code ?? c.name, ...(c.began ? { created_at: "2025-01-10T09:00:00Z", start_at: `${c.began}T06:00:00Z` } : {}) })) };
 		if (/\/files\?/.test(url)) return { json: (course(url)?.decks ?? []).map(file) };
 		if (/\/modules\?/.test(url)) {
 			const decks = course(url)?.decks ?? [];
@@ -79,7 +81,7 @@ export function haveMoodle(courses: CourseOnSite[]): void {
 		const q = new URL(url).searchParams;
 		if (q.get("wstoken") !== "test-token") return { json: { exception: "moodle_exception", errorcode: "invalidtoken", message: "Invalid token" } };
 		if (q.get("wsfunction") === "core_webservice_get_site_info") return { json: { userid: 7, fullname: "Sam" } };
-		if (q.get("wsfunction") === "core_enrol_get_users_courses") return { json: courses.map((c) => ({ id: c.id, fullname: c.name, shortname: c.code ?? c.name, visible: 1 })) };
+		if (q.get("wsfunction") === "core_enrol_get_users_courses") return { json: courses.map((c) => ({ id: c.id, fullname: c.name, shortname: c.code ?? c.name, visible: 1, ...(c.began ? { startdate: Date.parse(c.began) / 1000 } : {}) })) };
 		const course = courses.find((c) => String(c.id) === q.get("courseid"));
 		return {
 			json: (course?.decks ?? []).map((d) => ({

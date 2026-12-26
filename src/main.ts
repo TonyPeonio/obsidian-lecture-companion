@@ -56,6 +56,7 @@ import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, describeBattery, isSummaryPlaceholder, type BatterySource } from "./core/battery";
 import { lectureCount, lectureLabel, type WaitingEntry } from "./core/waiting";
 import { WaitingRunner, type StepContext } from "./core/waiting-runner";
+import { afterLongBreak, lectureDateOf } from "./core/years";
 import { waitingGates, type WaitingGates } from "./core/waiting-gates";
 import { ChatOwner } from "./core/chat-owner";
 import { AgentChatGate } from "./core/agent-activity";
@@ -63,7 +64,7 @@ import { ActivityFeed, FileReads, readActivity } from "./core/lc-activity";
 import { captureBegins, captureRunning } from "./core/play-target";
 import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
-import { migrateSettings, addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, parseCourseNotes, renameCourseInSettings, withCourseNotesAt, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
+import { migrateSettings, parseKeyValueLines, withCourseNotesOf, addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, parseCourseNotes, renameCourseInSettings, withCourseNotesAt, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
 import { LectureCompanionSettingTab } from "./settings-tab";
 import { VaultIO, type NoteTarget } from "./vault";
 import { LectureView, VIEW_TYPE } from "./view";
@@ -114,6 +115,8 @@ export default class LectureCompanionPlugin extends Plugin {
 	private activityFeed?: ActivityFeed;
 	/** The recording inbox; while it reads a file for a transcription, `activity().recording` is true. */
 	private inbox?: RecordingInbox;
+	/** The new name (lower case) of a course whose rename is going on, or has failed half-way. */
+	private halfRenamed = "";
 	/** The panel's links and audio files on their way to a transcription; while one is, `activity().recording` is true. */
 	readonly fileReads = new FileReads(() => this.activityChanged());
 	/**
@@ -325,7 +328,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				const folder = active ? this.courseOfPath(active.path) : "";
 				new RenameCourseModal(this.app, this, folder ? this.courseInFolder(folder) : "", (from, to) => {
 					this.renameCourse(from, to).then(
-						(r) => new Notice(`Renamed "${from}" to "${to}": ${r.moved ? "folder and course note moved, " : ""}${r.notes} note${r.notes === 1 ? "" : "s"} updated${r.attachments ? `, ${r.attachments} recording${r.attachments === 1 ? "" : "s"} renamed` : ""}.${r.skipped.length ? ` Could not read or update ${r.skipped.length === 1 ? "this file; check it for links to the old names" : "these files; check them for links to the old names"}: ${r.skipped.join(", ")}.` : ""}`, r.skipped.length ? 20_000 : 8000),
+						(r) => new Notice(`Renamed "${from}" to "${to}": ${r.moved ? "folder and course note moved, " : ""}${r.notes} note${r.notes === 1 ? "" : "s"} updated${r.attachments ? `, ${r.attachments} recording${r.attachments === 1 ? "" : "s"} renamed` : ""}.${r.stays ? ` "${r.stays}" is still the name of the course that your course site has now: it starts long after the last lecture here. If it is the same course, rename "${from}" to "${to}" once more, before its next lecture or slides.` : ""}${r.skipped.length ? ` Could not read or update ${r.skipped.length === 1 ? "this file; check it for links to the old names" : "these files; check them for links to the old names"}: ${r.skipped.join(", ")}.` : ""}`, r.skipped.length ? 20_000 : r.stays ? 14_000 : 8000),
 						(err: Error) => new Notice(`Rename failed: ${err.message}`, 10_000),
 					);
 				}).open();
@@ -1349,9 +1352,10 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * folder's name instead of the course's full one is renamed as well, whichever of them is given
 	 * (see {@link fullNameIn}). A note that is set for the course ("Course note overrides") stays its
 	 * note, also when it moves with the folder. `skipped` names the notes (or recordings) that could
-	 * not be read, renamed or rewritten while the recordings were renamed.
+	 * not be read, renamed or rewritten while the recordings were renamed. `stays` is the name that
+	 * this year's course of the site keeps, when it was last year's course that was renamed.
 	 */
-	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number; skipped: string[] }> {
+	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number; skipped: string[]; stays?: string }> {
 		const from = fromName.trim();
 		const to = toName.trim();
 		if (!from || !to) throw new Error("Both names are needed.");
@@ -1379,7 +1383,20 @@ export default class LectureCompanionPlugin extends Plugin {
 		const inWork = this.waiting?.working ?? [];
 		if (inWork.some(({ entry }) => isOld(entry.course)) || this.waiting?.isWorkingUnder(oldDir)) throw new Error("A lecture of this course is being finished in the background right now. Try again in a moment.");
 		const folder = this.app.vault.getAbstractFileByPath(oldDir);
-		if (oldDir.toLowerCase() !== newDir.toLowerCase() && this.app.vault.getAbstractFileByPath(newDir)) throw new Error(`${newDir} already exists.`);
+		const isNew = (name: string) => name.toLowerCase() === to.toLowerCase();
+		const lineOf = (name: string) => courseNoteOverride(this.settings, { name });
+		// This year's course gets the name that last year's has now: they are one course after all. But not when
+		// each of them has a note, and not when the rename of last year's is only done again since it failed.
+		const past = parseKeyValueLines(this.settings.pastCourses);
+		const kept = past.find((line) => isNew(line.key))?.value ?? "";
+		// (Its longer name at the site is given instead: "Fall 2026 Biology".)
+		const keptAtSite = this.canvasCourseFor(kept);
+		const isGiven = [from, folderName].some((name) => name.toLowerCase() === kept.toLowerCase());
+		const isSiteName = !isGiven && !!keptAtSite && isOld(vaultCourseName(this.settings, keptAtSite));
+		const isOfLastYears = isSiteName || isGiven;
+		const joins = isOfLastYears && !folder && this.halfRenamed !== to.toLowerCase() && names.every((name) => (lineOf(name) ?? lineOf(to)) === (lineOf(to) ?? lineOf(name)));
+		if (!joins && oldDir.toLowerCase() !== newDir.toLowerCase() && this.app.vault.getAbstractFileByPath(newDir)) throw new Error(`${newDir} already exists.${isOfLastYears && folder ? ` To make them one course, move everything in ${oldDir} there, delete the empty folder and try again.` : ""}`);
+		if (joins && isSiteName) return this.renameCourse(kept, to);
 		// Every note this rename may change is copied first: the course notes, the notes that link them,
 		// and the notes that refer to a recording that will be renamed (by the link index or by their text).
 		const backedUp = new Set<string>();
@@ -1395,21 +1412,74 @@ export default class LectureCompanionPlugin extends Plugin {
 		}
 		// Settings first, so isMeeting/folderFor/vault names follow the new name from here on.
 		const vaultName = (c: CanvasCourse) => vaultCourseName(this.settings, c);
-		const canvasCourse = this.courses.find((c) => isOld(vaultName(c))) ?? this.canvasCourseFor(from);
+		const inFolder = this.lecturesUnder(oldDir);
+		// The name that last year's course got can resemble the one that this year's has at the site.
+		const similar = this.canvasCourseFor(from);
+		const last = [...inFolder, ...this.lecturesIn(names.flatMap((name) => lineOf(name) ?? []))].sort().at(-1);
+		const found = similar && last && this.isAddedLate(from, last, similar) ? undefined : similar;
+		const hasOldName = (c: CanvasCourse) => isOld(vaultName(c)) || (c === found && (isOld(c.courseCode) || names.some((name) => c.name.toLowerCase().includes(name.toLowerCase()))));
+		const ofName = this.allCourses.filter((c) => hasOldName(c) && !isNew(vaultName(c)));
+		// This year's courses of the same name: they began a long break after the last lecture of the one that
+		// is renamed. They keep the name, and all that the settings have for it but last year's note.
+		// Lectures of this year in the folder, or in one note with last year's: that is one course that goes on.
+		// But each of the two can have a note, one set by the name and one by what the site has.
+		const today = toISODate();
+		const given = parseKeyValueLines(this.settings.formerCourseNames);
+		// The name can be free since another course was renamed, and what the site has for both can still lead to that one's note.
+		const other = given.find((line) => isOld(line.key) && !isNew(line.value))?.value;
+		const isOther = (c: CanvasCourse) => vaultName(c).toLowerCase() === other?.toLowerCase();
+		const isOthers = (c: CanvasCourse, note: string) => {
+			if (!other || isOther(c) || note === this.noteSetFor(from, today)) return false;
+			// Not when that one's lectures had all ended before the first one in this note.
+			const isLater = (this.lecturesUnder(`${root}/${safeFileName(other)}`).at(-1) ?? "9") < (this.lecturesIn([note])[0] ?? "");
+			return note === (lineOf(other) ?? (isLater ? undefined : note));
+		};
+		// (And this rename may be done again, since the folder could not be moved.)
+		const setNotes = [...names, ...(isOfLastYears && !joins ? [to] : [])].flatMap((name) => lineOf(name) ?? []);
+		for (const c of ofName) {
+			const note = courseNoteOverride(this.settings, c);
+			if (note && !isOthers(c, note)) setNotes.push(note);
+		}
+		const inNotes = setNotes.map((path) => this.lecturesIn([path]));
+		const isOver = (lectures: string[], c: CanvasCourse) => afterLongBreak(lectures.at(-1), c.began);
+		const isAnother = (c: CanvasCourse) => (inFolder.length > 0 ? isOver(inFolder, c) : inNotes.some((l) => isOver(l, c))) && inNotes.every((l) => isOver(l, c) || !afterLongBreak(l[0], c.began));
+		const thisYears = joins || isOld(to) ? [] : ofName.filter((c) => !isOther(c) && isAnother(c)).map((course) => ({ course, name: vaultName(course) }));
+		// The renamed one can still go on, when the site has the next one long before it begins.
+		const goesOn = [inFolder, ...inNotes].some((l) => thisYears.some(({ course }) => isOver(l, course)) && !afterLongBreak(l.at(-1), today));
+		const isThisYears = (course?: CanvasCourse) => thisYears.some((c) => c.course === course);
+		const canvasCourse = this.courses.find((c) => isOld(vaultName(c)) && !isThisYears(c)) ?? (isThisYears(found) ? undefined : found);
 		// Not for an ordinary name: renaming the "Biology" of last year, which has an alias, leaves the name
 		// to the "Biology" that the site has this year.
-		const filedThere = full || folderName !== from ? this.courses.filter((c) => isOld(vaultName(c))) : [];
-		const isNew = (name: string) => name.toLowerCase() === to.toLowerCase();
+		const filedThere = full || folderName !== from ? this.courses.filter((c) => isOld(vaultName(c)) && !isThisYears(c)) : [];
 		const siteNotes = this.allCourses.map((course) => ({ course, note: courseNoteOverride(this.settings, course), hadName: isNew(vaultName(course)) }));
 		// Another course can have the new name already: at the site, in a line of the "Course note overrides",
 		// or as a folder in other letter case (then the move fails where the computer takes both for one). A
 		// meeting can have it, too.
 		const meetingOfName = this.isMeeting(to);
-		const lineOfName = courseNoteOverride(this.settings, { name: to });
+		const lineOfName = lineOf(to);
 		const folderOfName = this.vault.coursesInFolder(root).some((n) => isNew(n) && this.app.vault.getAbstractFileByPath(`${root}/${n}`) instanceof TFolder);
 		const hasOtherNote = (note: string) => !isOld(to) && (meetingOfName || folderOfName || (lineOfName ?? note) !== note || siteNotes.some((c) => c.hadName && c.note !== note));
+		const itsNote = canvasCourse && courseNoteOverride(this.settings, canvasCourse);
+		const othersNote = itsNote && isOthers(canvasCourse, itsNote) ? itsNote : undefined;
+		const { classSchedule, courseNotes, vocabularyExtra } = this.settings;
 		const aliased = renameCourseInSettings(this.settings, names, to);
-		if (!aliased && canvasCourse) setCourseAlias(this.settings, canvasCourse, to);
+		if (thisYears.length > 0) {
+			for (const { course, name } of thisYears) if (vaultName(course) !== name) setCourseAlias(this.settings, course, name);
+			// A course that is over has no classes. Its words are those of this year's, too.
+			if (!goesOn) this.settings.classSchedule = classSchedule;
+			const words = vocabularyExtra.split("\n");
+			this.settings.vocabularyExtra = [...words, ...this.settings.vocabularyExtra.split("\n").filter((line) => !words.includes(line))].join("\n");
+			// Last year's note can also be set for what the site has for this year's: the same name or code, or
+			// the number. A note that is not made yet, or has a lecture of this year, was set for this year's.
+			const siteNames = thisYears.flatMap(({ course }) => [String(course.id), course.name.toLowerCase(), course.courseCode.toLowerCase()]);
+			this.settings.courseNotes = withCourseNotesOf(courseNotes, to, (key, path) => {
+				if (!isOld(key) && !siteNames.includes(key)) return false;
+				if (path.toLowerCase().startsWith(`${oldDir}/`.toLowerCase())) return true;
+				const held = this.lecturesIn([path]);
+				return thisYears.some(({ course }) => isOver(held, course)) || (isOld(key) && held.length === 0 && !!this.vault.file(path));
+			}, (key) => goesOn && !isOld(key));
+		}
+		if ((!aliased || thisYears.length > 0) && canvasCourse) setCourseAlias(this.settings, canvasCourse, to);
 		// An alias of another course can have had the same name; this one's own is still the old one then.
 		for (const c of filedThere) if (vaultName(c) !== to) setCourseAlias(this.settings, c, to);
 		// A course of the site is found in the "Course note overrides" by the site's id, name or code. Where
@@ -1427,6 +1497,28 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (courseNoteOverride({ ...this.settings, courseNotes }, course) === note) this.settings.courseNotes = courseNotes;
 			}
 		}
+		// The two are one course now, with the note that this year's has, or else last year's.
+		const noteOfBoth = joins ? lineOf(to) : undefined;
+		for (const c of noteOfBoth ? this.allCourses.filter((c) => isNew(vaultName(c)) && !courseNoteOverride(this.settings, c)) : []) this.settings.courseNotes = `${c.id} = ${noteOfBoth}\n${this.settings.courseNotes}`;
+		if (canvasCourse) {
+			const note = courseNoteOverride(this.settings, canvasCourse);
+			// Last year's would use this year's note, by what the site has for both.
+			if (note && !lineOf(to) && thisYears.some(({ course }) => courseNoteOverride(this.settings, course) === note)) this.settings.courseNotes += `\n${to} = ${newDir}/${safeFileName(to)}.md`;
+			// And here this year's would use last year's, whose rename was an ordinary one: the site had no other course then.
+			if (other && othersNote) {
+				this.settings.courseNotes = withCourseNotesOf(this.settings.courseNotes, other, (key, path) => path === othersNote && [canvasCourse.name, canvasCourse.courseCode].some((name) => name.toLowerCase() === key));
+				past.push({ key: other.toLowerCase(), value: to });
+				if (lineOf(to)) this.settings.courseNotes = `${canvasCourse.id} = ${lineOf(to)}\n${this.settings.courseNotes}`;
+			}
+		}
+		const before = past.find((line) => isOld(line.key))?.value ?? (thisYears.length > 0 ? folderName : "");
+		// The old names are free now, or this year's. (Joined, they are one more name of the course.)
+		const freed = joins || (thisYears.length > 0 && !goesOn) ? [] : names.map((name) => ({ key: name.toLowerCase(), value: to }));
+		// (Without the names of a course that is renamed back.)
+		const asLines = (lines: { key: string; value: string }[]) => lines.filter((line) => line.value && line.key !== line.value.toLowerCase()).map((line) => `${line.key} = ${line.value}`).join("\n");
+		this.settings.pastCourses = asLines([...past.filter((line) => !isOld(line.key) && !isNew(line.key)), { key: to.toLowerCase(), value: before }]);
+		this.settings.formerCourseNames = asLines([...given.filter((line) => !isOld(line.key)).map((line) => (isOld(line.value) ? { ...line, value: to } : line)), ...freed]);
+		this.halfRenamed = to.toLowerCase();
 		for (const name of names) this.reminders.courseRenamed(name, to);
 		await this.saveSettings();
 		let notes = 0;
@@ -1465,11 +1557,32 @@ export default class LectureCompanionPlugin extends Plugin {
 		// Lectures of this course that wait for the battery follow the notes to their new paths. The
 		// rename events did this already where Obsidian sends one per note; this covers the rest.
 		if (folder instanceof TFolder) this.waiting?.rename(oldDir, newDir, to);
-		for (const name of names) this.waiting?.renameCourse(name, to);
+		// (Those of this year's course keep its name.)
+		const setNote = this.noteSetFor(to, today);
+		for (const name of names) this.waiting?.renameCourse(name, to, (path) => thisYears.length === 0 || path === setNote || path.startsWith(`${newDir}/`));
 		const attachments = await this.renameCourseAttachments(from, to, newDir, backedUp);
 		if (recordedThere() && !this.session.isBusy) this.session.reset();
+		this.halfRenamed = "";
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refreshCourses();
-		return { moved: folder instanceof TFolder, notes, attachments: attachments.renamed, skipped: attachments.skipped };
+		return { moved: folder instanceof TFolder, notes, attachments: attachments.renamed, skipped: attachments.skipped, ...(thisYears[0] ? { stays: thisYears[0].name } : {}) };
+	}
+
+	/** The dates of the lectures in the notes of this folder, oldest first. */
+	private lecturesUnder(dir: string): string[] {
+		const folder = this.app.vault.getAbstractFileByPath(dir);
+		return folder instanceof TFolder ? this.lecturesIn(this.notesUnder(folder)) : [];
+	}
+
+	/** The dates of the lectures in these notes, oldest first: a lecture's note has it as its name, a course note in headings. */
+	private lecturesIn(paths: string[]): string[] {
+		return paths
+			.flatMap((path) => {
+				const file = this.vault.file(path);
+				return file ? [file.basename, ...(this.app.metadataCache.getFileCache(file)?.headings ?? []).map((h) => h.heading)] : [];
+			})
+			.map((heading) => lectureDateOf(heading, this.settings.dateHeading))
+			.filter(Boolean)
+			.sort();
 	}
 
 	/**
@@ -1604,9 +1717,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	noteTargetFor(course: string, date: string): NoteTarget {
 		const s = this.settings;
 		if (s.noteMode === "per-course-section") {
-			const canvasCourse = this.canvasCourseFor(course);
-			const override = courseNoteOverride(s, canvasCourse ?? { name: course });
-			return { path: override ?? courseNotePath(this.folderFor(course), course), parentHeading: dateHeading(s.dateHeading, date) };
+			return { path: this.noteSetFor(course, date) ?? courseNotePath(this.folderFor(course), course), parentHeading: dateHeading(s.dateHeading, date) };
 		}
 		return { path: lectureNotePath(this.folderFor(course), course, date) };
 	}
@@ -2319,19 +2430,63 @@ export default class LectureCompanionPlugin extends Plugin {
 		return { converted, errors };
 	}
 
-	/** The Canvas course behind a name typed in the picker or stored in a note (alias first, then fuzzy). */
+	/** The Canvas course behind a name typed in the picker or stored in a note (alias first, then fuzzy, but not for a course that is over). */
 	canvasCourseFor(name: string): CanvasCourse | undefined {
 		const wanted = name.trim().toLowerCase();
 		if (!wanted) return undefined;
-		return this.courses.find((c) => vaultCourseName(this.settings, c).toLowerCase() === wanted) ?? resolveCourse(this.courses, name) ?? undefined;
+		const named = this.courses.find((c) => vaultCourseName(this.settings, c).toLowerCase() === wanted);
+		if (named || this.isPastCourse(name)) return named;
+		return resolveCourse(this.courses, name) ?? undefined;
 	}
 
-	/** Remembers "typed name → Canvas course" so pulls use the same note name the user chose. */
-	async learnCourseAlias(typed: string): Promise<void> {
+	/** Is this the name that last year's course got when it was renamed? */
+	private isPastCourse(name: string): boolean {
+		return parseKeyValueLines(this.settings.pastCourses).some((line) => line.key === name.trim().toLowerCase());
+	}
+
+	/** The note that the "Course note overrides" have for a lecture's course. */
+	private noteSetFor(course: string, date: string): string | undefined {
+		const s = this.settings;
+		const canvasCourse = this.canvasCourseFor(course);
+		const name = course.trim();
+		const lastYears = this.isPastCourse(name) ? courseNoteOverride(s, { name }) : undefined;
+		if (lastYears) return lastYears;
+		const former = parseKeyValueLines(s.formerCourseNames);
+		// (Only the code can still be that of last year's: the number is this year's, and the name is if it was freed.)
+		const isFree = former.some((line) => line.key === canvasCourse?.name.toLowerCase());
+		const isLate = !!canvasCourse && this.isAddedLate(name, date, canvasCourse);
+		const set = courseNoteOverride(s, isLate ? { name: isFree ? name : canvasCourse.name, courseCode: canvasCourse.courseCode } : (canvasCourse ?? { name: course }));
+		const nameNow = former.find((line) => line.key === name.toLowerCase())?.value;
+		if (!canvasCourse || !set || !nameNow) return set;
+		// A rename has taken this name from a course. Right after it, the name is an old habit or still stands
+		// in the panel; after a long break it is that of a new course, which the site may not have yet.
+		const isRenamed = vaultCourseName(s, canvasCourse).toLowerCase() === nameNow.toLowerCase();
+		const own = courseNoteOverride(s, { id: isRenamed ? undefined : canvasCourse.id, name });
+		if (isRenamed && own) return own;
+		const last = this.lecturesIn([set]).at(-1);
+		// The site can have the new one already, and the line a code that both have.
+		const began = isRenamed ? undefined : canvasCourse.began;
+		if (began && last && last >= began) return set;
+		const theirs = courseNoteOverride(s, { name: nameNow }) ?? courseNoteOverride(s, this.canvasCourseFor(nameNow) ?? { name: nameNow });
+		return afterLongBreak(last, date) && (set === theirs || afterLongBreak(last, began)) ? own : set;
+	}
+
+	/**
+	 * Is this a lecture of last year's course that is added late, under the name it got when it was renamed,
+	 * while the site has only this year's, which that name resembles? It must not count as this year's.
+	 */
+	private isAddedLate(typed: string, date: string, course: CanvasCourse): boolean {
+		const name = typed.trim().toLowerCase();
+		const isNameNow = parseKeyValueLines(this.settings.formerCourseNames).some((line) => line.value.toLowerCase() === name);
+		return isNameNow && vaultCourseName(this.settings, course).toLowerCase() !== name && afterLongBreak(date, course.began);
+	}
+
+	/** Remembers "typed name → Canvas course" so pulls use the same note name the user chose. `date` is that of the lecture. */
+	async learnCourseAlias(typed: string, date: string): Promise<void> {
 		if (!this.lms().configured || this.isMeeting(typed)) return;
 		if (this.courses.length === 0) await this.refreshCourses().catch(() => undefined);
 		const course = this.canvasCourseFor(typed);
-		if (course && addCourseAlias(this.settings, course, typed)) await this.saveSettings();
+		if (course && !this.isAddedLate(typed, date, course) && addCourseAlias(this.settings, course, typed)) await this.saveSettings();
 	}
 
 	/** Called by the session after the transcript is written and before the summary. */
@@ -2493,7 +2648,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			new Notice(t("slides.meeting", { name: course }), 8000);
 			return;
 		}
-		await this.learnCourseAlias(course);
+		await this.learnCourseAlias(course, date);
 		const canvasCourse = this.canvasCourseFor(course);
 		if (!canvasCourse) {
 			new Notice(t("slides.noCourse", { site: this.lmsName(), course }), 10_000);

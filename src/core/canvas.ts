@@ -10,6 +10,8 @@ export interface CanvasCourse {
 	name: string;
 	courseCode: string;
 	term?: string;
+	/** The day it began (YYYY-MM-DD), when the site says so. */
+	began?: string;
 	/** Teacher display names, when Canvas lists them (used for the whisper vocabulary). */
 	teachers?: string[];
 }
@@ -134,6 +136,7 @@ export class CanvasClient implements CourseFilesProvider {
 				name: String(c.name),
 				courseCode: typeof c.course_code === "string" ? c.course_code : "",
 				term: typeof (c.term as Json | undefined)?.name === "string" ? String((c.term as Json).name) : undefined,
+				...beganOn(c),
 				...(Array.isArray(c.teachers) ? { teachers: (c.teachers as Json[]).map((t) => str(t.display_name)).filter(Boolean) } : {}),
 			}));
 	}
@@ -381,6 +384,12 @@ export class CanvasClient implements CourseFilesProvider {
 /** Letters and digits only, so "CSCI578" matches "CSCI-578-A". */
 function squash(s: string): string {
 	return s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/** The day a course began: its start, else its term's, but never before it was made. */
+function beganOn(c: Json): { began?: string } {
+	const days = [c.created_at, c.start_at ?? (c.term as Json | undefined)?.start_at].flatMap((at) => (typeof at === "string" && !Number.isNaN(Date.parse(at)) ? [at.slice(0, 10)] : []));
+	return days.length > 0 ? { began: days.reduce((a, b) => (b > a ? b : a)) } : {};
 }
 
 /** Words that say nothing about which course is meant: terms, years and filler. */

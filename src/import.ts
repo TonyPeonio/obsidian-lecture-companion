@@ -51,7 +51,7 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 	const notes = remaining || (todos.length ? "_Only tasks; see the course TODO list._" : "");
 	if (!notes) throw new Error(t("import.empty"));
 	if (opts.meeting) await plugin.markMeeting(course);
-	await plugin.learnCourseAlias(course);
+	await plugin.learnCourseAlias(course, opts.date);
 	const kind = plugin.noteKind(course);
 
 	const perLecture = plugin.settings.noteMode === "per-lecture";

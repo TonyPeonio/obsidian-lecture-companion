@@ -330,7 +330,10 @@ describe("Rename a course, of a name no folder can have", () => {
 		expect(await starts(app, WEEK1)).toBe("CS 101: Intro");
 		await app.plugin.renameCourse(given, "Intro CS");
 		expect(app.saved()).toMatchObject(after);
-		expect(JSON.stringify(app.saved())).not.toMatch(/CS 101/i);
+		// Only the list of the names that it had before has them.
+		const { formerCourseNames, ...rest } = app.saved();
+		expect(formerCourseNames.split("\n").map((line) => line.split(" = ")[1])).toEqual(["Intro CS", "Intro CS"]);
+		expect(JSON.stringify(rest)).not.toMatch(/CS 101/i);
 		expect(app.paths().filter((path) => /CS 101/i.test(path))).toEqual([]);
 		const now = await courses(app);
 		expect(Object.keys(now)).toHaveLength(1 + Object.keys(more).length);

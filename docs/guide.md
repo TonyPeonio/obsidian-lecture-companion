@@ -58,9 +58,24 @@ to set it up, [Installing](install.md).
   overrides* stays the one its lectures go into, also when it moves with the folder. For this, the
   rename can add a line with the number that the course has at your course site. Check the setting
   after the rename if your course site could not be reached, or if the old or the new name is (or
-  resembles) that of another course, too: when you rename last year's course to make room for this
-  year's, and this year's lectures go into last year's note, remove the line with the number. A
-  course cannot be renamed while it is being recorded.
+  resembles) that of another course, too. A course cannot be renamed while it is being recorded.
+
+  To make room for this year's course, rename last year's of the same name (`Biology` to
+  `Biology 2025`). Do it before this year's first lecture or slides: once they are in last year's
+  notes, all of it is renamed as one course. Last year's notes, and the note you set for them, go with
+  the new name. This year's course keeps the old name and its slides, and starts with a note of its
+  own. The plugin takes a course for this year's when it begins at your course site more than two
+  months after the last lecture in your notes; the notice after the rename then says that the name
+  stays with it. If the two are one course for you, rename it once more to the same new name, before
+  its next lecture or slides.
+
+  When your course site gives no dates, or does not have this year's course yet, a lecture under the
+  old name gets a new note if it is more than two months after the last one. But without dates, this
+  year's slides can still go to last year's notes: check the name of the course in the settings.
+
+  Class times stay with the old name when that notice comes and the last lecture was more than two
+  months ago. Otherwise they go with the new name: put the old name back in the weekly class schedule
+  then.
   Recordings named after the course are renamed too, and
   every note in the vault that embeds or links one follows it: `![[name]]`, `[[folder/name|label]]`,
   `[[name#t=90]]`, `[[name\|label]]` in a table, and markdown links (`![](name%20x.webm)`,
