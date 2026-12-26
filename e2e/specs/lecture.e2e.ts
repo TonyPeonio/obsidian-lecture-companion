@@ -1,4 +1,5 @@
 import { browser, expect } from "@wdio/globals";
+import { slidesToMarkdown } from "../../src/core/notes";
 import { samplePdf } from "../../src/core/sample";
 
 /** The plugin instance (plugin ids are camel-cased by wdio-obsidian-service). */
@@ -91,6 +92,37 @@ describe("Lecture Companion in Obsidian", function () {
 			{ timeout: 15_000, timeoutMsg: "the course note's lecture link does not resolve after the rename" },
 		);
 		expect((await backups()).some((f) => f.includes("rename ML Old"))).toBe(true);
+	});
+
+	// What Obsidian knows of a note's blocks decides here, without a look at its text: the unit tests have a stand-in for that.
+	it("leaves last year's note when only slides of this year's course are in it, but not when words are under them", async function () {
+		await browser.waitUntil(() => exists("Courses/Bio/Bio.md"), { timeout: 30_000 });
+		const slides = slidesToMarkdown([
+			{ vaultPath: "Syllabus.pdf", title: "Syllabus.pdf", text: "Welcome\n\n# What life is", source: "Canvas · Files" },
+			{ vaultPath: "Week 1.pdf", title: "Week 1.pdf" },
+		]);
+		const target = (): Promise<string> =>
+			browser.executeObsidian(({ plugins }) => {
+				type Plugin = { noteTargetFor(course: string, date: string): { path: string } };
+				return (plugins as unknown as { lectureCompanion: Plugin }).lectureCompanion.noteTargetFor("Biology", "2026-09-02").path;
+			});
+		await browser.executeObsidian(async ({ app, plugins }, md) => {
+			const plugin = (plugins as unknown as { lectureCompanion: Lc & { courses: unknown[] } }).lectureCompanion;
+			Object.assign(plugin.settings, { noteMode: "per-course-section", courseNotes: "BIO101 = Notes/bio.md", courseAliases: "1 = Biology 2025\n2 = Biology", formerCourseNames: "biology = Biology 2025" });
+			plugin.courses = [
+				{ id: 1, name: "BIO 101 2025", courseCode: "BIO101", began: "2025-08-25" },
+				{ id: 2, name: "BIO 101 2026", courseCode: "BIO101", began: "2026-08-31" },
+			];
+			await app.vault.createFolder("Notes");
+			await app.vault.create("Notes/bio.md", `## 2026-05-12\n\n### Summary\n\nMitosis.\n\n## 2026-09-01\n\n### Slides\n\n${md}\n`);
+		}, slides);
+		await browser.waitUntil(async () => (await target()) === "Courses/Biology/Biology.md", { timeout: 15_000, timeoutMsg: "the slides are taken for a lecture" });
+		await browser.executeObsidian(({ app, obsidian }) => {
+			const note = app.vault.getAbstractFileByPath("Notes/bio.md");
+			if (!(note instanceof obsidian.TFile)) throw new Error("note missing");
+			return app.vault.append(note, "\nLife has seven signs.\n");
+		});
+		await browser.waitUntil(async () => (await target()) === "Notes/bio.md", { timeout: 15_000, timeoutMsg: "the words under the slides are not seen" });
 	});
 
 	it("plays the recording from a clicked transcript timestamp", async function () {

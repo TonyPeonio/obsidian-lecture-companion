@@ -61,13 +61,14 @@ to set it up, [Installing](install.md).
   resembles) that of another course, too. A course cannot be renamed while it is being recorded.
 
   To make room for this year's course, rename last year's of the same name (`Biology` to
-  `Biology 2025`). Do it before this year's first lecture or slides: once they are in last year's
-  notes, all of it is renamed as one course. Last year's notes, and the note you set for them, go with
-  the new name. This year's course keeps the old name and its slides, and starts with a note of its
-  own. The plugin takes a course for this year's when it begins at your course site more than two
-  months after the last lecture in your notes; the notice after the rename then says that the name
-  stays with it. If the two are one course for you, rename it once more to the same new name, before
-  its next lecture or slides.
+  `Biology 2025`). Do it before this year's first lecture: once it is in last year's notes, all of it
+  is renamed as one course. Slides alone do not count as a lecture in the first two months of the
+  course, but those that are in last year's notes already stay there. Last year's notes, and the note
+  you set for them, go with the new name. This year's course keeps the old name and its slides, and
+  starts with a note of its own. The plugin takes a course for this year's when it begins at your
+  course site more than two months after the last lecture in your notes; the notice after the rename
+  then says that the name stays with it. If the two are one course for you, rename it once more to
+  the same new name, before its next lecture or slides.
 
   When your course site gives no dates, or does not have this year's course yet, a lecture under the
   old name gets a new note if it is more than two months after the last one. But without dates, this

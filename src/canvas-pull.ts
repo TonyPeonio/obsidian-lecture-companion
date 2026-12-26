@@ -44,7 +44,7 @@ export async function pullSlides(plugin: LectureCompanionPlugin, opts: PullOptio
 			continue;
 		}
 		if (files.length === 0) continue;
-		const target = await plugin.ensureLectureNote(vaultCourseName(plugin.settings, course), opts.date);
+		const target = await plugin.ensureLectureNote(vaultCourseName(plugin.settings, course), opts.date, true);
 		const existing = (await plugin.vault.readSection(target, SECTION_SLIDES)) ?? "";
 		const attachments: SlideAttachment[] = [];
 		for (const file of files) {

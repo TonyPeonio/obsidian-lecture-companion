@@ -414,9 +414,11 @@ export class Vault extends Events {
 
 interface Position {
 	start: { line: number };
+	end: { line: number };
 }
 export interface CachedMetadata {
 	frontmatter?: Record<string, unknown>;
+	sections?: { type: string; position: Position }[];
 	headings?: { heading: string; level: number; position: Position }[];
 	links?: { link: string; original: string; position: Position }[];
 	embeds?: { link: string; original: string; position: Position }[];
@@ -456,6 +458,32 @@ function writeProperties(properties: Record<string, unknown>): string {
 	return lines.length ? `---\n${lines.join("\n")}\n---\n` : "";
 }
 
+/** The blocks of a note, by their lines. As in Obsidian, a line right under a callout, a quote or a list still belongs to it. */
+function sectionsOf(md: string): NonNullable<CachedMetadata["sections"]> {
+	const out: NonNullable<CachedMetadata["sections"]> = [];
+	let open: { type: string; position: Position } | undefined;
+	md.split("\n").forEach((line, number) => {
+		const begin = (type: string): void => {
+			out.push((open = { type, position: { start: { line: number }, end: { line: number } } }));
+		};
+		const isFence = /^\s*(```|~~~)/.test(line);
+		if (open?.type === "yaml" || open?.type === "code") {
+			open.position.end.line = number;
+			if (open.type === "yaml" ? line === "---" : isFence) open = undefined;
+		} else if (number === 0 && line === "---") begin("yaml");
+		else if (isFence) begin("code");
+		else if (!line.trim()) open = undefined;
+		else if (/^#{1,6}\s/.test(line)) {
+			begin("heading");
+			open = undefined;
+		} else if (/^\s*>/.test(line) && !/^(callout|blockquote)$/.test(open?.type ?? "")) begin(/^\s*>\s*\[!/.test(line) ? "callout" : "blockquote");
+		else if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line) && open?.type !== "list") begin("list");
+		else if (open) open.position.end.line = number;
+		else begin("paragraph");
+	});
+	return out;
+}
+
 export class MetadataCache extends Events {
 	/** Notes Obsidian has not got round to yet: `getFileCache` gives null and no link of theirs is known. */
 	readonly unindexed = new Set<string>();
@@ -479,7 +507,7 @@ export class MetadataCache extends Events {
 		const links: NonNullable<CachedMetadata["links"]> = [];
 		const embeds: NonNullable<CachedMetadata["embeds"]> = [];
 		md.split("\n").forEach((line, number) => {
-			const position = { start: { line: number } };
+			const position = { start: { line: number }, end: { line: number } };
 			const h = /^(#{1,6})\s+(.*?)\s*$/.exec(line);
 			if (h) headings.push({ heading: h[2] ?? "", level: h[1]?.length ?? 1, position });
 			for (const m of line.matchAll(/(!?)\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|(!?)\[[^\]]*\]\(<?([^)>\s]+)>?\)/g)) {
@@ -488,7 +516,7 @@ export class MetadataCache extends Events {
 				(m[1] || m[3] ? embeds : links).push({ link, original: m[0], position });
 			}
 		});
-		return { ...(properties ? { frontmatter: properties } : {}), ...(headings.length ? { headings } : {}), ...(links.length ? { links } : {}), ...(embeds.length ? { embeds } : {}) };
+		return { ...(properties ? { frontmatter: properties } : {}), ...(headings.length ? { headings } : {}), ...(links.length ? { links } : {}), ...(embeds.length ? { embeds } : {}), sections: sectionsOf(md) };
 	}
 	/** The file a link means: its full path, else a file of that name, the nearest to the note first. */
 	getFirstLinkpathDest(linkpath: string, sourcePath: string): TFile | null {
