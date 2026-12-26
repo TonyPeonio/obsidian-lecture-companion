@@ -1508,7 +1508,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			}
 		}
 		// The two are one course now, with the note that this year's has, or else last year's.
-		const noteOfBoth = joins ? lineOf(to) : undefined;
+		const noteOfBoth = isOnceMore ? lineOf(to) : undefined;
 		for (const c of noteOfBoth ? this.allCourses.filter((c) => isNew(vaultName(c)) && !courseNoteOverride(this.settings, c)) : []) this.settings.courseNotes = `${c.id} = ${noteOfBoth}\n${this.settings.courseNotes}`;
 		if (canvasCourse) {
 			const note = courseNoteOverride(this.settings, canvasCourse);
@@ -2479,13 +2479,13 @@ export default class LectureCompanionPlugin extends Plugin {
 		const file = this.vault.file(set);
 		const content = contentByCache((file && this.app.metadataCache.getFileCache(file)) ?? {}, s.dateHeading);
 		const days = this.lecturesIn([set]);
-		// (Where it has nothing else, it can be the new one's own note: then they are its lectures.)
-		const isOnlySlides = days.every((day) => content.get(day) === "slides");
-		const last = (isOnlySlides ? days : withoutEarlySlides(days, [content], began)).at(-1);
-		if (began && last && last >= began) return set;
 		const theirs = courseNoteOverride(s, { name: nameNow }) ?? courseNoteOverride(s, this.canvasCourseFor(nameNow) ?? { name: nameNow });
+		// Not where it can be the new one's own note, since it has nothing else, or nothing from before the summer.
+		const isOwn = days.every((day) => content.get(day) === "slides") || (set !== theirs && !afterLongBreak(days[0], began, 90));
+		const last = (isOwn ? days : withoutEarlySlides(days, [content], began)).at(-1);
+		if (began && last && last >= began) return set;
 		// (The site's slides are the new one's, however early they come.)
-		return (afterLongBreak(last, date) || (ofSite && !isOnlySlides && afterLongBreak(last, began))) && (set === theirs || afterLongBreak(last, began)) ? own : set;
+		return (afterLongBreak(last, date) || (ofSite && !isOwn && afterLongBreak(last, began))) && (set === theirs || afterLongBreak(last, began)) ? own : set;
 	}
 
 	/**

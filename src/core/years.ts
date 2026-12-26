@@ -11,9 +11,9 @@ export function lectureDateOf(heading: string, template: string): string {
 	return heading.startsWith(date) || heading === dateHeading(template, date).replace(/^#+\s*/, "") ? date : "";
 }
 
-/** Does a long break lie between the last lecture and this later day (YYYY-MM-DD)? False when one of them is not known. */
-export function afterLongBreak(lastLecture: string | undefined, day: string | undefined): boolean {
-	return Date.parse(day ?? "") - Date.parse(lastLecture ?? "") > LONG_BREAK_DAYS * 86_400_000;
+/** Does a long break (of more than `days`) lie between the last lecture and this later day (YYYY-MM-DD)? False when one of them is not known. */
+export function afterLongBreak(lastLecture: string | undefined, day: string | undefined, days = LONG_BREAK_DAYS): boolean {
+	return Date.parse(day ?? "") - Date.parse(lastLecture ?? "") > days * 86_400_000;
 }
 
 /** What a note has of a day: nothing but slides, something more, or neither ("": a link to the lecture's own note, or a bare heading). */
@@ -65,9 +65,9 @@ export function contentByCache({ headings = [], sections = [], embeds = [], link
 			const isInside = ({ position }: Lines) => position.start.line > start.line && position.start.line < end;
 			const inside = headings.filter(isInside);
 			if (inside.length === 0) return [[day, ""]];
+			if (!inside.every((h) => h.heading === SECTION_SLIDES) || !endsDay(next?.heading, template)) return [[day, "more"]];
 			const blocks = sections.filter((s) => s.type !== "heading" && isInside(s));
-			const isSlides = blocks.length > 0 && inside.every((h) => h.heading === SECTION_SLIDES) && blocks.every((b, n) => isDeck(b) || (b.type === "callout" && isDeck(blocks[n - 1])));
-			return [[day, isSlides && endsDay(next?.heading, template) ? "slides" : "more"]];
+			return [[day, blocks.length > 0 && blocks.every((b, n) => isDeck(b) || (b.type === "callout" && isDeck(blocks[n - 1]))) ? "slides" : "more"]];
 		}),
 	);
 }
@@ -105,8 +105,8 @@ function headingsOf(lines: string[]): { line: number; level: number; text: strin
 	});
 }
 
-/** A deck as slidesToMarkdown writes it: its embed, its link with the title and the source, and its text in a callout. */
-const DECK = /^!\[\[(?:[^\]|\n]*\/)?([^\]|/\n]+)\]\]\n\[\[(?:[^\]|\n]*\/)?\1\|[^\n]*\]\](?: — [^\n]*)?(?:\n+> \[!note\][-+]? Slide text:[^\n]*(?:\n>[^\n]*)*)?$/gm;
+/** A deck as slidesToMarkdown writes it: its embed, its link with the title and the source, and its text in a callout. (Another link in that line is the user's.) */
+const DECK = /^!\[\[(?:[^\]|\n]*\/)?([^\]|/\n]+)\]\]\n\[\[(?:[^\]|\n]*\/)?\1\|(?![^\n]*\[\[)[^\n]*\]\](?: — Canvas · [^\n]*)?(?:\n+> \[!note\][-+]? Slide text:[^\n]*(?:\n>[^\n]*)*)?$/gm;
 /** The link to a lecture's own note in the course note. */
 const LECTURE_LINK = /^- \[\[[^\]|\n]+\|20\d\d-\d\d-\d\d lecture\]\]$/gm;
 

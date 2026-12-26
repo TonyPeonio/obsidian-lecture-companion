@@ -462,6 +462,8 @@ describe("slides of this year's course are filed before its first lecture", () =
 		["a picture of the board among the slides", lectureOnDisk({ ...early, slides: `![[Pasted image.png]]\n\n${DECK}` })],
 		["a deck of the user's own", lectureOnDisk({ ...early, slides: "![[Mine.pdf]]\n\n> [!note]- Slide text: Mine\n> Cells" })],
 		["a quote among the slides", lectureOnDisk({ ...early, slides: `${DECK}\n\n> Exam in January.` })],
+		["words and a link behind the link of a deck", lectureOnDisk({ ...early, slides: "![[a.pdf]]\n[[a.pdf|a.pdf]] — Canvas · Files, see [[Mitosis]]" })],
+		["words behind the link of a deck", lectureOnDisk({ ...early, slides: "![[a.pdf]]\n[[a.pdf|a.pdf]] — on the exam: 1 to 40" })],
 		["words behind a link to the slides", lectureOnDisk({ ...early, slides: `${DECK}\n\n[[Syllabus.pdf#page=3|p. 3]] is on the exam.` })],
 		["a section of the user's", `${lectureOnDisk(early)}\n## Questions\n`],
 		["text above the sections", lectureOnDisk(early).replace("## Slides", "Exam in January.\n\n## Slides")],
@@ -537,6 +539,25 @@ describe("slides of this year's course are filed before its first lecture", () =
 		expect(goes(app, "Biology", "2026-09-09")).toBe("Notes/bio.md");
 	});
 
+	it("last year's course was in the summer: this year's slides in its note do not keep the lectures there", async () => {
+		haveCanvas([{ ...LAST, name: "BIO 101 Summer", began: "2026-06-08" }, { ...THIS, name: "BIO 101 Fall", decks: [SYLLABUS] }]);
+		const app = await startPlugin({ files: { "Notes/bio.md": held("2026-06-09", "2026-06-20") }, settings: { ...SECTIONS, slideMatching: "off", courseAliases: "1 = Biology", courseNotes: "BIO101 = Notes/bio.md" } });
+		await pull(app, "2026-08-27");
+		await app.plugin.renameCourse("Biology", "Biology S");
+		app.plugin.settings.courseAliases += "\n2 = Biology";
+		expect(goes(app, "Biology", "2026-09-02")).toBe("Courses/Biology/Biology.md");
+	});
+
+	it("last year's note has no dates but those of this year's slides: a lecture more than two months after them gets a new note", async () => {
+		on("2026-06-10");
+		const app = await renamed([LAST], { courseNotes: "BIO101 = Notes/bio.md", slideMatching: "off" }, { "Notes/bio.md": "Mitosis.\n" });
+		haveCanvas([LAST, { ...THIS, decks: [{ ...SYLLABUS, updated: "2026-07-05T08:00:00" }] }]);
+		await pull(app, "2026-07-05");
+		expect(app.read("Notes/bio.md")).toContain("[[Syllabus.pdf|");
+		expect(goes(app, "Biology", "2026-09-02")).toBe("Notes/bio.md");
+		expect(goes(app, "Biology", "2026-09-10")).toBe("Courses/Biology/Biology.md");
+	});
+
 	it("this year's own note is set by the code, and has slides from more than two months before the course: the next ones go there, too", async () => {
 		on("2026-06-10");
 		const app = await renamed([THIS], { courseNotes: "Biology = Notes/bio.md", slideMatching: "off" }, { "Notes/bio.md": OLD_NOTE });
@@ -549,6 +570,22 @@ describe("slides of this year's course are filed before its first lecture", () =
 		expect(goes(app, "Biology", "2026-09-02")).toBe("Notes/bio26.md");
 	});
 
+	it.each([
+		["25 June", ["2026-06-25"], "Notes/bio26.md"],
+		["12 May, too: it is not this year's", ["2026-05-12", "2026-06-20"], "Courses/Biology/Biology.md"],
+	])("a note is set by the code after the rename, and has words of %s: where this year's slides and lectures go", async (_what, days, note) => {
+		on("2026-06-10");
+		const app = await renamed([THIS], { courseNotes: "Biology = Notes/bio.md", slideMatching: "off" }, { "Notes/bio.md": OLD_NOTE });
+		app.plugin.settings.courseNotes += "\nBIO101 = Notes/bio26.md";
+		await app.write("Notes/bio26.md", days.map((day) => `## ${day}\n\nBuy the book.\n`).join("\n"));
+		for (const [i, on] of ["2026-07-05", "2026-08-27"].entries()) {
+			haveCanvas([{ ...THIS, decks: [{ ...SYLLABUS, id: 30 + i, name: `Deck ${i}.pdf`, updated: `${on}T08:00:00` }] }]);
+			await pull(app, on);
+			expect(app.read(note)).toContain(`[[Deck ${i}.pdf|`);
+		}
+		expect(goes(app, "Biology", "2026-09-02")).toBe(note);
+	});
+
 	it.each([[[THIS]], [[LAST, THIS]]])("slides came between the rename and the one more that makes them one course: they are one", async (site) => {
 		on("2026-08-30");
 		const app = await renamed(site, { courseNotes: "Biology = Notes/bio.md", slideMatching: "off", classSchedule: "Biology = Mon 10:00-11:00" }, { "Notes/bio.md": OLD_NOTE }, ["Biology", "Life"]);
@@ -559,6 +596,8 @@ describe("slides of this year's course are filed before its first lecture", () =
 		expect(await app.plugin.renameCourse("Biology", "Life")).not.toHaveProperty("stays");
 		expect(app.saved().classSchedule).toBe("Life = Mon 10:00-11:00");
 		expect(app.plugin.canvasCourseFor("Life")?.id).toBe(site[0]!.id);
+		// In the note that is set for them, as when nothing came in between.
+		expect(goes(app, "Life", "2026-09-02")).toBe("Notes/bio.md");
 		expect(app.saved().courseAliases).toContain("2 = Life");
 	});
 
@@ -1122,6 +1161,8 @@ describe("dates", () => {
 	});
 
 	it("more than sixty days are a long break; without both dates there is none", () => {
+		expect(afterLongBreak("2026-05-12", "2026-08-10", 90)).toBe(false);
+		expect(afterLongBreak("2026-05-12", "2026-08-11", 90)).toBe(true);
 		expect(afterLongBreak("2026-05-12", "2026-07-11")).toBe(false);
 		expect(afterLongBreak("2026-05-12", "2026-07-12")).toBe(true);
 		expect(afterLongBreak("2026-05-12", "2025-08-25")).toBe(false);
