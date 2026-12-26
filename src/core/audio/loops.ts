@@ -20,9 +20,26 @@ export const ECHO_MIN_WORDS = 5;
  */
 export const MAX_SPOKEN_WORDS_PER_SEC = 6;
 
-/** Words as written (with their punctuation). Scripts written without spaces give one word per run. */
+/** The scripts written without spaces between the words. */
+const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
+const wordsOf = new Intl.Segmenter(undefined, { granularity: "word" });
+
+/** Words as written (with their punctuation). In scripts written without spaces, the words of Chromium's dictionary. */
 export function splitWords(text: string): string[] {
-	return text.split(/\s+/).filter(Boolean);
+	return text.split(/\s+/).filter(Boolean).flatMap((run) => {
+		if (!UNSPACED.test(run)) return [run];
+		const words: string[] = [];
+		for (const { segment, isWordLike } of wordsOf.segment(run)) {
+			if (isWordLike || words.length === 0) words.push(segment);
+			else words[words.length - 1] += segment;
+		}
+		return words;
+	});
+}
+
+/** The words as one text again: a space between two only where both are of a script that has them. */
+function joinWords(words: string[]): string {
+	return words.reduce((text, word, i) => text + (i === 0 || UNSPACED.test(words[i - 1] ?? "") || UNSPACED.test(word) ? "" : " ") + word, "");
 }
 
 /** A word as compared: lower case, letters and digits only. */
@@ -108,7 +125,7 @@ export function collapseLoops(segments: TranscriptSegment[], minRepeated = LOOP_
 	if (removed === 0) return { segments, removed };
 	const out: TranscriptSegment[] = [];
 	segments.forEach((s, seg) => {
-		const text = words.filter((w) => w.seg === seg).map((w) => w.text).join(" ");
+		const text = joinWords(words.filter((w) => w.seg === seg).map((w) => w.text));
 		if (text) out.push({ ...s, text });
 	});
 	return { segments: out, removed };

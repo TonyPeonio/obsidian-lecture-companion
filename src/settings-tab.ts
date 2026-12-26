@@ -14,6 +14,7 @@ import { parseWeeklySchedule } from "./core/schedule";
 import { describeBattery } from "./core/battery";
 import { lectureCount } from "./core/waiting";
 import { LMS_LABELS, parseLms } from "./core/lms";
+import { usesNvidia } from "./core/hardware";
 import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation, whisperProblem } from "./whisper-setup";
 import { HostedSetupModal } from "./hosted-setup";
@@ -519,7 +520,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 					const gpuLine = this.result(st);
 					gpuLine.setText(t("set.gpuChecking"));
 					void detectGpu().then((gpu) => {
-						if (gpu.vendor === "nvidia") {
+						if (usesNvidia(gpu)) {
 							gpuLine.setText(t("set.gpuNvidia", { name: gpu.name ? ` (${gpu.name}${gpu.vramGb ? `, ${Math.round(gpu.vramGb)} GB` : ""})` : "" }));
 							gpuLine.addClass("lc-ok");
 						} else if (gpu.vendor === "apple") {
@@ -527,7 +528,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 							gpuLine.addClass("lc-ok");
 						} else gpuLine.setText(t("set.gpuNone"));
 						if (process.platform === "win32") {
-							const nvidia = gpu.vendor === "nvidia";
+							const nvidia = usesNvidia(gpu);
 							st.addButton((b) => b.setButtonText(nvidia ? t("setup.installGpu") : t("setup.installCpu")).setCta().onClick(() => void installWhisperWindows(this.plugin, nvidia ? "cuda" : "cpu")));
 							st.addButton((b) => b.setButtonText(nvidia ? t("set.installCpuInstead") : t("set.installGpuInstead")).onClick(() => void installWhisperWindows(this.plugin, nvidia ? "cpu" : "cuda")));
 						}

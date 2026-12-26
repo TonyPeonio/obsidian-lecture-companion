@@ -68,22 +68,35 @@ function cueBlocks(lines: string[], time: RegExp): Cue[] {
 /** "3 seconds", "1 minute, 5 seconds": what YouTube's panel copies beside each time for screen readers. */
 const SPOKEN_TIME = /^(?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+$/i;
 
+/**
+ * The same in the language of the page ("1 Minute, 5 Sekunden", "1分钟5秒钟"): its numbers are the parts
+ * of the time above it, with hardly a word between them.
+ */
+function isSpokenTime(line: string, at: number): boolean {
+	const said = (line.match(/\d+/g) ?? []).map(Number).filter((n) => n > 0);
+	const parts = [Math.floor(at / 3600), Math.floor(at / 60) % 60, at % 60].filter((n) => n > 0);
+	return said.length > 0 && said.join() === parts.join() && line.replace(/\d+/g, " ").split(/\s+/).filter(Boolean).length < 2 * said.length;
+}
+
 /** The longest a line can take to say, in seconds: a very slow speaker, and a breath. */
 const longestSaid = (text: string): number => 5 + text.split(/\s+/).filter(Boolean).length * 0.6;
 
 /** Lines that begin with, or consist of, a time: `0:00` then the words, or `0:00 the words`. */
 function pastedLines(lines: string[]): Cue[] {
 	const cues: Cue[] = [];
-	for (const raw of lines) {
-		const line = raw.trim();
-		if (!line || SPOKEN_TIME.test(line)) continue;
-		const m = /^[[(]?((?:\d{1,2}:)?\d{1,3}:\d{2})[\])]?(?:\s*[-–—:]?\s+(.*))?$/.exec(line);
+	const TIMED = /^[[(]?((?:\d{1,2}:)?\d{1,3}:\d{2})[\])]?(?:\s*[-–—:]?\s+(.*))?$/;
+	const said = lines.map((l) => l.trim()).filter((l) => l && !SPOKEN_TIME.test(l));
+	for (const [i, line] of said.entries()) {
+		const m = TIMED.exec(line);
 		const at = m ? parseTimestamp(m[1] ?? "") : null;
 		if (m && at !== null) {
 			cues.push({ start: at, end: at, text: cleanCue((m[2] ?? "").replace(/^(?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+/i, "")) });
 			continue;
 		}
 		const last = cues[cues.length - 1];
+		// Only with words after it: "4 steps" at 0:04, alone, is what was said.
+		const next = said[i + 1];
+		if (last && !last.text && next !== undefined && !TIMED.test(next) && isSpokenTime(line, last.start)) continue;
 		if (last) last.text = `${last.text} ${cleanCue(line)}`.trim();
 	}
 	// No end is given. The next line's time is one only when the words can fill the time until then:
@@ -128,6 +141,9 @@ function namedSpeakers(cues: Cue[]): Cue[] {
 		const who = name.exec(c.text)?.[1];
 		if (who) counts.set(who, (counts.get(who) ?? 0) + 1);
 	}
+	// One name, and lines without any: it tells that person from the one who has none, and stays in the text.
+	const named = [...counts.values()].filter((n) => n >= 3).length;
+	if (named === 1 && cues.some((c) => !c.speaker && c.text && !SOUND.test(c.text) && !name.test(c.text))) return cues;
 	return cues.map((c) => {
 		const who = c.speaker ? undefined : name.exec(c.text)?.[1];
 		return who && (counts.get(who) ?? 0) >= 3 ? { ...c, speaker: who, text: c.text.slice(who.length + 2) } : c;

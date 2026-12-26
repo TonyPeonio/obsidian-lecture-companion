@@ -92,12 +92,13 @@ export class LocalSetup {
 		const { signal } = abort;
 		for (const step of SETUP_STEPS) this.states[step] = { kind: "idle" };
 		this.emit();
-		const [speech, chat] = await Promise.all([
+		let tried = false;
+		const [worked, chat] = await Promise.all([
 			Promise.all([
 				this.step("whisper", signal, () => this.installed("whisper", () => this.deps.installWhisper(), signal)),
 				this.step("model", signal, () => this.deps.downloadModel((text) => this.set("model", { kind: "working", text }), signal)),
 			]).then(async ([whisper, model]) => {
-				const works = whisper && model && (await this.tested(signal));
+				const works = whisper && model && (tried = true) && (await this.tested(signal));
 				// Said only now: a lecture that waits for Whisper begins at once, and would take part in the test.
 				if (whisper) this.deps.partReady?.("whisper");
 				if (model) this.deps.partReady?.("model");
@@ -108,9 +109,24 @@ export class LocalSetup {
 				(there) => there && this.step("chatModel", signal, () => this.deps.downloadChatModel((text) => this.set("chatModel", { kind: "working", text }), signal)),
 			),
 		]);
+		// What had failed was perhaps made good with its row's own button while the chat model was on its way.
+		const mended = !worked && !tried && !signal.aborted && (await this.isReady("whisper")) && (await this.isReady("model")) && !(await this.deps.problem?.("whisper").catch(() => null));
+		const speech = worked || (mended && (await this.tested(signal)));
 		this.abort = null;
 		this.emit();
 		if (!signal.aborted) this.deps.ended?.({ speech, chat });
+	}
+
+	/** The student closed the installer or lost the command: opened again, while the looking and the downloads go on. */
+	async again(step: SetupStep): Promise<void> {
+		if (this.states[step].kind !== "yours") return;
+		try {
+			const text = await (step === "whisper" ? this.deps.installWhisper() : this.deps.getChatServer());
+			if (this.states[step].kind === "yours") this.set(step, { kind: "yours", text });
+		} catch (err) {
+			this.deps.log?.(`Setup (${step}): ${err instanceof Error ? err.message : String(err)}`);
+			if (this.states[step].kind === "yours") this.set(step, { kind: "yours", text: this.deps.reasonOf?.(err) ?? String(err) });
+		}
 	}
 
 	/** Stops the downloads and the looking. A program that is being installed outside goes on. */

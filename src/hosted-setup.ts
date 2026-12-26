@@ -4,7 +4,9 @@
 
 import { type App, Modal } from "obsidian";
 import { chatModels, HOSTED_SERVICES, isOwnNetwork, speechModels, suggestChatModel, suggestSpeechModel, type HostedService } from "./core/providers";
+import { testClip } from "./core/whisper/speed";
 import { hostOf } from "./core/whisper/speech-api";
+import { sendWav } from "./speech";
 import { reasonOf, t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
 import { LcNotice as Notice } from "./report-modal";
@@ -182,6 +184,10 @@ export class HostedSetupModal extends Modal {
 		this.used = true;
 		new Notice(t("hosted.done", { host: hostOf(url) }), 8000);
 		this.close();
+		// The list of models says nothing about credit or limits: a refusal is to come here, not in the lecture hall.
+		if (this.speechBox.checked && this.speechSelect.value) {
+			await sendWav(this.plugin, url, testClip(), { language: "en" }).catch((err: unknown) => new Notice(t("setup.testFailed", { reason: reasonOf(err) }), 15_000));
+		}
 	}
 }
 

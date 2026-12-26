@@ -52,6 +52,7 @@ export function runProblem(platform: string, result: RunResult, tr: Translate = 
 		const glibc = /version `(GLIBC[^']*)' not found/.exec(output)?.[1];
 		if (glibc) return { text: tr("setup.runOldLinux", { version: glibc }) };
 	}
-	if (error && /EACCES|EPERM/.test(error)) return { text: tr("setup.runDenied", { reason: error }) };
+	// "spawn UNKNOWN": Windows gives no reason (a damaged file, Smart App Control, a rule of the school). A file that is still being written is no such case.
+	if (error && /EACCES|EPERM|^spawn (?!.*(?:EBUSY|ETXTBSY))/.test(error)) return { text: tr("setup.runDenied", { reason: error }) };
 	return null;
 }

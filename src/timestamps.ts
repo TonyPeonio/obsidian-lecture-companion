@@ -9,7 +9,7 @@ import { LcNotice as Notice } from "./report-modal";
 import { findTimestamps } from "./core/transcript";
 import { VIDEO_PROPERTY, videoAt, videoUrl } from "./core/video-link";
 import type LectureCompanionPlugin from "./main";
-import { PLAY_WAIT_MS, startOrPutAway } from "./play-api";
+import { PLAY_WAIT_MS, playTarget, startOrPutAway } from "./play-api";
 
 const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|3gp)$/i;
 
@@ -73,13 +73,13 @@ export class TimestampLinks {
 				span.addEventListener("click", (e) => {
 					e.preventDefault();
 					e.stopPropagation();
-					void this.seek(ctx.sourcePath, m.seconds, span);
+					void this.seek(ctx.sourcePath, m.seconds, span, ctx.getSectionInfo?.(el) ?? null);
 				});
 				span.tabIndex = 0;
 				span.addEventListener("keydown", (e) => {
 					if (e.key !== "Enter" && e.key !== " ") return;
 					e.preventDefault();
-					void this.seek(ctx.sourcePath, m.seconds, span);
+					void this.seek(ctx.sourcePath, m.seconds, span, ctx.getSectionInfo?.(el) ?? null);
 				});
 				frag.append(span);
 				at = m.to;
@@ -91,15 +91,15 @@ export class TimestampLinks {
 
 	private editorExtension() {
 		const hasAudio = (path: string): boolean => this.audioFileOf(path) !== null || this.videoOf(path) !== null;
-		const seek = (path: string, seconds: number, from: HTMLElement): Promise<void> => this.seek(path, seconds, from);
-		const mark = (seconds: number) => Decoration.mark({ class: "lc-timestamp", attributes: { "data-lc-seconds": String(seconds), "aria-label": "Play the recording from here (Alt-click to edit)" } });
+		const seek = (path: string, seconds: number, from: HTMLElement, at: { text: string; lineStart: number } | null): Promise<void> => this.seek(path, seconds, from, at);
+		const mark = (seconds: number, at: number) => Decoration.mark({ class: "lc-timestamp", attributes: { "data-lc-seconds": String(seconds), "data-lc-at": String(at), "aria-label": "Play the recording from here (Alt-click to edit)" } });
 		const build = (view: EditorView): DecorationSet => {
 			const builder = new RangeSetBuilder<Decoration>();
 			const path = view.state.field(editorInfoField, false)?.file?.path;
 			if (!path || !hasAudio(path)) return builder.finish();
 			for (const { from, to } of view.visibleRanges) {
 				const text = view.state.doc.sliceString(from, to);
-				for (const m of findTimestamps(text)) builder.add(from + m.from, from + m.to, mark(m.seconds));
+				for (const m of findTimestamps(text)) builder.add(from + m.from, from + m.to, mark(m.seconds, from + m.from));
 			}
 			return builder.finish();
 		};
@@ -123,7 +123,9 @@ export class TimestampLinks {
 				const path = view.state.field(editorInfoField, false)?.file?.path;
 				if (!target || !path || !Number.isFinite(seconds)) return false;
 				e.preventDefault();
-				void seek(path, seconds, target);
+				const at = Number(target.dataset.lcAt);
+				const doc = view.state.doc;
+				void seek(path, seconds, target, at >= 0 && at <= doc.length ? { text: doc.toString(), lineStart: doc.lineAt(at).number - 1 } : null);
 				return true;
 			},
 		});
@@ -131,8 +133,10 @@ export class TimestampLinks {
 	}
 
 	/** Plays the note's recording from `seconds`: the embedded player in the same view when it is rendered, else a small floating player. */
-	async seek(sourcePath: string, seconds: number, from: HTMLElement): Promise<void> {
-		const file = this.audioFileOf(sourcePath);
+	async seek(sourcePath: string, seconds: number, from: HTMLElement, at: { text: string; lineStart: number } | null = null): Promise<void> {
+		// Two recordings in one note both begin at 0:00: a time in the transcript is of the recording it
+		// stands under, any other (a citation) of the one that `play()` of the API would choose.
+		const file = this.embedAbove(sourcePath, at) ?? (await playTarget(this.plugin.app, this, sourcePath, seconds).catch(() => null)) ?? this.audioFileOf(sourcePath);
 		if (!file) {
 			const video = this.videoOf(sourcePath);
 			if (video) window.open(videoAt(video, seconds));
@@ -149,6 +153,18 @@ export class TimestampLinks {
 		} catch (err) {
 			new Notice(`Could not play the recording: ${(err as Error).message}`, 6000);
 		}
+	}
+
+	/** The recording embedded above this line, in the same section of the note; null when there is none. */
+	private embedAbove(sourcePath: string, at: { text: string; lineStart: number } | null): TFile | null {
+		if (!at) return null;
+		const lines = at.text.split("\n");
+		for (let i = at.lineStart; i >= 0 && !/^#{1,6}\s/.test(lines[i] ?? ""); i--) {
+			const link = /^\s*!\[\[([^\]|#]+)/.exec(lines[i] ?? "")?.[1]?.trim();
+			const dest = link ? this.plugin.app.metadataCache.getFirstLinkpathDest(link, sourcePath) : null;
+			if (dest && AUDIO_EXT.test(dest.extension)) return dest;
+		}
+		return null;
 	}
 
 	/** Pauses the floating player, if there is one: a recording has just started capturing sound (see core/play-target `captureBegins`). */

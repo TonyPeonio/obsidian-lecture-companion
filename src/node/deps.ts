@@ -9,6 +9,7 @@ import * as http from "http";
 import * as https from "https";
 import * as net from "net";
 import * as os from "os";
+import { setTimeout as sleep } from "timers/promises";
 import type { DownloadDeps } from "../core/whisper/models";
 import type { LocateDeps } from "../core/whisper/locate";
 import type { RunResult } from "../core/whisper/run-check";
@@ -204,12 +205,12 @@ export function nodeServerDeps(): ServerDeps {
 	};
 }
 
-export function nodeDownloadDeps(): DownloadDeps {
+export function nodeDownloadDeps(silentMs = SILENT_MS): DownloadDeps {
 	return {
 		exists,
 		size: async (p) => (await fs.stat(p)).size,
 		mkdir: (dir) => fs.mkdir(dir, { recursive: true }).then(() => undefined),
-		download: (url, dest, onProgress, signal) => download(url, dest, onProgress, signal),
+		download: (url, dest, onProgress, signal) => download(url, dest, onProgress, signal, silentMs),
 		sha256: (p) =>
 			new Promise<string>((resolve, reject) => {
 				const hash = createHash("sha256");
@@ -220,39 +221,53 @@ export function nodeDownloadDeps(): DownloadDeps {
 			}),
 		rename: (from, to) => fs.rename(from, to),
 		unlink: (p) => fs.unlink(p).catch(() => undefined),
+		wait: (ms, signal) => sleep(ms, undefined, { signal }).catch(() => undefined),
 	};
 }
 
-/** Streams a URL to disk following redirects (Hugging Face redirects to its CDN). */
-export function download(
+/** A connection on which nothing comes for this long is dead: a laptop that slept is told of it by nobody. */
+const SILENT_MS = 30_000;
+
+/** Streams a URL to disk following redirects (Hugging Face redirects to its CDN), behind what the file has already. */
+export async function download(
 	url: string,
 	dest: string,
 	onProgress: (received: number, total: number) => void,
 	signal?: AbortSignal,
+	silentMs = SILENT_MS,
 	redirects = 0,
 ): Promise<void> {
+	const have = await fs.stat(dest).then((s) => s.size, () => 0);
 	return new Promise<void>((resolve, reject) => {
 		if (redirects > 10) {
 			reject(new Error("Too many redirects"));
 			return;
 		}
 		const lib = url.startsWith("http:") ? http : https;
-		const req = lib.get(url, { headers: { "User-Agent": "obsidian-lecture-companion" } }, (res) => {
+		const req = lib.get(url, { timeout: silentMs, headers: { "User-Agent": "obsidian-lecture-companion", ...(have > 0 ? { Range: `bytes=${have}-` } : {}) } }, (res) => {
 			const status = res.statusCode ?? 0;
 			if (status >= 300 && status < 400 && res.headers.location) {
 				res.resume();
 				const next = new URL(res.headers.location, url).toString();
-				download(next, dest, onProgress, signal, redirects + 1).then(resolve, reject);
+				download(next, dest, onProgress, signal, silentMs, redirects + 1).then(resolve, reject);
 				return;
 			}
-			if (status !== 200) {
+			// Nothing is missing behind what is there.
+			if (status === 416 && have > 0) {
+				res.resume();
+				resolve();
+				return;
+			}
+			if (status !== 200 && status !== 206) {
 				res.resume();
 				reject(new Error(`HTTP ${status} from ${new URL(url).host}`));
 				return;
 			}
-			const total = Number(res.headers["content-length"] ?? 0);
-			let received = 0;
-			const file = createWriteStream(dest);
+			// 200: the server does not go on, the file comes from the beginning.
+			const from = status === 206 ? have : 0;
+			const total = from + Number(res.headers["content-length"] ?? 0);
+			let received = from;
+			const file = createWriteStream(dest, { flags: from > 0 ? "a" : "w" });
 			const abort = (): void => {
 				req.destroy();
 				file.destroy();
@@ -265,21 +280,25 @@ export function download(
 				return;
 			}
 			signal?.addEventListener("abort", abort, { once: true });
+			const whole = (): void => {
+				signal?.removeEventListener("abort", abort);
+				resolve();
+			};
 			res.on("data", (chunk: Buffer) => {
 				received += chunk.length;
 				onProgress(received, total);
 			});
 			res.on("error", (err) => {
-				file.destroy();
-				reject(err);
+				// What came is written first: the next attempt goes on behind it.
+				signal?.removeEventListener("abort", abort);
+				file.off("finish", whole);
+				file.end(() => reject(err));
 			});
 			file.on("error", reject);
-			file.on("finish", () => {
-				signal?.removeEventListener("abort", abort);
-				resolve();
-			});
+			file.on("finish", whole);
 			res.pipe(file);
 		});
+		req.on("timeout", () => req.destroy(new Error("The connection was lost.")));
 		req.on("error", reject);
 	});
 }

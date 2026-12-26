@@ -1,6 +1,6 @@
 import { type App, FileSystemAdapter, normalizePath, TFile, TFolder } from "obsidian";
 import { DeadlineRecord } from "./core/deadlines";
-import { courseNotePath, legacyCourseNotePath, nestedSectionBody, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
+import { courseNotePath, legacyCourseNotePath, nestedSectionBody, ownNotes, safeFileName, SECTION_MY_NOTES, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
 import { parseWaitingList, type WaitingStore } from "./core/waiting";
 import { parseSpeeds } from "./core/whisper/speed";
@@ -219,6 +219,13 @@ export class VaultIO {
 		if (!f) return null;
 		const md = await this.app.vault.read(f);
 		return target.parentHeading ? nestedSectionBody(md, target.parentHeading, heading) : sectionBody(md, heading);
+	}
+
+	/** What the student wrote under My notes, with their own headings (in a date section up to the next heading of its level). */
+	async readOwnNotes(target: NoteTarget): Promise<string | null> {
+		const f = this.file(target.path);
+		if (!f || target.parentHeading) return this.readSection(target, SECTION_MY_NOTES);
+		return ownNotes(await this.app.vault.read(f));
 	}
 
 	async open(path: string): Promise<void> {

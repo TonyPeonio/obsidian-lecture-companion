@@ -25,7 +25,7 @@
 // embeds no recording: paragraphs above an embed are not that embed's recording).
 // Pure functions: the plugin layer resolves the links.
 
-import { markOfLine, parseTimestamp } from "./transcript";
+import { markOfLine, parseTimestamp, parseTranscript, type TranscriptMark } from "./transcript";
 
 const AUDIO_EXT = /\.(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|3gp)$/i;
 /** Seconds after a recording's last paragraph start that still count as within its transcript (a paragraph is up to ~700 characters). */
@@ -88,6 +88,22 @@ function walkParts(section: string, initial: string | null): (RecordingPart & { 
 	});
 	close();
 	return parts;
+}
+
+/**
+ * A Transcript section without this recording's embed and what was heard in it, for a recording that
+ * is transcribed again. The marks and typed notes that stood in it are given back; a recording
+ * without an embed that follows it (its times start again) stays.
+ */
+export function withoutRecording(section: string, link: string): { rest: string; marks: TranscriptMark[] } {
+	const lines = section.split("\n");
+	const from = lines.findIndex((l) => l.trim() === `![[${link}]]`);
+	if (from < 0) return { rest: section, marks: [] };
+	const starts = walkParts(section, null).map((p) => p.lines[0] ?? -1);
+	const next = lines.findIndex((l, i) => i > from && (/^!\[\[/.test(l.trim()) || (starts.includes(i) && lines.slice(from, i).some((_, n) => starts.includes(from + n)))));
+	const to = next < 0 ? lines.length : next;
+	const marks = parseTranscript(lines.slice(from, to).join("\n")).flatMap((p): TranscriptMark[] => (p.mark ? [{ at: p.start, kind: p.mark, ...(p.mark === "note" ? { text: p.text } : {}) }] : []));
+	return { rest: [...lines.slice(0, from), ...lines.slice(to)].join("\n").replace(/\n{3,}/g, "\n\n").trim(), marks };
 }
 
 /**

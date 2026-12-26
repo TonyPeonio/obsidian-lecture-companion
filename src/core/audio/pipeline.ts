@@ -207,6 +207,22 @@ export class TranscriptionPipeline {
 		this.emitProgress();
 	}
 
+	/**
+	 * Leaves what is not transcribed yet for later (it is on the recording): reported through `onGap`
+	 * as held, the chunk in flight too, whose answer is not used and not waited for.
+	 */
+	leaveRest(): void {
+		if (this.stopped || !this.busy) return;
+		this.abandoned = true;
+		this.stopped = true;
+		const rest = [...(this.current ? [this.current] : []), ...this.queue].filter((c) => !c.silent);
+		this.queue = [];
+		for (const chunk of rest) this.cb.onGap?.({ start: chunk.startSec, end: chunk.endSec }, chunk, true);
+		this.busy = false;
+		this.emitProgress();
+		for (const w of this.idleWaiters.splice(0)) w();
+	}
+
 	private async pump(): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;

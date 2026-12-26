@@ -55,12 +55,17 @@ export interface DownloadDeps {
 	exists(path: string): Promise<boolean>;
 	size(path: string): Promise<number>;
 	mkdir(dir: string): Promise<void>;
-	/** Streams `url` to `dest`, following redirects, reporting bytes received. */
+	/** Streams `url` to `dest`, following redirects, reporting bytes received. Goes on behind what `dest` has already. */
 	download(url: string, dest: string, onProgress: (received: number, total: number) => void, signal?: AbortSignal): Promise<void>;
 	sha256(path: string): Promise<string>;
 	rename(from: string, to: string): Promise<void>;
 	unlink(path: string): Promise<void>;
+	/** Resolves after this long, or when the signal is aborted. */
+	wait(ms: number, signal?: AbortSignal): Promise<void>;
 }
+
+/** Pauses between the attempts of a download that was cut off; after one that got further they begin again. */
+const RETRY_AFTER_MS = [1000, 3000, 10_000, 20_000, 30_000];
 
 export class ModelDownloadError extends Error {
 	constructor(message: string) {
@@ -92,7 +97,20 @@ export async function downloadModel(
 	const part = `${dest}.part`;
 	if (await deps.exists(part)) await deps.unlink(part);
 	try {
-		await deps.download(modelUrl(entry), part, (received, total) => onProgress(received, total || entry.bytes), signal);
+		let got = 0;
+		for (let failed = 0; ; failed++) {
+			const before = got;
+			try {
+				await deps.download(modelUrl(entry), part, (received, total) => onProgress((got = received), total || entry.bytes), signal);
+				break;
+			} catch (err) {
+				if (got > before) failed = 0;
+				const pause = RETRY_AFTER_MS[failed];
+				// Nothing came at all: no network, or a server that refuses. A full disk does not get better either.
+				if (got === 0 || pause === undefined || signal?.aborted || /ENOSPC|EACCES|EPERM/.test(String(err))) throw err;
+				await deps.wait(pause, signal);
+			}
+		}
 		const size = await deps.size(part);
 		if (size !== entry.bytes) {
 			throw new ModelDownloadError(`Downloaded ${size} bytes, expected ${entry.bytes}. The download was incomplete or the file changed upstream.`);

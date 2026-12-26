@@ -237,7 +237,7 @@ export interface RecoveryResult {
 	typedLost?: TypedNote[];
 }
 
-const RECORDING_PLACEHOLDER = /^_Recording[^_]*_$/;
+const RECORDING_PLACEHOLDER = /^_(?:Recording|Transcribing)[^_]*_$/;
 
 /**
  * Finishes a recording that was cut off (Obsidian quit or crashed, the power went): the audio file

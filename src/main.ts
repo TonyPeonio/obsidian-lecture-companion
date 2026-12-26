@@ -36,7 +36,7 @@ import { ankiFile, flashcardsOfNote, type AnkiNote } from "./core/anki";
 import { VIDEO_PROPERTY } from "./core/video-link";
 import { REPO_URL } from "./core/report";
 import { serviceNotReady } from "./core/service-errors";
-import { reasonOf, t } from "./i18n";
+import { dayFirst, reasonOf, t } from "./i18n";
 import { said } from "./i18n-en";
 import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
@@ -52,7 +52,7 @@ import { findModel, modelPath, VAD_MODEL } from "./core/whisper/models";
 import { parseExtraArgs, WhisperServerManager, type ServerConfig, type ServerState } from "./core/whisper/server";
 import { defaultThreads, nodeLocateDeps, nodeServerDeps } from "./node/deps";
 import { convertPptxToPdf, findPptxConverter, type PptxConverter } from "./node/convert";
-import { abortError } from "./core/abort";
+import { abortError, isAbortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, describeBattery, isSummaryPlaceholder, type BatterySource } from "./core/battery";
 import { lectureCount, lectureLabel, type WaitingEntry } from "./core/waiting";
 import { WaitingRunner, type StepContext } from "./core/waiting-runner";
@@ -233,7 +233,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			id: "start-recording",
 			name: t("cmd.startRecording"),
 			checkCallback: (checking) => {
-				if (this.session.isBusy) return false;
+				if (!this.session.canRecord) return false;
 				if (!checking) void this.activateView(true);
 				return true;
 			},
@@ -328,7 +328,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				const folder = active ? this.courseOfPath(active.path) : "";
 				new RenameCourseModal(this.app, this, folder ? this.courseInFolder(folder) : "", (from, to) => {
 					this.renameCourse(from, to).then(
-						(r) => new Notice(`Renamed "${from}" to "${to}": ${r.moved ? "folder and course note moved, " : ""}${r.notes} note${r.notes === 1 ? "" : "s"} updated${r.attachments ? `, ${r.attachments} recording${r.attachments === 1 ? "" : "s"} renamed` : ""}.${r.stays ? ` "${r.stays}" is still the name of the course that your course site has now: it starts long after the last lecture here. If it is the same course, rename "${from}" to "${to}" once more, before its next lecture or slides.` : ""}${r.skipped.length ? ` Could not read or update ${r.skipped.length === 1 ? "this file; check it for links to the old names" : "these files; check them for links to the old names"}: ${r.skipped.join(", ")}.` : ""}`, r.skipped.length ? 20_000 : r.stays ? 14_000 : 8000),
+						(r) => new Notice(`Renamed "${from}" to "${to}": ${r.moved ? "folder and course note moved, " : ""}${r.notes} note${r.notes === 1 ? "" : "s"} updated${r.attachments ? `, ${r.attachments} recording${r.attachments === 1 ? "" : "s"} renamed` : ""}.${r.stays ? ` "${r.stays}" is still the name of the course that your course site has now: it starts long after the last lecture here. If it is the same course, rename "${from}" to "${to}" once more, before its next lecture or slides.` : ""}${r.early ? ` Slides of ${r.early.join(", ")} that seem to belong to "${r.stays}" stayed in the notes of "${to}". Move them if you want them with this year's.` : ""}${r.skipped.length ? ` Could not read or update ${r.skipped.length === 1 ? "this file; check it for links to the old names" : "these files; check them for links to the old names"}: ${r.skipped.join(", ")}.` : ""}`, r.skipped.length || r.early ? 20_000 : r.stays ? 14_000 : 8000),
 						(err: Error) => new Notice(`Rename failed: ${err.message}`, 10_000),
 					);
 				}).open();
@@ -408,7 +408,7 @@ export default class LectureCompanionPlugin extends Plugin {
 					const target = this.targetForExistingNote(file.path);
 					this.session.summarize(target).then(
 						(text) => (text ? new Notice(t("notice.summaryWritten")) : undefined),
-						(err: Error) => new Notice(t("notice.summaryFailed", { reason: reasonOf(err) }), 8000),
+						(err: Error) => (isAbortError(err) ? undefined : new Notice(t("notice.summaryFailed", { reason: reasonOf(err) }), 8000)),
 					);
 					void this.activateView();
 				}
@@ -1355,7 +1355,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * not be read, renamed or rewritten while the recordings were renamed. `stays` is the name that
 	 * this year's course of the site keeps, when it was last year's course that was renamed.
 	 */
-	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number; skipped: string[]; stays?: string }> {
+	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number; skipped: string[]; stays?: string; early?: string[] }> {
 		const from = fromName.trim();
 		const to = toName.trim();
 		if (!from || !to) throw new Error("Both names are needed.");
@@ -1458,6 +1458,11 @@ export default class LectureCompanionPlugin extends Plugin {
 		// The renamed one can still go on, when the site has the next one long before it begins.
 		const goesOn = [inFolder, ...inNotes].some((n) => thisYears.some(({ course }) => isOver(n, course) && !afterLongBreak(lecturesFor(course, n).at(-1), today)));
 		const isThisYears = (course?: CanvasCourse) => thisYears.some((c) => c.course === course);
+		// The days with this year's slides that stay in last year's notes. (A set note with nothing else is this year's own.)
+		const early = thisYears.flatMap(({ course }) => [inFolder, ...inNotes.filter((n) => isOver(n, course))].flatMap((n) => {
+			const lectures = lecturesFor(course, n);
+			return this.lecturesIn(n).filter((day) => !lectures.includes(day));
+		}));
 		const canvasCourse = this.courses.find((c) => isOld(vaultName(c)) && !isThisYears(c)) ?? (isThisYears(found) ? undefined : found);
 		// Not for an ordinary name: renaming the "Biology" of last year, which has an alias, leaves the name
 		// to the "Biology" that the site has this year.
@@ -1574,7 +1579,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (recordedThere() && !this.session.isBusy) this.session.reset();
 		this.halfRenamed = "";
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refreshCourses();
-		return { moved: folder instanceof TFolder, notes, attachments: attachments.renamed, skipped: attachments.skipped, ...(thisYears[0] ? { stays: thisYears[0].name } : {}) };
+		return { moved: folder instanceof TFolder, notes, attachments: attachments.renamed, skipped: attachments.skipped, ...(thisYears[0] ? { stays: thisYears[0].name } : {}), ...(early.length > 0 ? { early: [...new Set(early)].sort() } : {}) };
 	}
 
 	/** The notes in the folder at this path; none when there is no folder. */
@@ -1840,7 +1845,11 @@ export default class LectureCompanionPlugin extends Plugin {
 
 	targetForExistingNote(path: string): NoteTarget {
 		// A per-course note gets today's date section; a per-lecture note is used as-is.
-		if (this.settings.noteMode === "per-course-section" || !/\/\d{4}-\d{2}-\d{2}\.md$/.test(path)) {
+		// One that was given another name is known by its sections.
+		const file = this.vault.file(path);
+		const headings = (file && this.app.metadataCache.getFileCache(file)?.headings) ?? [];
+		const isLecture = /\/\d{4}-\d{2}-\d{2}\.md$/.test(path) || [SECTION_SUMMARY, SECTION_TRANSCRIPT].every((s) => headings.some((h) => h.level === 2 && h.heading === s));
+		if (this.settings.noteMode === "per-course-section" || !isLecture) {
 			return { path, parentHeading: dateHeading(this.settings.dateHeading, toISODate()) };
 		}
 		return { path };
@@ -1968,7 +1977,7 @@ export default class LectureCompanionPlugin extends Plugin {
 
 	/** The class-time prompt's Record button: opens the panel with the course and today's date, and starts. */
 	async recordNow(course: string): Promise<void> {
-		if (this.session.isBusy) {
+		if (!this.session.canRecord) {
 			new Notice(t("notice.recordingRuns"));
 			return;
 		}
@@ -2214,9 +2223,9 @@ export default class LectureCompanionPlugin extends Plugin {
 				this.register(() => window.clearTimeout(timer));
 				return;
 			}
-			// A recording that was audio only for a stretch (the battery saver) owes that stretch and
-			// everything after the crash: it is finished by itself, like one that was stopped properly.
-			const later = result !== null && result.entry.heldForLater === true && result.audioKept && result.noteFound && this.waiting !== undefined;
+			// What the recording holds and the note does not is written from it by itself, like the rest of
+			// a lecture that was stopped properly.
+			const later = result !== null && result.audioKept && result.noteFound && this.waiting !== undefined;
 			if (result && later) {
 				const e = result.entry;
 				this.waiting?.add({ path: e.notePath, ...(e.parentHeading ? { parentHeading: e.parentHeading } : {}), course: e.course, date: e.date, owed: { transcript: true, slides: true, summary: this.settings.summarizeOnStop } });
@@ -2506,10 +2515,10 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (course && !this.isAddedLate(typed, date, course) && addCourseAlias(this.settings, course, typed)) await this.saveSettings();
 	}
 
-	/** Called by the session after the transcript is written and before the summary. */
-	async matchSlidesForSession(course: string, date: string, target: NoteTarget, transcript: string): Promise<void> {
+	/** Called by the session after the transcript is written and before the summary. `canWrite` false: nothing is attached any more. */
+	async matchSlidesForSession(course: string, date: string, target: NoteTarget, transcript: string, canWrite?: () => boolean): Promise<void> {
 		if (this.settings.slideMatching === "off") return;
-		await this.matchSlides(course, date, target, transcript, this.settings.slideMatching);
+		await this.matchSlides(course, date, target, transcript, this.settings.slideMatching, canWrite);
 	}
 
 	/**
@@ -2517,7 +2526,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * `mode` is what the caller or dialog chose, but "Always" in settings overrides it, so a long import stops
 	 * asking the moment the setting changes (the picker's "Always take the best match" button sets it mid-run).
 	 */
-	async matchSlides(course: string, date: string, target: NoteTarget, text: string, requested: Exclude<SlideMatching, "off">): Promise<void> {
+	async matchSlides(course: string, date: string, target: NoteTarget, text: string, requested: Exclude<SlideMatching, "off">, canWrite?: () => boolean): Promise<void> {
 		if (!this.lms().configured || this.isMeeting(course)) return;
 		const mode: Exclude<SlideMatching, "off"> = this.settings.slideMatching === "always" ? "always" : requested;
 		const existing = cleanTranscript((await this.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
@@ -2530,7 +2539,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		}
 		const notice = new Notice(t("notice.matchingSlides"), 0);
 		try {
-			const result = await this.matcher.run({ canvasCourse, course, date, target, transcript: text, windowOnly: false, mode, replace: false, offerAutoAccept: true, onStatus: (m) => notice.setMessage(m) });
+			const result = await this.matcher.run({ canvasCourse, course, date, target, transcript: text, windowOnly: false, mode, replace: false, offerAutoAccept: true, ...(canWrite ? { canWrite } : {}), onStatus: (m) => notice.setMessage(m) });
 			notice.hide();
 			if (result.attached.length) new Notice(t("notice.slidesAttached", { list: result.attached.join(", ") }), 6000);
 			else if (!result.skipped && result.candidates === 0) new Notice(t("slides.noFiles", { site: this.lmsName() }), 6000);
@@ -2553,7 +2562,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			sourceName: file.basename,
 			sourcePath: selection ? undefined : file.path,
 			course: this.courseNames().find((c) => c === folderName) ?? "",
-			date: detectDate(file.basename) ?? detectDate(md.slice(0, 400)) ?? toISODate(new Date(file.stat.ctime)),
+			date: detectDate(file.basename, undefined, dayFirst()) ?? detectDate(md.slice(0, 400), undefined, dayFirst()) ?? toISODate(new Date(file.stat.ctime)),
 			forceSplit,
 		});
 	}

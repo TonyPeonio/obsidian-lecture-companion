@@ -3,7 +3,7 @@ import { citeFromTranscript } from "./cite";
 import { lectureLanguage } from "./language";
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
-import { formatTimestamp, sectionBody } from "./notes";
+import { closeFence, formatTimestamp, sectionBody } from "./notes";
 import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withListMarks, withThousands, type TranscriptPart } from "./sectioned";
 import { hasButtonMarks, hasQuestions, hasTypedNotes, typedNoteOfLine } from "./transcript";
 
@@ -612,7 +612,7 @@ export async function summarizeLectureDetailed(
 			signal,
 			onDelta: stream ? onDelta : undefined,
 		});
-		return stripThinkTags(text).trim();
+		return closeFence(stripThinkTags(text).trim());
 	};
 	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${text}\n\n${leftOutNote(omissions)}` : text);
 	const plan = planSummary(input, cfg.numCtx);

@@ -8,12 +8,12 @@ import { findModel, formatBytes, isModelInstalled } from "./core/whisper/models"
 import { installHint, locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { LMS_LABELS } from "./core/lms";
-import { suggestedIsQuicker } from "./core/hardware";
+import { suggestedIsQuicker, usesNvidia } from "./core/hardware";
 import { isThisComputer } from "./core/providers";
 import { hostOf } from "./core/whisper/speech-api";
 import { fasterModel, keepsUp, offeredModel, processorOf } from "./core/whisper/speed";
 import { HostedSetupModal } from "./hosted-setup";
-import { hasOllama, SETUP_STEPS, type SetupStep } from "./core/local-setup";
+import { hasOllama, SETUP_STEPS, type SetupState, type SetupStep } from "./core/local-setup";
 import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
 import { currentLocale, languageName, reasonOf, t } from "./i18n";
@@ -32,8 +32,8 @@ export class SetupModal extends Modal {
 	private abort = new AbortController();
 	private closed = false;
 	private hereBtn!: HTMLButtonElement;
-	/** The steps of "Set it up for me" whose end this dialog has shown. */
-	private shownDone = new Set<SetupStep>();
+	/** What this dialog has shown of each step of "Set it up for me": the progress of one must not draw the others again. */
+	private shown = new Map<SetupStep, SetupState>();
 	private wasRunning = false;
 	/** The Whisper model's own Download button is at work. */
 	private downloading = false;
@@ -75,7 +75,6 @@ export class SetupModal extends Modal {
 		this.hereBtn.addEventListener("click", () => {
 			const setup = this.plugin.localSetup;
 			if (setup.running) return setup.cancel();
-			this.shownDone.clear();
 			void setUpHere(this.plugin);
 		});
 		way(t("setup.hostedTitle"), t("setup.hostedDesc"))
@@ -128,6 +127,7 @@ export class SetupModal extends Modal {
 	onClose(): void {
 		this.closed = true;
 		this.stopListening();
+		if (this.downloading) new Notice(t("setup.downloadStopped"), 10_000);
 		window.clearInterval(this.watchTimer);
 		this.abort.abort();
 		this.contentEl.empty();
@@ -178,22 +178,27 @@ export class SetupModal extends Modal {
 		if (!setup.running && !ended) return;
 		for (const step of SETUP_STEPS) {
 			const now = setup.state(step);
-			if (now.kind === "working") {
-				// The model's row is worked on twice: downloaded, then tested.
-				this.shownDone.delete(step);
-				this.show(step, "checking", now.text || t("setup.checking"));
+			if (this.shown.get(step) === now && !(ended && now.kind === "idle")) continue;
+			this.shown.set(step, now);
+			if (now.kind === "working") this.show(step, "checking", now.text || t("setup.checking"));
+			else if (now.kind === "yours") {
+				const again = this.againLabel(step, now.text);
+				this.show(step, "missing", now.text, again ? [{ label: again, run: () => setup.again(step) }] : []);
 			}
-			else if (now.kind === "yours") this.show(step, "missing", now.text);
-			else if (now.kind === "done" && !this.shownDone.has(step)) {
-				this.shownDone.add(step);
-				void this.check(step);
-			} else if (ended && now.kind !== "done") {
-				// Stopped, or it did not work: the row has its own buttons again, and says why.
+			else if (now.kind !== "idle" || ended) {
+				// Done, stopped, or it did not work: the row has its own buttons again, also while other steps go on, and says why.
 				void this.check(step).then(() => {
-					if (now.kind === "failed") this.rows.get(step)?.status.setText(now.reason);
+					if (now.kind === "failed" && setup.state(step) === now) this.show(step, "missing", now.reason, null);
 				});
 			}
 		}
+	}
+
+	/** What opens the installer (or the page) again, or copies the command again; "" where there is nothing to open. */
+	private againLabel(step: SetupStep, text: string): string {
+		if (step === "chat") return text === t("setup.doStartOllama") ? "" : t("setup.getOllama");
+		if (process.platform === "win32") return t("setup.installOpen");
+		return installHint(process.platform, process.arch, t).command ? t("setup.copyCommand") : "";
 	}
 
 	/** The button is there while something it can get is missing (or being got). */
@@ -206,7 +211,7 @@ export class SetupModal extends Modal {
 		this.hereBtn.toggleClass("mod-cta", !setup.running);
 		this.hereBtn.toggleClass("is-hidden", !setup.running && !speech && !chat);
 		// The same file must not be downloaded twice at once.
-		this.hereBtn.disabled = this.downloading;
+		this.hereBtn.disabled = this.downloading && !setup.running;
 	}
 
 	/** Whether "Set it up for me" has this row at the moment: it is not checked or given buttons then. */
@@ -238,7 +243,8 @@ export class SetupModal extends Modal {
 		this.show(id, state, text, actions);
 	}
 
-	private show(id: string, state: State, text: string, actions: { label: string; cta?: boolean; run: (btn: HTMLButtonElement) => unknown }[] = []): void {
+	/** `actions` null: the row keeps the buttons it has. */
+	private show(id: string, state: State, text: string, actions: { label: string; cta?: boolean; run: (btn: HTMLButtonElement) => unknown }[] | null = []): void {
 		const row = this.rows.get(id);
 		if (!row || this.closed) return;
 		row.icon.empty();
@@ -249,6 +255,7 @@ export class SetupModal extends Modal {
 		else if (state !== "checking") this.missing.delete(id);
 		this.showHereButton();
 		row.status.setText(text);
+		if (!actions) return;
 		row.actions.empty();
 		for (const a of actions) {
 			const btn = row.actions.createEl("button", { text: a.label, cls: a.cta ? "mod-cta" : "" });
@@ -287,7 +294,7 @@ export class SetupModal extends Modal {
 			this.watchWhisper();
 		} });
 		if (process.platform === "win32") {
-			const nvidia = hw.gpu.vendor === "nvidia";
+			const nvidia = usesNvidia(hw.gpu);
 			actions.push({ label: nvidia ? t("setup.installGpu") : t("setup.installCpu"), cta: !fix, run: async () => {
 				if (await installWhisperWindows(this.plugin, nvidia ? "cuda" : "cpu")) this.watchWhisper();
 			} });

@@ -1,7 +1,9 @@
 import { type App, ItemView, MarkdownRenderer, Menu, Modal, setIcon, type WorkspaceLeaf } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
 import type { TranscriptSegment } from "./core/audio/pipeline";
-import { formatTimestamp, SECTION_MY_NOTES, toISODate } from "./core/notes";
+import { formatTimestamp, SECTION_MY_NOTES, SECTION_TRANSCRIPT, toISODate } from "./core/notes";
+import { recordingParts } from "./core/play-target";
+import { ConfirmModal } from "./whisper-setup";
 import { MARK_LABELS, TYPED_NOTE_MAX_CHARS } from "./core/transcript";
 import { NoteDraft } from "./core/typed-note";
 import { HOLD_RELEASE_MARGIN } from "./core/battery";
@@ -58,6 +60,10 @@ export class LectureView extends ItemView {
 	private noteInput!: HTMLInputElement;
 	/** Remembers when the note in the box was begun: that is the time it gets. */
 	private noteDraft = new NoteDraft();
+	/** The day on which the date was typed here. Typed on another day, or never, it is not meant for a new recording. */
+	private dateTypedOn = "";
+	/** The session's state when it was last drawn: a new lecture begins with an empty panel. */
+	private shown = "";
 	private fileInput!: HTMLInputElement;
 	private serverPill!: HTMLElement;
 	private levelMeter!: HTMLProgressElement;
@@ -133,7 +139,8 @@ export class LectureView extends ItemView {
 		});
 
 		const buttons = bar.createDiv({ cls: "lc-buttons", attr: { role: "toolbar", "aria-label": t("panel.title") } });
-		this.recordBtn = labelButton(buttons, "mic", t("panel.recordShort"), t("panel.record"), () => void this.startRecording());
+		// The second click of a double-click on Stop lands here, where Record takes its place.
+		this.recordBtn = labelButton(buttons, "mic", t("panel.recordShort"), t("panel.record"), (e) => void (e.detail > 1 || this.startRecording()));
 		this.recordBtn.addClass("mod-cta");
 		this.pauseBtn = iconButton(buttons, "pause", t("panel.pause"), () => this.togglePause());
 		this.stopBtn = labelButton(buttons, "square", t("panel.stopShort"), t("panel.stop"), () => void this.stopRecording());
@@ -158,7 +165,10 @@ export class LectureView extends ItemView {
 		// deleted, and when the pointer or the keyboard reaches the toolbar (Local Vault Agent may
 		// have been switched on or off since).
 		this.courseInput.addEventListener("input", () => this.syncNoteButtons());
-		this.dateInput.addEventListener("input", () => this.syncNoteButtons());
+		this.dateInput.addEventListener("input", () => {
+			this.dateTypedOn = toISODate();
+			this.syncNoteButtons();
+		});
 		this.dateInput.addEventListener("change", () => this.syncNoteButtons());
 		buttons.addEventListener("pointerenter", () => this.syncNoteButtons());
 		buttons.addEventListener("focusin", () => this.syncNoteButtons());
@@ -234,6 +244,8 @@ export class LectureView extends ItemView {
 		const session = this.plugin.session;
 		this.unsubscribe.push(
 			session.subscribe(() => {
+				if (session.status === "starting" && this.shown !== "starting") this.rebuildTranscript();
+				this.shown = session.status;
 				this.render();
 				this.appendMarks();
 			}),
@@ -363,7 +375,7 @@ export class LectureView extends ItemView {
 		const known = this.plugin.isMeeting(this.courseInput.value);
 		if (known) this.meetingBox.checked = true;
 		else if (!this.meetingTouched) this.meetingBox.checked = false;
-		this.meetingBox.disabled = known || this.plugin.session.isLive;
+		this.meetingBox.disabled = known || !this.plugin.session.canRecord;
 	}
 
 	/** Records a ticked Meeting box in settings before the note is created. */
@@ -373,14 +385,15 @@ export class LectureView extends ItemView {
 
 	private async startRecording(): Promise<void> {
 		const session = this.plugin.session;
-		if (session.isBusy) return;
+		if (!session.canRecord) return;
 		const course = this.courseInput.value.trim();
 		if (!course) {
 			new Notice(t("notice.needCourse"));
 			this.courseInput.focus();
 			return;
 		}
-		this.rebuildTranscript();
+		// The panel may have been open since yesterday.
+		if (this.dateTypedOn !== toISODate()) this.dateInput.value = toISODate();
 		try {
 			await this.applyMeeting(course);
 			await session.start(course, this.dateInput.value || toISODate());
@@ -391,10 +404,11 @@ export class LectureView extends ItemView {
 
 	/** Fills in the course and date and starts recording (the class-time prompt's Record button). */
 	async recordFor(course: string, date: string): Promise<void> {
-		if (this.plugin.session.isBusy) return;
+		if (!this.plugin.session.canRecord) return;
 		if (this.plugin.session.status === "done" || this.plugin.session.status === "error") this.plugin.session.reset();
 		this.courseInput.value = course;
 		this.dateInput.value = date;
+		this.dateTypedOn = toISODate();
 		this.meetingTouched = false;
 		this.syncMeeting();
 		await this.startRecording();
@@ -599,13 +613,26 @@ export class LectureView extends ItemView {
 				const bytes = await file.arrayBuffer();
 				const pcm = await decodeAudioFile(bytes);
 				notice.hide();
-				const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, { name: file.name, bytes });
+				const date = this.dateInput.value || toISODate();
+				const again = await this.sameRecording(course, date, file);
+				if (again && !(await new ConfirmModal(this.app, t("again.title"), t("again.text", { name: file.name }), t("again.replace")).ask())) return;
+				const target = await this.plugin.session.transcribeAudio(course, date, pcm, { name: file.name, bytes, ...(again ? { again } : {}) });
 				if (target) new Notice(t("notice.noteWritten", { path: target.path }));
 			});
 		} catch (err) {
 			notice.hide();
 			this.plugin.sayEnded(err as Error, t("notice.fileFailed", { name: file.name, reason: reasonOf(err) }));
 		}
+	}
+
+	/** The recording in the lecture's transcript that this file is (by its name and size), or null. */
+	private async sameRecording(course: string, date: string, file: File): Promise<{ link: string; path: string } | null> {
+		const target = this.plugin.noteTargetFor(course, date);
+		for (const { audio: link } of recordingParts((await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "")) {
+			const dest = link === null ? null : this.app.metadataCache.getFirstLinkpathDest(link, target.path);
+			if (link !== null && dest?.name === file.name && dest.stat.size === file.size) return { link, path: dest.path };
+		}
+		return null;
 	}
 
 	/** Paste box for notes that exist only as text (another app, an old file, a chat export). */
@@ -708,7 +735,8 @@ export class LectureView extends ItemView {
 		const server: ServerState = this.plugin.server.state;
 		const live = session.isLive;
 
-		this.recordBtn.toggleClass("is-hidden", live || session.status === "summarizing");
+		// Also while the last lecture is still being finished: the waiting list does the rest beside the recording.
+		this.recordBtn.toggleClass("is-hidden", !session.canRecord);
 		this.newBtn.toggleClass("is-hidden", !(session.status === "done" || session.status === "error"));
 		this.importBtn.toggleClass("is-hidden", live || session.status === "summarizing");
 		// Without a course site there is nothing to pull: the button goes away instead of nagging.
@@ -718,7 +746,7 @@ export class LectureView extends ItemView {
 		// The source of a running recording cannot change; a change in the settings tab shows here.
 		const source = parseAudioSource(this.plugin.settings.audioSource);
 		if (this.sourceSelect.value !== source) this.sourceSelect.value = source;
-		this.sourceSelect.disabled = live || session.status === "summarizing";
+		this.sourceSelect.disabled = !session.canRecord;
 		this.importantBtn.toggleClass("is-hidden", !capturing);
 		this.confusingBtn.toggleClass("is-hidden", !capturing);
 		this.catchUpBtn.toggleClass("is-hidden", !capturing);
@@ -731,8 +759,8 @@ export class LectureView extends ItemView {
 		this.stopBtn.toggleClass("is-hidden", !(session.status === "recording" || session.status === "paused"));
 		setIcon(this.pauseBtn, session.status === "paused" ? "play" : "pause");
 		this.pauseBtn.setAttribute("aria-label", session.status === "paused" ? t("panel.resume") : t("panel.pause"));
-		this.courseInput.disabled = live;
-		this.dateInput.disabled = live;
+		this.courseInput.disabled = !session.canRecord;
+		this.dateInput.disabled = !session.canRecord;
 		this.syncMeeting();
 		// Only when something they depend on changed: this runs many times a second while recording.
 		if (this.noteButtonsNow() !== this.noteButtonsKey) this.syncNoteButtons();
@@ -787,6 +815,7 @@ export class LectureView extends ItemView {
 			return t("panel.audioOnlyBattery", { percent, above });
 		}
 		if (capturing && session.lagSec > LAGGING_SEC && !speechUrl(this.plugin.settings)) return t("panel.tooSlow", { model: this.plugin.settings.whisperModel });
+		if (!capturing && session.autoStopNotice) return session.autoStopNotice;
 		// The lectures that wait have their own line (`renderQueue`), also during a recording.
 		return "";
 	}
@@ -808,6 +837,10 @@ export class LectureView extends ItemView {
 		this.queueRenderedAt = now;
 		this.queueDirty = false;
 		const snapshot = this.plugin.waiting?.snapshot() ?? { rows: [], levels: null };
+		// The one that is being finished here is on the list only in case Obsidian is closed meanwhile.
+		const session = this.plugin.session;
+		const own = session.summaryTarget ?? (session.status === "matching" ? session.target : undefined);
+		if (own) snapshot.rows = snapshot.rows.filter((r) => r.path !== own.path || (r.parentHeading ?? "") !== (own.parentHeading ?? ""));
 		if (snapshot.rows.length === 0) {
 			if (this.queueEl.hasClass("is-hidden")) return;
 			const hadFocus = this.queueEl.contains(this.queueEl.ownerDocument.activeElement);
@@ -968,7 +1001,7 @@ function iconButton(parent: HTMLElement, icon: string, label: string, onClick: (
 }
 
 /** A button that says what it does; `hint` is its longer description. */
-function labelButton(parent: HTMLElement, icon: string, text: string, hint: string, onClick: () => void): HTMLButtonElement {
+function labelButton(parent: HTMLElement, icon: string, text: string, hint: string, onClick: (e: MouseEvent) => void): HTMLButtonElement {
 	const btn = parent.createEl("button", { cls: "lc-btn lc-btn-label", attr: { "aria-label": hint } });
 	setIcon(btn.createSpan({ cls: "lc-btn-icon", attr: { "aria-hidden": "true" } }), icon);
 	btn.createSpan({ text });

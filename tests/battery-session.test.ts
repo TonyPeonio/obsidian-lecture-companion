@@ -148,6 +148,8 @@ class World {
 	sessionNote = NOTE;
 	/** A test holds this open: a session that starts waits here, before its note is known (as on a slow course list). */
 	aliasGate: Promise<void> = Promise.resolve();
+	/** Rejects: the lecture note cannot be made. */
+	noteGate: Promise<void> = Promise.resolve();
 	/** No chat model is installed, or its server is off. */
 	chatMissing = false;
 	/** Whisper answers the list's requests with an error: a failure of the lecture's own, which is counted. */
@@ -397,6 +399,7 @@ class World {
 			recordSpeed: (model: string, sec: number) => void this.speeds.set(model, sec),
 			learnCourseAlias: async () => this.aliasGate,
 			ensureLectureNote: async () => {
+				await this.noteGate;
 				if (!this.notes.has(this.sessionNote)) this.notes.set(this.sessionNote, SKELETON);
 				return { path: this.sessionNote };
 			},
@@ -1093,10 +1096,10 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		const running = world.runner.run();
 		await until(() => world.httpCalls === 2, "the second chunk to be with Whisper");
 		let fail!: (err: Error) => void;
-		world.aliasGate = new Promise((_, reject) => (fail = reject));
+		world.noteGate = new Promise((_, reject) => (fail = reject));
 		const starting = session.start("Bio", "2026-11-18");
 		answer(await ok(2));
-		fail(new Error("the course list could not be read"));
+		fail(new Error("the folder is read-only"));
 		await expect(starting).rejects.toThrow();
 		expect(session.isBusy).toBe(false);
 		expect(await running).toBe(0);

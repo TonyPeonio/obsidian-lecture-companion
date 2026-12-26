@@ -70,7 +70,7 @@ export class ClassReminders {
 
 	private async tick(): Promise<void> {
 		const s = this.plugin.settings;
-		if (!s.classReminders || this.plugin.session.isBusy) return;
+		if (!s.classReminders || !this.plugin.session.canRecord) return;
 		const now = new Date();
 		const due = dueReminders(await this.todaysClasses(now), now, Math.max(1, s.reminderLeadMinutes), this.shown);
 		const first = due[0];

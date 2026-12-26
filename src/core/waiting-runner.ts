@@ -417,14 +417,28 @@ export class WaitingRunner {
 		return job ? { entry: job.entry, step: job.step } : null;
 	}
 
-	/** Puts a lecture on the list (or adds to what it owes). Synchronous: it is called on unload too. */
-	add(entry: Omit<WaitingEntry, "attempts" | "addedAt">): void {
+	/**
+	 * Puts a lecture on the list (or adds to what it owes). Synchronous: it is called on unload too.
+	 * `summaryInNote`: its summary is written, and only what comes after it (the flashcards) is owed.
+	 */
+	add(entry: Omit<WaitingEntry, "attempts" | "addedAt">, summaryInNote = false): void {
 		// Written even after unload: a recording that is saved while the plugin is being unloaded
 		// puts itself on the list then. Read, merged and written in one go, so the plugin instance
 		// loaded in this one's place loses nothing of its own.
 		this.persist(addWaiting(this.list(), { ...entry, attempts: 0, addedAt: this.now() }));
 		// New work for this lecture: a summary the list wrote earlier is not the lecture's any more.
-		this.summaryInNote.delete(keyOf(entry));
+		if (summaryInNote) this.summaryInNote.add(keyOf(entry));
+		else this.summaryInNote.delete(keyOf(entry));
+	}
+
+	/**
+	 * No summary of this lecture is to be written by the list (it was on it only in case the session's
+	 * own was cut off). What else the lecture owes stays.
+	 */
+	summaryNotOwed(target: { path: string; parentHeading?: string }): void {
+		const list = this.list();
+		const entry = list.find((e) => sameLecture(e, target));
+		if (entry?.owed.summary) this.save(replaceWaiting(list, { ...entry, owed: { ...entry.owed, summary: false } }));
 	}
 
 	/**
@@ -490,6 +504,11 @@ export class WaitingRunner {
 		const waiting = new Set(this.list().map(keyOf));
 		for (const [key, service] of this.unserved) if (waiting.has(key)) return service;
 		return null;
+	}
+
+	/** Whether this lecture is on the list with its summary still to come. */
+	owesSummary(target: { path: string; parentHeading?: string }): boolean {
+		return this.list().some((e) => sameLecture(e, target) && e.owed.summary);
 	}
 
 	/** Whether this lecture is on the list with its transcript still to come. */

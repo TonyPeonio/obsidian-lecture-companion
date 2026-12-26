@@ -408,7 +408,8 @@ describe("slides of this year's course are filed before its first lecture", () =
 	it.each(LAYOUTS)("%s: the years stay apart", async (_layout, settings, notes, note) => {
 		const app = await withSyllabus(settings, notes);
 		on("2026-08-30");
-		expect(await app.plugin.renameCourse("Biology", "Biology 2025")).toMatchObject({ stays: "Biology" });
+		// They are with last year's notes, and the rename says so.
+		expect(await app.plugin.renameCourse("Biology", "Biology 2025")).toMatchObject({ stays: "Biology", early: ["2026-08-27"] });
 		expect(app.saved()).toMatchObject({ courseAliases: "", classSchedule: "Biology = Mon 10:00-11:00", pastCourses: "biology 2025 = Biology", formerCourseNames: "" });
 		expect(goes(app, "Biology", "2026-09-02")).toBe(note);
 		expect(app.has(note)).toBe(false);
@@ -419,11 +420,38 @@ describe("slides of this year's course are filed before its first lecture", () =
 		expect(app.read(note)).toContain("Week 3 Sorting");
 	});
 
+	it.each([
+		["2026-08-27", true],
+		["2026-05-05", false],
+	])("the message of the rename names the days whose slides stay with last year's: slides of %s", async (day, said) => {
+		haveCanvas([THIS]);
+		on("2026-08-30");
+		const app = await startPlugin({ files: { "Courses/Biology/2026-05-12.md": lastYears, [`Courses/Biology/${day}.md`]: lectureOnDisk({ ...early, date: day }) }, settings: { ...CANVAS, noteMode: "per-lecture" } });
+		app.open("Courses/Biology/2026-05-12.md");
+		await app.command("rename-course");
+		type(app.modal.modalEl.querySelectorAll("input")[1]!, "Biology 2025");
+		await app.press("Rename");
+		await until("the notice", () => app.notices().includes("Renamed"));
+		expect(app.notices().includes('Slides of 2026-08-27 that seem to belong to "Biology" stayed in the notes of "Biology 2025". Move them if you want them with this year\'s.')).toBe(said);
+		expect(app.notices().includes("Slides of")).toBe(said);
+	});
+
+	it("this year's own note has the early slides: none stay with last year's", async () => {
+		const app = await withSyllabus({ courseNotes: "BIO101 = Notes/bio26.md\nBiology = Notes/bio.md" }, { "Notes/bio.md": OLD_NOTE });
+		expect(app.read("Notes/bio26.md")).toContain("[[Syllabus.pdf|");
+		on("2026-08-30");
+		const done = await app.plugin.renameCourse("Biology", "Biology 2025");
+		expect(done).toMatchObject({ stays: "Biology" });
+		expect(done).not.toHaveProperty("early");
+	});
+
 	it("after that, one more rename to the same name makes them one course", async () => {
 		const app = await withSyllabus({ noteMode: "per-lecture" }, { "Courses/Biology/2026-05-12.md": lastYears });
 		on("2026-08-30");
 		await app.plugin.renameCourse("Biology", "Life");
-		expect(await app.plugin.renameCourse("Biology", "Life")).not.toHaveProperty("stays");
+		const done = await app.plugin.renameCourse("Biology", "Life");
+		expect(done).not.toHaveProperty("stays");
+		expect(done).not.toHaveProperty("early");
 		expect(app.saved()).toMatchObject({ courseAliases: "2 = Life", classSchedule: "Life = Mon 10:00-11:00", pastCourses: "" });
 	});
 
@@ -656,7 +684,8 @@ describe("slides of this year's course are filed before its first lecture", () =
 		const app = await withSyllabus({ courseNotes: "1 = Notes/bio.md" }, { "Notes/bio.md": OLD_NOTE }, [{ ...THIS, decks: [SYLLABUS] }, LAST]);
 		expect(app.read("Courses/Biology/Biology.md")).toContain("[[Syllabus.pdf|");
 		on("2026-08-30");
-		expect(await app.plugin.renameCourse("Biology", "Biology 2025")).toMatchObject({ stays: "Biology" });
+		// (The folder goes to last year's.)
+		expect(await app.plugin.renameCourse("Biology", "Biology 2025")).toMatchObject({ stays: "Biology", early: ["2026-08-27"] });
 		expect(goes(app, "Biology 2025")).toBe("Notes/bio.md");
 		expect(goes(app, "Biology", "2026-09-02")).toBe("Courses/Biology/Biology.md");
 	});

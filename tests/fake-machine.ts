@@ -232,6 +232,7 @@ export function nodeDownloadDeps() {
 			machine.files.delete(from);
 		},
 		unlink: async (path: string) => void machine.files.delete(path),
+		wait: async () => undefined,
 	};
 }
 

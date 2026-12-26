@@ -58,6 +58,13 @@ export function dateLocale(): string | undefined {
 	return dictionary(locale) === EN ? undefined : locale;
 }
 
+/** Whether 5/10 is 5 October to the reader: by Obsidian's language, and in English by the computer's region. */
+export function dayFirst(): boolean {
+	const locale = currentLocale();
+	const parts = new Intl.DateTimeFormat(locale === "en" ? undefined : locale).formatToParts(new Date(2026, 9, 5)).map((p) => p.type);
+	return parts.indexOf("day") < parts.indexOf("month");
+}
+
 /** The name of a language in the interface's language, or `english` where the interface is English. */
 export function languageName(code: string, english: string, locale = currentLocale()): string {
 	if (dictionary(locale) === EN) return english;

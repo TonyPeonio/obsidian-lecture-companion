@@ -4,9 +4,10 @@ import { parseSlideMatching, type SlideMatching } from "./settings";
 
 import { type App, Modal, TFile, TFolder } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
-import { detectDate, extractTodos, isLectureNote, renderLectureNote, SECTION_MY_NOTES, SECTION_SLIDES, stripFrontmatter, toISODate } from "./core/notes";
+import { dayComesFirst, detectDate, extractTodos, isLectureNote, renderLectureNote, SECTION_MY_NOTES, SECTION_SLIDES, stripFrontmatter, toISODate } from "./core/notes";
+import { isAbortError } from "./core/abort";
 import type LectureCompanionPlugin from "./main";
-import { t } from "./i18n";
+import { dayFirst, t } from "./i18n";
 import { cleanTranscript } from "./session";
 import type { NoteTarget } from "./vault";
 
@@ -97,8 +98,13 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 	// the summary is left for later, and the import does not end as failed over it.
 	if (opts.summarize && plugin.session.isBusy) new Notice(t("notice.importNoSummary", { path: target.path }), 12_000);
 	else if (opts.summarize) {
-		await plugin.session.summarize(target, { course, date: opts.date });
-		summarized = true;
+		try {
+			await plugin.session.summarize(target, { course, date: opts.date });
+			summarized = true;
+		} catch (err) {
+			// Cancelled, or it gave way to a recording: the notes are imported all the same.
+			if (!isAbortError(err)) throw err;
+		}
 	}
 	return { target, created, slides, summarized, todos: todosAdded };
 }
@@ -106,6 +112,8 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 /** Notes in a folder that are not lecture notes yet, with the date each file name implies. */
 export async function listImportableNotes(plugin: LectureCompanionPlugin, folder: TFolder): Promise<{ file: TFile; date: string | null }[]> {
 	const out: { file: TFile; date: string | null }[] = [];
+	// "05.10.2026" next to "19.10.2026" is 5 October.
+	const dayIsFirst = dayComesFirst(folder.children.map((c) => c.name), dayFirst());
 	for (const child of folder.children) {
 		if (!(child instanceof TFile) || child.extension !== "md") continue;
 		// The course note lives in the course folder too (`<course>/<course>.md`); it is not a lecture.
@@ -113,7 +121,7 @@ export async function listImportableNotes(plugin: LectureCompanionPlugin, folder
 		const md = await plugin.app.vault.cachedRead(child);
 		if (isLectureNote(md)) continue;
 		if (!stripFrontmatter(md).trim()) continue;
-		const date = detectDate(child.basename) ?? detectDate(md.slice(0, 400)) ?? null;
+		const date = detectDate(child.basename, undefined, dayIsFirst) ?? detectDate(md.slice(0, 400), undefined, dayIsFirst) ?? null;
 		out.push({ file: child, date });
 	}
 	return out.sort((a, b) => a.file.basename.localeCompare(b.file.basename));

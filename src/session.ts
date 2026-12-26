@@ -6,7 +6,7 @@ import { Chunker } from "./core/audio/chunker";
 import { TranscriptionPipeline, type PipelineProgress, type TranscriptSegment } from "./core/audio/pipeline";
 import { flashcardsOfNote } from "./core/anki";
 import { generateFlashcards, renderFlashcards, SECTION_FLASHCARDS, type FlashcardInput } from "./core/flashcards";
-import { extractTodos, safeFileName, sectionBody, SECTION_MY_NOTES, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
+import { extractTodos, headingsBelow, safeFileName, sectionBody, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
 import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
 import { AudioCopyWriter } from "./core/recording";
@@ -16,6 +16,7 @@ import { lectureLabel, owesAnything, type Owed } from "./core/waiting";
 import { waitingNotice } from "./core/waiting-runner";
 import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
+import { withoutRecording } from "./core/play-target";
 import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
 import { serviceNotReady } from "./core/service-errors";
 import { chunkLengths, sendWav, speechUrl } from "./speech";
@@ -34,6 +35,13 @@ export type SessionStatus = "idle" | "starting" | "recording" | "paused" | "tran
 export const LAGGING_SEC = 60;
 /** How many requests of a lecture it takes to judge this computer's speed. */
 const MIN_TIMED_REQUESTS = 5;
+
+/** Below this there is not even the noise of an empty room: the microphone gives zeros, it is muted. */
+const NO_SOUND = 0.00001;
+/** So many seconds of nothing are said. */
+const NO_SOUND_SEC = 20;
+/** Record waits this long at most for the course site to say its courses. */
+const ALIAS_WAIT_MS = 3000;
 
 const EMPTY_PROGRESS: PipelineProgress = { recordedSec: 0, transcribedSec: 0, queued: 0, busy: false };
 
@@ -70,6 +78,18 @@ export interface MovedRecording {
 const AUDIO_CLOSE_TRIES = 10;
 const AUDIO_CLOSE_PAUSE_MS = 250;
 
+/** A file the user picked. `again`: the note has this recording already, at `path`; its transcript is written anew. */
+export interface PickedRecording {
+	name: string;
+	bytes: ArrayBuffer;
+	again?: { link: string; path: string };
+}
+
+/** Resolves when `work` has ended or the signal is given, whichever comes first. */
+function unlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
+	return Promise.race([work, new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true })))]);
+}
+
 export class LectureSession {
 	status: SessionStatus = "idle";
 	course = "";
@@ -93,6 +113,8 @@ export class LectureSession {
 
 	/** Why the last recording stopped on its own, if it did. */
 	autoStopReason?: string;
+	/** The same in the student's language, for the panel: it stays there until the next recording. */
+	autoStopNotice?: string;
 	/**
 	 * Set while a recording keeps the audio but sends nothing to Whisper, for the panel to say so.
 	 * Not an error, and not shown as one.
@@ -112,8 +134,22 @@ export class LectureSession {
 	/** Transcript already in the note from an earlier recording of the same lecture. */
 	private priorTranscript = "";
 	private lastTick = 0;
+	/** How long the recording was at `lastTick`. */
+	private lastRecorded = 0;
 	private lastSpeechAt = 0;
+	/** The recorder has delivered sound (a muted microphone gives zeros), and the notice that it has not. */
+	private heard = false;
+	private noSound?: Notice;
+	/** Counts the recordings, so that something that began with one knows whether it still runs. */
+	private run = 0;
 	private stopping = false;
+	/** Given when the next recording begins while this lecture is still being finished: the rest goes on the waiting list. */
+	private leaving = new AbortController();
+	/** Settles when what the session does has ended altogether (`finish` passes states that look like an end). */
+	private work: Promise<void> = Promise.resolve();
+	private working = false;
+	/** The file being transcribed is moved to its lecture at the end (the recording inbox): it can be read again later. */
+	private movable = false;
 	/** The plugin has been unloaded: what is running is brought to an end, and nothing new is started. */
 	private disposed = false;
 	private summaryAbort?: AbortController;
@@ -144,8 +180,11 @@ export class LectureSession {
 	private listeners = new Set<() => void>();
 	/** Called while a recording still runs, just before it is stopped by any way (see `onBeforeStop`). */
 	private beforeStopListeners = new Set<() => void>();
-	/** `finish` is summarizing its own recording or file (the only summary that may start while the session is live). */
-	private summaryAfterStop = false;
+	/**
+	 * `finish` is summarizing its own recording or file (the only summary that may start while the
+	 * session is live): what takes that summary off the waiting list when none is owed after all.
+	 */
+	private summaryAfterStop: (() => void) | null = null;
 	/**
 	 * The transcript of this session is in its note, and only the summary after it failed or was
 	 * cancelled (no chat model yet, most often). The error that ends `stop` is then not a lost lecture.
@@ -217,6 +256,45 @@ export class LectureSession {
 	}
 
 	/**
+	 * Whether Record can be pressed: nothing runs, or only what the waiting list can finish later,
+	 * beside the recording (a transcript whose audio is kept, the slides, a summary).
+	 */
+	get canRecord(): boolean {
+		if (!this.isBusy) return true;
+		if (!this.plugin.waiting || this.disposed) return false;
+		if (this.status === "finishing" || this.status === "transcribing") return this.audioPath !== undefined || this.movable;
+		return this.status === "matching" || this.status === "summarizing";
+	}
+
+	/**
+	 * The next lecture begins: what is left of the last one (or of a file) goes on the waiting list.
+	 * Nothing is waited for that takes long, not even the request that is with Whisper.
+	 */
+	private async giveWay(): Promise<void> {
+		this.leaving.abort();
+		if (this.status === "finishing" || this.status === "transcribing") {
+			// The last piece may still be on its way from the microphone: held as well.
+			this.pipeline?.setHold(true);
+			this.pipeline?.leaveRest();
+		} else this.cancelSummary();
+		await this.work;
+	}
+
+	/** Something that keeps the session busy begins; the function returned says that it has ended. */
+	private begin(): () => void {
+		if (this.leaving.signal.aborted) this.leaving = new AbortController();
+		let ended!: () => void;
+		this.working = true;
+		this.work = new Promise((resolve) => {
+			ended = () => {
+				this.working = false;
+				resolve();
+			};
+		});
+		return ended;
+	}
+
+	/**
 	 * True from Start until this recording has been closed (audio closed, transcript written): the
 	 * journal entry is then this recording's, which is open, and not that of one that was cut off.
 	 */
@@ -244,19 +322,25 @@ export class LectureSession {
 	}
 
 	/**
-	 * A note, or a folder of notes, was renamed or moved: what this session still owes the course
-	 * TODO list for a lecture in it (`deadlinesOwed`) goes with it, as the waiting list's entries do.
+	 * A note, or a folder of notes, was renamed or moved: the recording and the summary go on in it,
+	 * and what this session still owes the course TODO list for a lecture in it (`deadlinesOwed`)
+	 * goes with it, as the waiting list's entries do.
 	 */
 	notesRenamed(oldPath: string, newPath: string): void {
-		if (!oldPath || oldPath === newPath || this.deadlinesOwed.size === 0) return;
+		if (!oldPath || oldPath === newPath) return;
 		const prefix = `${oldPath}/`;
+		const movedTo = (path: string): string => (path === oldPath ? newPath : path.startsWith(prefix) ? `${newPath}/${path.slice(prefix.length)}` : path);
+		// In place: the work that is going on holds the same object.
+		for (const note of new Set([this.target, this.summaryNote])) if (note) note.path = movedTo(note.path);
+		if (this.audioPath) this.audioPath = movedTo(this.audioPath);
+		const open = this.journalOpen ? this.plugin.vault.journal().read() : null;
+		if (open) this.plugin.vault.journal().write({ ...open, notePath: movedTo(open.notePath), audioPath: movedTo(open.audioPath) });
 		const moved = new Map<string, string>();
 		for (const [key, before] of this.deadlinesOwed) {
 			const cut = key.indexOf("\n");
 			const path = key.slice(0, cut);
 			const rest = key.slice(cut);
-			const to = path === oldPath ? newPath : path.startsWith(prefix) ? `${newPath}/${path.slice(prefix.length)}` : path;
-			moved.set(`${to}${rest}`, before);
+			moved.set(`${movedTo(path)}${rest}`, before);
 		}
 		this.deadlinesOwed = moved;
 	}
@@ -277,13 +361,17 @@ export class LectureSession {
 		this.error = undefined;
 		this.summary = "";
 		this.audioPath = undefined;
+		this.movable = false;
+		this.leaving = new AbortController();
 		this.autoStopReason = undefined;
+		this.autoStopNotice = undefined;
 		this.stopWatchingBattery();
 		this.audioOnly = null;
 		this.live = false;
 		this.batteryHold = false;
 		this.whisperDown = false;
 		this.heldAny = false;
+		this.heard = false;
 		this.priorTranscript = "";
 		this.segments.length = 0;
 		this.marks.length = 0;
@@ -297,9 +385,15 @@ export class LectureSession {
 	}
 
 	async start(course: string, date = toISODate()): Promise<void> {
-		if (this.isBusy) throw new Error(t("err.sessionRunning"));
+		if (!this.canRecord) throw new Error(t("err.sessionRunning"));
 		const name = course.trim();
 		if (!name) throw new Error(t("err.chooseCourse"));
+		if (this.isBusy || this.working) {
+			await this.giveWay();
+			// Pressed twice: the first one has it.
+			if (this.isBusy) throw new Error(t("err.sessionRunning"));
+			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is recorded.");
+		}
 		this.reset();
 		this.course = name;
 		this.date = date;
@@ -321,7 +415,16 @@ export class LectureSession {
 			// On a low battery Whisper is not started at all: loading the model is the expensive part.
 			const holdFromStart = canCopy && nextHold(policy, reading, false);
 			let whisperError: Error | undefined;
-			if (!holdFromStart) {
+			// Where the audio is kept anyway, nothing waits for Whisper: the model loads for seconds, now and
+			// then for minutes, while the lecturer speaks. The pieces wait for it (see `makePipeline`).
+			const keeps = canCopy && (this.plugin.settings.keepAudio || couldHoldTranscription(policy, reading));
+			const run = ++this.run;
+			if (!holdFromStart && keeps) {
+				this.plugin.startServer().catch((err: unknown) => {
+					const runs = this.status === "starting" || this.status === "recording" || this.status === "paused";
+					if (this.run === run && runs && !this.disposed) this.whisperFailed(err instanceof Error ? err : new Error(String(err)));
+				});
+			} else if (!holdFromStart) {
 				try {
 					await this.plugin.startServer();
 				} catch (err) {
@@ -331,7 +434,9 @@ export class LectureSession {
 					whisperError = err instanceof Error ? err : new Error(String(err));
 				}
 			}
-			await this.plugin.learnCourseAlias(name, date);
+			// Asks the course site when its courses are not known yet. A slow site must not cost the first minutes.
+			const alias = this.plugin.learnCourseAlias(name, date).catch((err: Error) => logError(`The course site's name for ${name} was not found: ${err.message}`));
+			await Promise.race([alias, new Promise<void>((resolve) => window.setTimeout(resolve, ALIAS_WAIT_MS))]);
 			this.target = await this.plugin.ensureLectureNote(name, date);
 			this.settle();
 			// The journal has one slot. An entry that is still in it is a recording whose saving on
@@ -357,11 +462,7 @@ export class LectureSession {
 			const format = settings.keepAudio || couldHoldTranscription(policy, reading) || whisperError ? this.recorder.audioFormat() : null;
 			if (format) await this.openAudioCopy(format.extension);
 			this.live = true;
-			if (whisperError) {
-				this.whisperDown = true;
-				logError(`whisper-server did not start: ${whisperError.message}`);
-				new Notice(t("notice.whisperDidNotStart", { reason: reasonOf(whisperError) }), 12_000);
-			}
+			if (whisperError) this.whisperFailed(whisperError);
 			this.refreshHold();
 			this.writeJournal();
 			await this.recorder.start({ source: parseAudioSource(settings.audioSource), deviceId: settings.inputDeviceId, keepAudio: format !== null, platform: desktopPlatform() }, {
@@ -379,6 +480,11 @@ export class LectureSession {
 				},
 				onLevel: (level) => {
 					this.level = level;
+					if (level > NO_SOUND) {
+						this.heard = true;
+						this.noSound?.hide();
+						this.noSound = undefined;
+					}
 					this.levelDirty = true;
 					if (level >= 0.01 && this.status === "recording") this.lastSpeechAt = Date.now();
 				},
@@ -403,6 +509,7 @@ export class LectureSession {
 			}, 100);
 			this.flushTimer = window.setInterval(() => void this.flushPartial(), 60_000);
 			this.lastTick = Date.now();
+			this.lastRecorded = 0;
 			this.lastSpeechAt = Date.now();
 			this.watchdogTimer = window.setInterval(() => this.watchdog(), 5_000);
 			// The recording is embedded in the note from the first second, not from the first transcript.
@@ -420,6 +527,14 @@ export class LectureSession {
 		}
 	}
 
+	/** Whisper did not start: the recording is audio only to its end, and the transcript is written from it later. */
+	private whisperFailed(err: Error): void {
+		this.whisperDown = true;
+		logError(`whisper-server did not start: ${err.message}`);
+		new Notice(t("notice.whisperDidNotStart", { reason: reasonOf(err) }), 12_000);
+		this.refreshHold();
+	}
+
 	pause(): void {
 		if (this.status !== "recording") return;
 		this.recorder.pause();
@@ -430,6 +545,8 @@ export class LectureSession {
 	resume(): void {
 		if (this.status !== "paused") return;
 		this.recorder.resume();
+		// The break was no silence.
+		this.lastSpeechAt = Date.now();
 		this.status = "recording";
 		this.emit();
 	}
@@ -502,12 +619,18 @@ export class LectureSession {
 		const now = Date.now();
 		const gap = now - this.lastTick;
 		this.lastTick = now;
+		const heardSec = this.recordedSec - this.lastRecorded;
+		this.lastRecorded = this.recordedSec;
 		if (this.status !== "recording" && this.status !== "paused") return;
-		if (gap > 30_000) {
+		// In a window that nobody sees, Chromium may run this once a minute: a recording that grew with
+		// the clock was not asleep. (A pause has nothing to tell the two apart but the time.)
+		if (this.status === "paused" ? gap > 90_000 : gap > 30_000 && heardSec * 1000 < gap / 2) {
 			const minutes = Math.round(gap / 60_000);
 			void this.autoStop(`the computer was asleep for ${minutes} min`, t("notice.autoStopSleep", { minutes }));
 			return;
 		}
+		// The computer's own sound is silent until something plays; a microphone never is, unless it is muted.
+		if (!this.heard && !this.noSound && this.recordedSec >= NO_SOUND_SEC && parseAudioSource(this.plugin.settings.audioSource) !== "system") this.noSound = new Notice(t("notice.noSound"), 0);
 		const s = this.plugin.settings;
 		if (s.maxRecordingMinutes > 0 && this.recordedSec >= s.maxRecordingMinutes * 60) {
 			void this.autoStop(`the ${s.maxRecordingMinutes}-minute maximum was reached`, t("notice.autoStopMax", { minutes: s.maxRecordingMinutes }));
@@ -521,7 +644,9 @@ export class LectureSession {
 	private async autoStop(reason: string, notice: string): Promise<void> {
 		if (this.stopping || (this.status !== "recording" && this.status !== "paused")) return;
 		this.autoStopReason = reason;
-		new Notice(notice, 10_000);
+		this.autoStopNotice = notice;
+		// Stays until it is clicked: the student may have the slides in front, or be out of the room.
+		new Notice(notice, 0);
 		try {
 			const target = await this.stop();
 			if (target) new Notice(t("notice.lectureWritten", { path: target.path }));
@@ -533,6 +658,7 @@ export class LectureSession {
 	/** Stops recording, waits for the transcript to catch up, writes the note, optionally summarizes. */
 	async stop(): Promise<NoteTarget | undefined> {
 		if (this.status !== "recording" && this.status !== "paused") return this.target;
+		const ended = this.begin();
 		// While a note can still be taken: a note in the panel's box that was not entered yet goes in now.
 		this.beforeStop();
 		this.stopping = true;
@@ -558,6 +684,7 @@ export class LectureSession {
 			throw err;
 		} finally {
 			this.stopping = false;
+			ended();
 		}
 		return this.target;
 	}
@@ -580,10 +707,12 @@ export class LectureSession {
 
 	/** Transcription pipeline shared by live recording and file transcription. */
 	private makePipeline(): TranscriptionPipeline {
-	const settings = this.plugin.settings;
-	/** Set by `onError` for the `onGap` that follows it: Whisper or the speech service is not available. */
-	let unavailable = false;
-	return new TranscriptionPipeline(
+		const settings = this.plugin.settings;
+		/** Set by `onError` for the `onGap` that follows it: Whisper or the speech service is not available. */
+		let unavailable = false;
+		/** Pieces in a row that it was not available for. */
+		let misses = 0;
+		return new TranscriptionPipeline(
 			async (wav, request) => {
 				// `startServer`, not `server.ensureRunning`: after a Start on a low battery the server
 				// has never been started, and only this looks for the program before it starts it.
@@ -601,12 +730,16 @@ export class LectureSession {
 			},
 			{
 				onSegments: (segs) => {
+					misses = 0;
 					this.segments.push(...segs);
 					for (const l of this.segmentListeners) l(segs);
 				},
 				onProgress: () => this.emit(),
 				onError: (err) => {
 					unavailable = serviceNotReady(err) === "speech";
+					misses = unavailable ? misses + 1 : 0;
+					// A file is queued whole: asked on, all that is left of it would be refused within a minute.
+					if (!this.live && misses >= 2 && this.keepsAudio) this.pipeline?.setHold(true);
 					this.error = t("panel.chunkFailed", { reason: reasonOf(err) });
 					logError(`A chunk could not be transcribed: ${err.message}`);
 					this.emit();
@@ -615,8 +748,9 @@ export class LectureSession {
 				onGap: (gap, _chunk, held) => {
 					this.gaps.push(gap);
 					// A speech service that cannot be reached, or whose limit is used up, is not a fault of
-					// the audio: with the recording kept, the lecture waits and is finished from it later.
-					if (held || (unavailable && this.audioPath !== undefined)) this.heldAny = true;
+					// the audio, and neither is Obsidian being closed: with the recording kept, the lecture
+					// waits and is finished from it later.
+					if (held || ((unavailable || this.disposed) && this.keepsAudio)) this.heldAny = true;
 					unavailable = false;
 				},
 			},
@@ -624,8 +758,14 @@ export class LectureSession {
 		);
 	}
 
+	/** The recording is in the vault, or will be: what is not transcribed now can be transcribed from it later. */
+	private get keepsAudio(): boolean {
+		return this.audioPath !== undefined || this.movable;
+	}
+
 	/** Writes the transcript, matches slides and (optionally) summarizes; ends in "done". */
 	private async finish(): Promise<void> {
+		const leaving = this.leaving.signal;
 		await this.writeTranscript();
 		// Audio closed, transcript written: the recording is no longer open.
 		this.closeJournal();
@@ -637,8 +777,11 @@ export class LectureSession {
 		// lecture owes its transcript, and everything that is made from the transcript with it.
 		// The same when an earlier recording into this note still waits for its transcript: its
 		// lines are in the section above, and a summary now would be made without that part.
-		const owesTranscript = this.live && (this.heldAny || (this.target !== undefined && this.plugin.waiting?.owesTranscript(this.target) === true));
+		const owesTranscript = (this.heldAny && (this.live || this.audioPath !== undefined)) || (this.live && this.target !== undefined && this.plugin.waiting?.owesTranscript(this.target) === true);
 		const settings = this.plugin.settings;
+		// On the list before anything is begun that takes minutes: Obsidian may be closed, or the computer
+		// shut down, and the summary is then written at the next start. Taken off again below.
+		const notOwed = settings.summarizeOnStop && !owesTranscript && this.segments.length > 0 ? this.summaryOnList() : () => undefined;
 		if (this.disposed) {
 			if (owesTranscript) this.putOnWaitingList({ transcript: true, slides: true, summary: settings.summarizeOnStop }, false);
 			this.status = "done";
@@ -654,18 +797,8 @@ export class LectureSession {
 		} else if (this.segments.length > 0 && this.target) {
 			this.status = "matching";
 			this.emit();
-			try {
-				await this.plugin.matchSlidesForSession(this.course, this.date, this.target, transcriptToMarkdown(this.segments));
-			} catch (err) {
-				new Notice(t("notice.slidesFailed", { reason: reasonOf(err) }), 8000);
-			}
-			// A deck the student put into the note: the links and the summary need its text.
-			if (!this.disposed) await this.plugin.readOwnDecks(this.target, () => !this.disposed);
-			// Unloaded while the slides were being matched: the transcript is not linked to them either,
-			// because that writes into the note again.
-			if (this.plugin.settings.alignSlides && !this.disposed) {
-				await this.plugin.alignSlidesInNote(this.target, false).catch((err: Error) => new Notice(t("notice.linkSlidesFailed", { reason: reasonOf(err) }), 8000));
-			}
+			await unlessAborted(this.finishSlides(this.target, leaving), leaving);
+			if (leaving.aborted) owed.slides = true;
 		}
 		// Not when the plugin was unloaded while the slides were being matched.
 		if (settings.summarizeOnStop && !this.disposed) {
@@ -674,14 +807,16 @@ export class LectureSession {
 			if (owesTranscript) owed.summary = true;
 			else if (this.segments.length > 0) {
 				// The battery saver is for recordings; a file the user asked to have transcribed is summarized.
-				if (!this.live || maySummarize(batteryPolicy(settings), this.batteryReading())) {
-					this.summaryAfterStop = true;
+				if (!leaving.aborted && (!this.live || maySummarize(batteryPolicy(settings), this.batteryReading()))) {
+					this.summaryAfterStop = notOwed;
 					try {
 						await this.summarize();
 					} catch (err) {
+						// The next recording has begun: the waiting list writes the summary beside it.
+						if (leaving.aborted) owed.summary = true;
 						// No chat model yet, or its server is off: the lecture is as good as finished, and the
 						// waiting list writes the summary as soon as there is one.
-						if (this.plugin.waiting && !this.disposed && serviceNotReady(err) === "chat") {
+						else if (this.plugin.waiting && !this.disposed && serviceNotReady(err) === "chat") {
 							owed.summary = true;
 							noChatModel = reasonOf(err);
 							this.error = undefined;
@@ -690,10 +825,10 @@ export class LectureSession {
 							throw err;
 						}
 					} finally {
-						this.summaryAfterStop = false;
+						this.summaryAfterStop = null;
 					}
-				}
-				else if (!(await this.tooShortForSummary())) owed.summary = true;
+				} else if (!(await this.tooShortForSummary())) owed.summary = true;
+				else notOwed();
 			}
 		}
 		if (owesAnything(owed)) {
@@ -706,6 +841,37 @@ export class LectureSession {
 		// A session has ended: lectures that wait, and those that gave way to it, may have their turn
 		// now (the battery is looked at there).
 		if (!this.disposed) this.plugin.waiting?.nudge();
+	}
+
+	/** What comes between the transcript and the summary: a deck is matched, the student's own decks are read, the paragraphs linked. */
+	private async finishSlides(target: NoteTarget, leaving: AbortSignal): Promise<void> {
+		const canWrite = (): boolean => !this.disposed && !leaving.aborted;
+		const { settings } = this.plugin;
+		try {
+			// The student is asked which deck it was: that answer counts also when the next recording has begun.
+			// Otherwise the waiting list matches the slides then.
+			const asked = settings.slideMatching === "ask";
+			await this.plugin.matchSlidesForSession(this.course, this.date, target, transcriptToMarkdown(this.segments), () => asked || !leaving.aborted);
+		} catch (err) {
+			new Notice(t("notice.slidesFailed", { reason: reasonOf(err) }), 8000);
+		}
+		// A deck the student put into the note: the links and the summary need its text.
+		if (canWrite()) await this.plugin.readOwnDecks(target, canWrite);
+		// Unloaded while the slides were being matched: the transcript is not linked to them either,
+		// because that writes into the note again.
+		if (settings.alignSlides && canWrite()) {
+			await this.plugin.alignSlidesInNote(target, false).catch((err: Error) => new Notice(t("notice.linkSlidesFailed", { reason: reasonOf(err) }), 8000));
+		}
+	}
+
+	/** Puts the summary of this lecture on the waiting list, in case it is cut off; returns what takes it off again. */
+	private summaryOnList(): () => void {
+		const { waiting } = this.plugin;
+		const target = this.target;
+		// Owed since an earlier recording: that stays, whatever comes of this one.
+		if (!waiting || !target || waiting.owesSummary(target)) return () => undefined;
+		this.putOnWaitingList({ transcript: false, slides: false, summary: true }, false);
+		return () => waiting.summaryNotOwed(target);
 	}
 
 	/** The battery as the plugin knows it; null (not known) when there is no monitor, as in 0.4.0. */
@@ -791,13 +957,15 @@ export class LectureSession {
 	 * Transcribes an existing recording (already decoded to 16 kHz mono PCM) through the same
 	 * chunker and pipeline as the microphone, then finishes the note like a live session.
 	 */
-	async transcribeAudio(course: string, date: string, pcm: Float32Array, original?: { name: string; bytes: ArrayBuffer } | MovedRecording): Promise<NoteTarget | undefined> {
+	async transcribeAudio(course: string, date: string, pcm: Float32Array, original?: PickedRecording | MovedRecording): Promise<NoteTarget | undefined> {
 		if (this.isBusy) throw new Error(t("err.sessionRunning"));
 		// Unloaded while the file was being decoded (a long phone recording from the inbox): nothing is
 		// started, Whisper is not started again, and no note is written by a plugin that is gone.
 		if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
 		const name = course.trim();
 		if (!name) throw new Error(t("err.chooseCourse"));
+		const picked = original && "bytes" in original ? original : undefined;
+		const ended = this.begin();
 		this.reset();
 		this.course = name;
 		this.date = date;
@@ -816,18 +984,37 @@ export class LectureSession {
 			// Or while the note was made: nothing is written into it.
 			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
 			this.settle();
+			// The journal has one slot (see `start`), and a picked file is about to take it.
+			this.journalOpen = false;
 			// The note is known: background work on this very note stops now.
 			this.plugin.waiting?.interrupt();
+			if (picked) await this.plugin.recoverInterruptedRecording(true);
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
 			// The recording inbox: a run of this file that was cut off may have left part of its
 			// transcript; it says what to start from, and keeps that until this run has ended well.
 			if (original && "moveTo" in original && original.prior) this.priorTranscript = original.prior(this.priorTranscript, this.target);
+			// A recording that is in this note already: what was heard in it before makes way, what the student set and typed stays.
+			if (picked?.again) {
+				const { rest, marks } = withoutRecording(this.priorTranscript, picked.again.link);
+				this.priorTranscript = rest;
+				this.marks.push(...marks);
+			}
 			const settings = this.plugin.settings;
 			this.vocab = await this.plugin.courseVocabulary(name, this.target).catch(() => []);
 			this.pipeline = this.makePipeline();
 			this.chunker = new Chunker({ sampleRate: TARGET_RATE, ...chunkLengths(settings) });
+			// The file goes into the vault first, and the journal says that it is open: when Obsidian is
+			// closed before the end, the lecture is finished from it, like a recording that was cut off.
+			if (picked) {
+				const path = picked.again?.path ?? (await this.attachmentFor(picked.name, this.target));
+				if (!picked.again) await this.plugin.vault.createBinary(path, picked.bytes);
+				this.audioPath = path;
+				this.writeJournal();
+			}
+			this.movable = original !== undefined && !picked;
 			this.status = "transcribing";
 			this.emit();
+			if (picked) await this.writeTranscript();
 			// Feed in 100 ms frames so chunk boundaries fall at pauses, exactly like the mic path.
 			const frame = TARGET_RATE / 10;
 			for (let i = 0; i < pcm.length; i += frame) {
@@ -843,19 +1030,9 @@ export class LectureSession {
 			this.flushTimer = window.setInterval(() => void this.flushPartial(), 60_000);
 			await this.pipeline.drain();
 			this.clearTimers();
-			if (original && this.target) {
-				const ext = original.name.split(".").pop()?.toLowerCase() || "audio";
-				const stem = original.name.replace(/\.[^.]+$/, "");
-				const path = await this.plugin.vault.attachmentPath(`${safeFileName(stem)}.${ext}`, this.target.path);
-				if ("bytes" in original) {
-					await this.plugin.vault.createBinary(path, original.bytes);
-					this.audioPath = path;
-				} else {
-					// A file that is in the vault already (the recording inbox) is moved, not copied: `moveTo`
-					// answers where the recording is now, or null when there is none to embed.
-					this.audioPath = (await original.moveTo(path)) ?? undefined;
-				}
-			}
+			// A file that is in the vault already (the recording inbox) is moved, not copied: `moveTo`
+			// answers where the recording is now, or null when there is none to embed.
+			if (original && "moveTo" in original) this.audioPath = (await original.moveTo(await this.attachmentFor(original.name, this.target))) ?? undefined;
 			await this.finish();
 		} catch (err) {
 			this.clearTimers();
@@ -864,8 +1041,15 @@ export class LectureSession {
 			this.error = reasonOf(err);
 			this.emit();
 			throw err;
+		} finally {
+			ended();
 		}
 		return this.target;
+	}
+
+	private attachmentFor(name: string, target: NoteTarget): Promise<string> {
+		const ext = name.split(".").pop()?.toLowerCase() || "audio";
+		return this.plugin.vault.attachmentPath(`${safeFileName(name.replace(/\.[^.]+$/, ""))}.${ext}`, target.path);
 	}
 
 	/**
@@ -879,6 +1063,7 @@ export class LectureSession {
 		const name = course.trim();
 		if (!name) throw new Error(t("err.chooseCourse"));
 		if (segments.length === 0) throw new Error(t("err.captionsEmpty"));
+		const ended = this.begin();
 		this.reset();
 		this.course = name;
 		this.date = date;
@@ -899,15 +1084,17 @@ export class LectureSession {
 			this.emit();
 			await this.writeTranscript();
 			await onWritten?.(this.target);
+			// `summarize` has said what went wrong (the panel's error line, the log).
+			await this.finish().catch(() => undefined);
 		} catch (err) {
 			this.status = "error";
 			this.settle();
 			this.error = reasonOf(err);
 			this.emit();
 			throw err;
+		} finally {
+			ended();
 		}
-		// `summarize` has said what went wrong (the panel's error line, the log).
-		await this.finish().catch(() => undefined);
 		return this.target;
 	}
 
@@ -926,10 +1113,12 @@ export class LectureSession {
 			const made = flashcardsOfNote(`## ${SECTION_FLASHCARDS}\n${await section(SECTION_FLASHCARDS)}`).length;
 			if (made > 0) return made;
 		}
-		const transcript = (await section(SECTION_TRANSCRIPT)) || (await section(SECTION_MY_NOTES));
+		const transcript = (await section(SECTION_TRANSCRIPT)) || cleanTranscript((await this.plugin.vault.readOwnNotes(target)) ?? "", false).trim();
 		const slideText = await section(SECTION_SLIDES);
-		const course = await this.plugin.seriesOfNote(target.path);
-		const date = /(\d{4}-\d{2}-\d{2})/.exec(target.parentHeading ?? target.path)?.[1] ?? toISODate();
+		const { course, date } = await this.lectureOf(target);
+		// A recording may have begun while the note was read.
+		if (this.isBusy) throw new Error(t("err.waitUntilDone"));
+		const ended = this.begin();
 		// As in `summarize`: the note and the chat model are taken while this runs.
 		this.summaryNote = target;
 		this.status = "summarizing";
@@ -942,14 +1131,29 @@ export class LectureSession {
 		try {
 			return await this.writeFlashcards(target, { course, date, summary, transcript, slideText: slideText || undefined }, this.plugin.chatModel(), this.plugin.settings.numCtx, this.summaryAbort.signal, this.plugin.llm(), () => Promise.resolve());
 		} finally {
+			// Asked for by hand, so the waiting list does not know of them: said, not silently dropped.
+			if (this.leaving.signal.aborted) new Notice(t("notice.flashcardsStopped"), 10_000);
 			this.status = "done";
 			this.summaryAbort = undefined;
 			this.summaryProgress = "";
 			this.summaryNote = undefined;
 			releaseModel?.();
 			this.emit();
+			ended();
 			if (!this.disposed) this.plugin.waiting?.nudge();
 		}
+	}
+
+	/** The course and the day of a lecture note: the session's own, else what the note itself says (Summarize runs on any open note). */
+	private async lectureOf(target: NoteTarget, meta?: { course: string; date: string }): Promise<{ course: string; date: string }> {
+		const own = target === this.target;
+		const named = (): string | undefined => /(\d{4}-\d{2}-\d{2})/.exec(target.parentHeading ?? target.path)?.[1];
+		// A note that was given another name still has its date in its properties.
+		const inNote = async (): Promise<string | undefined> => /^---\r?\n[\s\S]*?^date:\s*(\d{4}-\d{2}-\d{2})/m.exec(await this.plugin.vault.read(target.path))?.[1];
+		return {
+			course: meta?.course ?? (own && this.course ? this.course : await this.plugin.seriesOfNote(target.path)),
+			date: meta?.date ?? (own && this.date ? this.date : (named() ?? (await inNote()) ?? toISODate())),
+		};
 	}
 
 	/** Summarizes the current session's transcript (or the target note's sections) into the Summary section. */
@@ -963,8 +1167,10 @@ export class LectureSession {
 		// the waiting list would take Whisper and the file's note for free. Only `finish` summarizes then,
 		// once: its own summary is no exemption for another one that starts while it runs.
 		const ownStopSummary = this.summaryAfterStop;
-		this.summaryAfterStop = false;
+		this.summaryAfterStop = null;
 		if (this.isBusy && !ownStopSummary) throw new Error(t("err.waitUntilDone"));
+		const ended = ownStopSummary ? () => undefined : this.begin();
+		const leaving = this.leaving.signal;
 		// Something the user asked for (or the end of a recording). Said first, then acted on: the
 		// waiting list only reads this state. The chat model is taken for the whole summary, with its
 		// flashcards (a background summary that has it is cancelled before this one's first request
@@ -979,16 +1185,25 @@ export class LectureSession {
 		this.summaryAbort = new AbortController();
 		try {
 			const out = await this.writeSummary(target, meta, this.summaryAbort.signal, null);
-			if (out.tooShort) new Notice(out.tooShort, 8000);
+			if (out.tooShort) {
+				new Notice(out.tooShort, 8000);
+				ownStopSummary?.();
+			}
 			// Written by hand (or at Stop): a lecture that waited for nothing but its summary waits no more.
 			// Judged by the note, not by the list: stretches the user filled by hand are not owed any
 			// more, and the summary just written must not be written a second time over their edits.
 			else this.plugin.waiting?.summaryWritten(target, !hasGaps((await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT).catch(() => null)) ?? ""));
+			// The next recording began while the flashcards were made: only they are still to come.
+			if (leaving.aborted && !out.tooShort && this.plugin.settings.flashcards) await this.leaveSummary(target, meta, true);
 			this.status = "done";
 			this.emit();
 			return out.text;
 		} catch (err) {
 			const aborted = err instanceof Error && err.name === "AbortError";
+			// Cancelled by the student, or failed: not tried again by itself. After an unload it is.
+			if (!this.disposed && !leaving.aborted) ownStopSummary?.();
+			// The next recording has begun: a summary asked for by hand is written beside it.
+			if (leaving.aborted && !ownStopSummary) await this.leaveSummary(target, meta, false);
 			this.status = aborted ? "done" : "error";
 			if (!aborted) {
 				this.error = t("notice.summaryFailed", { reason: reasonOf(err) });
@@ -1005,7 +1220,14 @@ export class LectureSession {
 			// lectures that wait have their turn without waiting for the next slow look (the battery is
 			// looked at there).
 			if (!this.disposed) this.plugin.waiting?.nudge();
+			ended();
 		}
+	}
+
+	/** A summary that gives way to a recording goes on the waiting list. `extrasOnly`: it is in the note, only its flashcards are missing. */
+	private async leaveSummary(target: NoteTarget, meta: { course: string; date: string } | undefined, extrasOnly: boolean): Promise<void> {
+		const lecture = await this.lectureOf(target, meta).catch(() => ({ course: "", date: "" }));
+		this.plugin.waiting?.add({ path: target.path, ...(target.parentHeading ? { parentHeading: target.parentHeading } : {}), ...lecture, owed: { transcript: false, slides: false, summary: true } }, extrasOnly);
 	}
 
 	/**
@@ -1048,7 +1270,7 @@ export class LectureSession {
 		const settings = this.plugin.settings;
 		if (!settings.flashcards || this.plugin.noteKind(meta.course) !== "lecture") return true;
 		const fromNote = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "", false);
-		const transcript = fromNote.trim() ? fromNote : cleanTranscript((await this.plugin.vault.readSection(target, SECTION_MY_NOTES)) ?? "", false);
+		const transcript = fromNote.trim() ? fromNote : cleanTranscript((await this.plugin.vault.readOwnNotes(target)) ?? "", false);
 		const slideText = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
 		const allowWrite = (): Promise<void> => this.allowBackgroundWrite(background);
 		await allowWrite();
@@ -1071,10 +1293,11 @@ export class LectureSession {
 		// Prefer the note (it holds earlier recordings too); fall back to the live segments,
 		// then to the student's own notes (imported lectures that were never recorded).
 		const fromNote = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "", false);
-		let transcript = fromNote || (!background && this.segments.length > 0 ? transcriptToMarkdown(this.segments) : "");
+		const ownNote = target.path === this.target?.path && target.parentHeading === this.target.parentHeading;
+		let transcript = fromNote || (!background && ownNote && this.segments.length > 0 ? transcriptToMarkdown(this.segments) : "");
 		let source: "transcript" | "notes" = "transcript";
 		if (!transcript.trim()) {
-			transcript = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_MY_NOTES)) ?? "", false);
+			transcript = cleanTranscript((await this.plugin.vault.readOwnNotes(target)) ?? "", false);
 			source = "notes";
 		}
 		if (!transcript.trim()) {
@@ -1088,10 +1311,8 @@ export class LectureSession {
 		if (!background) await this.plugin.readOwnDecks(target);
 		const slideText = cleanTranscript((await this.plugin.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
 		const settings = this.plugin.settings;
-		// The live session's course, else whatever the note itself says (the command runs on any open note).
-		const series = meta?.course ?? (target === this.target && this.course ? this.course : await this.plugin.seriesOfNote(target.path));
+		const { course: series, date } = await this.lectureOf(target, meta);
 		const kind = this.plugin.noteKind(series);
-		const date = meta?.date ?? (target === this.target && this.date ? this.date : (/(\d{4}-\d{2}-\d{2})/.exec(target.parentHeading ?? target.path)?.[1] ?? toISODate()));
 		// Until the first word a model on this computer says nothing, for minutes where there is no
 		// graphics card (qwen3.5:4b on 4 threads: about a minute for each ten minutes of lecture).
 		const reading = t(settings.llmProvider === "ollama" ? "panel.modelReadsHere" : "panel.modelReads");
@@ -1135,7 +1356,10 @@ export class LectureSession {
 				this.emit();
 			},
 		);
-		const text = result.text;
+		// Under the Summary heading ("##" in a lecture note, one below the date's in a date section), or the next summary would not replace them.
+		const text = headingsBelow(result.text, target.parentHeading ? (/^#+/.exec(target.parentHeading)?.[0].length ?? 2) + 1 : 2);
+		// An empty answer is no summary: what is in the note stays, and the waiting list tries again.
+		if (!text) throw new Error(t("err.emptySummary"));
 		if (!background) {
 			this.summaryProgress = "";
 			this.summary = text;
@@ -1156,7 +1380,8 @@ export class LectureSession {
 		const owedBefore = this.deadlinesOwed.get(owedKey);
 		if (deadlines && owedBefore !== undefined) summaryBefore = owedBefore;
 		await allowWrite();
-		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text || "_The model returned an empty summary._", "replace");
+		if (background) await this.keepWordsUnderPlaceholder(target);
+		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text, "replace");
 		// From here until the deadlines are in the course note, this summary's bullets are owed: the
 		// list's work can be stopped at each of the questions below (the user records into this note,
 		// asks the chat model for something, the battery falls), and the summary written next would
@@ -1205,6 +1430,14 @@ export class LectureSession {
 			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined, conversation: result.conversation }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
 		}
 		return { text, tooShort: null };
+	}
+
+	/** What the student wrote below "The summary will be written …" while the lecture waited goes to My notes before the summary takes its place. */
+	private async keepWordsUnderPlaceholder(target: NoteTarget): Promise<void> {
+		const lines = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").split("\n");
+		const own = lines.filter((l) => !isSummaryPlaceholder(l));
+		const words = own.join("\n").trim();
+		if (own.length < lines.length && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
 	}
 
 	cancelSummary(): void {
@@ -1303,7 +1536,9 @@ export class LectureSession {
 		// first append creates the file, and if that fails too the writer keeps the audio in memory.
 		await this.plugin.vault.createBinary(path, new ArrayBuffer(0)).catch((err: Error) => logError(`The audio file could not be created: ${err.message}`));
 		this.audioPath = path;
-		this.writer = new AudioCopyWriter(this.plugin.vault.audioSink(path), (err) => {
+		// Asked for at each slice: the student may rename the file or its folder meanwhile.
+		const sink = () => this.plugin.vault.audioSink(this.audioPath ?? path);
+		this.writer = new AudioCopyWriter({ append: (bytes) => sink().append(bytes), size: () => sink().size() }, (err) => {
 			new Notice(t("notice.audioHeld", { path, reason: reasonOf(err) }), 10_000);
 		});
 	}
@@ -1395,15 +1630,18 @@ export class LectureSession {
 		if (this.segments.length > 0 || this.marks.length > 0 || this.gaps.length > 0) {
 			lines.push(renderTranscript(this.segments, { marks: this.marks, gaps: this.gaps, markQuestions: this.plugin.settings.detectQuestions }));
 		} else if (live && this.audioPath) lines.push("_Recording…_");
+		else if (this.status === "transcribing") lines.push("_Transcribing…_");
 		else if (!this.priorTranscript) lines.push("_Nothing was transcribed._");
 		await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, lines.join("\n"), "replace");
-		if (live && this.journalOpen) {
+		if ((live || this.status === "transcribing") && this.journalOpen) {
 			const entry = this.plugin.vault.journal().read();
 			if (entry) this.plugin.vault.journal().write({ ...entry, transcribedSec });
 		}
 	}
 
 	private clearTimers(): void {
+		this.noSound?.hide();
+		this.noSound = undefined;
 		if (this.flushTimer !== undefined) window.clearInterval(this.flushTimer);
 		if (this.levelTimer !== undefined) window.clearInterval(this.levelTimer);
 		if (this.watchdogTimer !== undefined) window.clearInterval(this.watchdogTimer);

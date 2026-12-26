@@ -81,14 +81,27 @@ export function isLectureNote(markdown: string): boolean {
 	return !!(findSection(lines, SECTION_TRANSCRIPT) && findSection(lines, SECTION_SUMMARY) && findSection(lines, SECTION_MY_NOTES));
 }
 
-/** First date in a file name or text: 2026-11-05, 2026_11_05, 20261105, 11-05-2026, 11/5/26, "Nov 5 2026", "5 November 2026". */
-export function detectDate(text: string, now: Date = new Date()): string | null {
+/** Whether numeric dates in these names have the day first: told by a name in which only one order is a date, else `otherwise`. */
+export function dayComesFirst(names: readonly string[], otherwise: boolean): boolean {
+	for (const name of names) {
+		const m = NUMERIC_DATE.exec(name);
+		if (m && +(m[1] ?? 0) > 12 && +(m[2] ?? 0) <= 12) return true;
+		if (m && +(m[2] ?? 0) > 12 && +(m[1] ?? 0) <= 12) return false;
+	}
+	return otherwise;
+}
+
+const NUMERIC_DATE = /(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)/;
+
+/** First date in a file name or text: 2026-11-05, 2026_11_05, 20261105, 11-05-2026, 11/5/26, "Nov 5 2026", "5 November 2026". `dayFirst`: 5/11/26 is 5 November. */
+export function detectDate(text: string, now: Date = new Date(), dayFirst = false): string | null {
 	const iso = /(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)/.exec(text);
 	if (iso && valid(+iso[1], +iso[2], +iso[3])) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-	const us = /(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)/.exec(text);
-	if (us) {
-		const y = us[3].length === 2 ? 2000 + +us[3] : +us[3];
-		if (valid(y, +us[1], +us[2])) return `${y}-${pad(+us[1])}-${pad(+us[2])}`;
+	const num = NUMERIC_DATE.exec(text);
+	if (num) {
+		const y = num[3].length === 2 ? 2000 + +num[3] : +num[3];
+		const [m, d] = dayComesFirst([num[0]], dayFirst) ? [+num[2], +num[1]] : [+num[1], +num[2]];
+		if (valid(y, m, d)) return `${y}-${pad(m)}-${pad(d)}`;
 	}
 	const months = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
 	const named = /(?:(\d{1,2})(?:st|nd|rd|th)?\s+)?\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*(\d{1,2})?(?:st|nd|rd|th)?,?\s*(\d{4})?/i.exec(text);
@@ -290,6 +303,39 @@ function normalizeHeading(h: string): string {
 	return h.replace(/^#+\s*/, "").trim().toLowerCase();
 }
 
+/** A line that can open or close a fenced block. It may follow blockquote and list markers ("> ```", "- ```js", "1. ```py"). */
+const FENCE_LINE = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})([^\r\n]*)\r?$/;
+
+/** Which lines are part of a fenced block, by the rule of `codeRanges`, and the line of a fence that never closes (it is no block). */
+function fences(lines: readonly string[]): { code: boolean[]; open: number | null } {
+	const code = lines.map(() => false);
+	let open: { marks: string; at: number } | null = null;
+	for (const [i, line] of lines.entries()) {
+		const m = FENCE_LINE.exec(line);
+		if (!m) continue;
+		const marks = m[1] ?? "";
+		const rest = m[2] ?? "";
+		if (!open) {
+			if (!(marks[0] === "`" && rest.includes("`"))) open = { marks, at: i };
+		} else if (marks[0] === open.marks[0] && marks.length >= open.marks.length && rest.trim() === "") {
+			code.fill(true, open.at, i + 1);
+			open = null;
+		}
+	}
+	return { code, open: open?.at ?? null };
+}
+
+/** Closes a code block that a text leaves open (an answer that was cut off), so that what follows it in a note is no code. */
+export function closeFence(markdown: string): string {
+	const lines = markdown.split("\n");
+	const { open } = fences(lines);
+	if (open === null) return markdown;
+	const line = lines[open] ?? "";
+	const marks = FENCE_LINE.exec(line)?.[1] ?? "```";
+	// As far in as the fence that is open: a list item's code block is closed inside the item.
+	return `${markdown}\n${line.slice(0, line.indexOf(marks)).replace(/[^\s>]/g, " ")}${marks}`;
+}
+
 /**
  * Finds a heading by text (case-insensitive), skipping code fences. Written with leading `#`s
  * ("## Lectures") the level must match too; without them any level matches.
@@ -297,15 +343,11 @@ function normalizeHeading(h: string): string {
 export function findSection(lines: string[], heading: string): SectionRange | null {
 	const want = normalizeHeading(heading);
 	const wantLevel = /^(#{1,6})\s/.exec(heading.trim())?.[1]?.length;
-	let inFence = false;
+	const { code } = fences(lines);
 	let found: { line: number; level: number } | null = null;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
-		if (/^\s*(```|~~~)/.test(line)) {
-			inFence = !inFence;
-			continue;
-		}
-		if (inFence) continue;
+		if (code[i]) continue;
 		const h = headingText(line);
 		if (!h) continue;
 		if (!found) {
@@ -352,6 +394,33 @@ export function sectionBody(markdown: string, heading: string): string | null {
 	const range = findSection(lines, heading);
 	if (!range) return null;
 	return lines.slice(range.bodyStart, range.bodyEnd).join("\n").trim();
+}
+
+/** A section of the plugin's own in a lecture note, as it can stand below My notes (flashcards, a translated transcript). */
+const OWN_SECTION = new RegExp(`^##\\s+(?:${SECTION_SLIDES}|${SECTION_SUMMARY}|${SECTION_TRANSCRIPT}(?: \\([^)]*\\))?|Flashcards)\\s*$`, "i");
+
+/** What the student wrote under My notes of a lecture note: with all of their own headings, up to the plugin's next section. */
+export function ownNotes(markdown: string): string | null {
+	const lines = markdown.split("\n");
+	const range = findSection(lines, SECTION_MY_NOTES);
+	if (!range) return null;
+	const end = lines.findIndex((l, i) => i >= range.bodyStart && OWN_SECTION.test(l));
+	return lines.slice(range.bodyStart, end < 0 ? lines.length : end).join("\n").trim();
+}
+
+/** A summary's headings, moved down to stand under a heading of `level` (never up); a title line above them is dropped. */
+export function headingsBelow(markdown: string, level: number): string {
+	const lines = markdown.split("\n");
+	const { code } = fences(lines);
+	let at = lines.flatMap((l, i) => (code[i] ? [] : (headingText(l)?.level ?? 0) > 0 ? [{ i, level: headingText(l)?.level ?? 0 }] : []));
+	const title = at[0];
+	if (title?.level === 1 && at.length > 1 && at.slice(1).every((h) => h.level > 1)) {
+		lines[title.i] = "";
+		at = at.slice(1);
+	}
+	const by = level + 1 - Math.min(...at.map((h) => h.level));
+	if (by > 0) for (const h of at) lines[h.i] = `${"#".repeat(Math.min(6, h.level + by))}${(lines[h.i] ?? "").slice(h.level)}`;
+	return lines.join("\n").trim();
 }
 
 /**
@@ -637,7 +706,8 @@ export function renamedAttachment(fileName: string, fromCourse: string, toCourse
 }
 
 export const SECTION_TODO = "TODO";
-const TASK_MARKERS = /[📅🛫✅⏳🔁➕⏫🔼🔽🔺⏬❌]/u;
+/** A marker of the Tasks plugin with its date: a check mark alone is also how people write pros and cons. */
+const TASK_DATE = /(?:📅|🛫|✅|⏳|➕|❌)\uFE0F?\s*\d{4}-\d{2}-\d{2}/u;
 
 /**
  * Pulls task lines out of notes: `- [ ] …` / `- [x] …` checkboxes and bullets carrying
@@ -651,7 +721,7 @@ export function extractTodos(markdown: string): { remaining: string; todos: stri
 		const m = /^(\s*)[-*+]\s+(?:\[([ xX])\]\s+)?(.*)$/.exec(line);
 		const body = m?.[3]?.trim() ?? "";
 		const isCheckbox = m?.[2] !== undefined;
-		const isTask = !!m && body.length > 0 && (isCheckbox || TASK_MARKERS.test(body));
+		const isTask = !!m && body.length > 0 && (isCheckbox || TASK_DATE.test(body));
 		if (!isTask) {
 			kept.push(line);
 			continue;

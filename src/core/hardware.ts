@@ -27,16 +27,21 @@ export interface Recommendation {
 	build: string;
 }
 
+/** An NVIDIA card that is of use here. One with less memory holds neither the large Whisper model nor a chat model. */
+export function usesNvidia(gpu: HardwareInfo["gpu"]): boolean {
+	return gpu.vendor === "nvidia" && (gpu.vramGb ?? 0) >= 4;
+}
+
 /** Memory a chat model may use: VRAM on NVIDIA, part of unified memory on Apple silicon, part of RAM otherwise. */
 export function chatMemoryGb(hw: HardwareInfo): number {
-	if (hw.gpu.vendor === "nvidia" && hw.gpu.vramGb) return hw.gpu.vramGb;
+	if (usesNvidia(hw.gpu)) return hw.gpu.vramGb ?? 0;
 	if (hw.gpu.vendor === "apple") return hw.ramGb * 0.6;
 	return hw.ramGb * 0.5;
 }
 
 /** No graphics card the setup knows of: the chat model runs on the processor (or on an AMD or Intel card, if Ollama can use it). */
 function onProcessor(hw: HardwareInfo): boolean {
-	return hw.gpu.vendor === "none";
+	return hw.gpu.vendor !== "apple" && !usesNvidia(hw.gpu);
 }
 
 /**
@@ -62,7 +67,7 @@ export function suggestedIsQuicker(hw: HardwareInfo, current: string): boolean {
 
 export function recommendModels(hw: HardwareInfo, tr: Translate = english): Recommendation {
 	const appleSilicon = hw.platform === "darwin" && hw.arch === "arm64";
-	const nvidia = hw.gpu.vendor === "nvidia" && (hw.gpu.vramGb ?? 0) >= 4;
+	const nvidia = usesNvidia(hw.gpu);
 	let whisperModel: string;
 	let whisperWhy: string;
 	let build: string;
@@ -95,7 +100,7 @@ export function recommendModels(hw: HardwareInfo, tr: Translate = english): Reco
 	}
 	const mem = chatMemoryGb(hw);
 	const chatModel = onProcessor(hw) ? processorModel(mem) : mem >= 28 ? "qwen3.5:27b" : mem >= 10 ? "qwen3.5:9b" : mem >= 6 ? "qwen3.5:4b" : "qwen3.5:2b";
-	const memory = hw.gpu.vendor === "nvidia" && hw.gpu.vramGb ? tr("rec.vram", { gb: Math.round(hw.gpu.vramGb) }) : tr(hw.gpu.vendor === "apple" ? "rec.unifiedMemory" : "rec.ram", { gb: Math.round(hw.ramGb) });
+	const memory = nvidia ? tr("rec.vram", { gb: Math.round(hw.gpu.vramGb ?? 0) }) : tr(hw.gpu.vendor === "apple" ? "rec.unifiedMemory" : "rec.ram", { gb: Math.round(hw.ramGb) });
 	const chatWhy =
 		onProcessor(hw) && mem >= PROCESSOR_MODEL_GB
 			? tr("rec.chatOnProcessor", { memory, larger: "qwen3.5:9b" })
