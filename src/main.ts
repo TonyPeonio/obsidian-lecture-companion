@@ -63,7 +63,7 @@ import { ActivityFeed, FileReads, readActivity } from "./core/lc-activity";
 import { captureBegins, captureRunning } from "./core/play-target";
 import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
-import { migrateSettings, addCourseAlias, addMeeting, courseNoteOverride, DEFAULT_SETTINGS, coursesInSettings, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
+import { migrateSettings, addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
 import { LectureCompanionSettingTab } from "./settings-tab";
 import { VaultIO, type NoteTarget } from "./vault";
 import { LectureView, VIEW_TYPE } from "./view";
@@ -1119,35 +1119,68 @@ export default class LectureCompanionPlugin extends Plugin {
 		return "";
 	}
 
-	/** Every name the settings and the course site have for a course or meeting. */
-	courseNamesInUse(): string[] {
-		return [...this.courses.map((c) => vaultCourseName(this.settings, c)), ...coursesInSettings(this.settings)];
+	/** Every name the settings and the course site have for a course or meeting, one list per kind of setting. */
+	courseNamesInUse(): string[][] {
+		const { aliases, ...lists } = courseListsInSettings(this.settings);
+		return [[...this.courses.map((c) => vaultCourseName(this.settings, c)), ...aliases], ...Object.values(lists)];
+	}
+
+	/** The name of the course in a folder, for a rename: its full name (see {@link fullNameIn}), else the folder's. */
+	courseInFolder(folder: string, inUse = this.courseNamesInUse()): string {
+		const full = this.fullNameIn(folder, inUse);
+		return full && safeFileName(full) === folder ? full : folder;
 	}
 
 	/**
-	 * The full name of the course in a folder, for a rename. A folder cannot hold every character of
-	 * a name ("CS 101: Intro" is in "CS 101- Intro"), and a rename changes only what has the very name
-	 * it is given. So of the names in the settings (`inUse`) and in the `course:` of the folder's notes,
-	 * those that belong in this folder must all be the one full name. When one of them is the folder's
-	 * own, or they are several, or there is none, it is the folder's.
+	 * The full name of the course in a folder that cannot hold it: "CS 101: Intro" is in "CS 101- Intro".
+	 * It is looked for in the settings and at the site (`inUse`) and in the `course:` of the folder's
+	 * notes; `typed` is a name the user gave. Some of them can have the folder's name instead (the
+	 * panel offers it, too): a rename changes both. "" when there is no full name, or when something has
+	 * the folder's name and it is not clear that both are names of one course.
 	 */
-	courseInFolder(folder: string, inUse = this.courseNamesInUse()): string {
-		const names = [...inUse];
+	private fullNameIn(folder: string, inUse: string[][], typed = ""): string {
+		const names = inUse.flat();
 		const paths = new Set([this.settings.courseFolder, this.settings.meetingFolder].map((root) => normalizePath(`${root}/${folder}`)));
+		// A course and a meeting with folders of the same name: a rename moves only one of them. (A course
+		// note from before 0.1.19 lies beside the folders; the rename makes one for it.)
+		if ([...paths].filter((path) => this.app.vault.getAbstractFileByPath(path) || this.vault.file(`${path}.md`)).length > 1) return "";
 		const dirs = [...paths].map((path) => this.app.vault.getAbstractFileByPath(path)).filter((dir) => dir instanceof TFolder);
-		// A course and a meeting with folders of the same name: a rename moves only one of them.
-		if (dirs.length > 1) return folder;
 		for (const path of dirs.flatMap((dir) => this.notesUnder(dir))) {
 			const file = this.vault.file(path);
 			const course: unknown = file ? this.app.metadataCache.getFileCache(file)?.frontmatter?.course : undefined;
-			if (typeof course === "string") names.push(course.trim());
+			if (typeof course === "string") names.push(course);
 		}
-		if (names.some((name) => name.toLowerCase() === folder.toLowerCase())) return folder;
+		const own = folder.toLowerCase();
+		const ownInUse = names.some((name) => name.trim().toLowerCase() === own);
 		// "[[Bio]]" is a link to the course note, not a name.
-		const full = [...new Set(names.filter((name) => name && !name.startsWith("[[") && safeFileName(name) === folder))];
-		const [only] = full;
-		// A listed meeting whose notes are still in the course folder is found there by the folder's name only.
-		return only && full.length === 1 && this.folderFor(only) === this.folderFor(folder) ? only : folder;
+		const fitting = [typed, ...names].map((name) => name.trim()).filter((name) => name && !name.startsWith("[[") && name.toLowerCase() !== own && safeFileName(name).toLowerCase() === own);
+		// The one the folder was named after; else one in other letter case.
+		const exact = fitting.filter((name) => safeFileName(name) === folder);
+		const full = new Map((exact.length > 0 ? exact : fitting).map((name) => [name.toLowerCase(), name]));
+		const [name = ""] = full.values();
+		return full.size === 1 && !(ownInUse && this.areTwoCourses(name, folder, inUse)) ? name : "";
+	}
+
+	/**
+	 * Whether a full name and the name of its folder are two courses that share the folder, as
+	 * "Intro to C#" and "Intro to C" do. They are when the site has a course of each name (a hidden one
+	 * counts, too). Nobody else calls a course "CS 101- Intro"; but when the folder's name is a plain
+	 * part of the full one, they are also two when a setting has both, or when a course of the site
+	 * ("CSC110 Intro to C") has the folder's name in its names and not the full one. As long as the
+	 * site's courses are not known, they may be two.
+	 */
+	private areTwoCourses(full: string, folder: string, inUse: string[][]): boolean {
+		const plain = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+		const [whole, own] = [plain(full), plain(folder)];
+		if (whole === own) return false;
+		const hasBoth = (list: string[]) => [whole, own].every((name) => list.some((other) => plain(other) === name));
+		if (hasBoth(this.allCourses.map((c) => c.name))) return true;
+		if (!whole.includes(own)) return false;
+		if (this.allCourses.length === 0 && this.lms().configured) return true;
+		// As whole words: the "c" in "Chemistry" is not the course "C".
+		const words = (name: string) => ` ${name.replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+		const site = this.allCourses.map((c) => [c.name, vaultCourseName(this.settings, c)].map(plain));
+		return inUse.some(hasBoth) || site.some((names) => names.some((name) => words(name).includes(words(own))) && !names.some((name) => name.includes(whole)));
 	}
 
 	/** Markdown files that link to any of `paths` (by resolved link), so their links can be fixed after a move. */
@@ -1312,8 +1345,10 @@ export default class LectureCompanionPlugin extends Plugin {
 	/**
 	 * "Rename a course": renames the course folder and its course note, sets `course:` in its
 	 * notes, rewrites links to them, and updates the settings that name the course (a Canvas
-	 * alias is added or changed, so new lectures and slide pulls use the new name). `skipped` names the
-	 * notes (or recordings) that could not be read, renamed or rewritten while the recordings were renamed.
+	 * alias is added or changed, so new lectures and slide pulls use the new name). What has the
+	 * folder's name instead of the course's full one is renamed as well, whichever of them is given
+	 * (see {@link fullNameIn}). `skipped` names the notes (or recordings) that could not be read,
+	 * renamed or rewritten while the recordings were renamed.
 	 */
 	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number; skipped: string[] }> {
 		const from = fromName.trim();
@@ -1326,13 +1361,22 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (this.session.isBusy && recordedThere()) throw new Error("Stop the recording of this course first.");
 		await this.waitForLinkIndex();
 		await this.moveCourseNotesIntoFolders();
-		const root = normalizePath(this.folderFor(from));
-		const oldDir = `${root}/${safeFileName(from)}`;
+		// The courses of the site must be known to save the new name for one; otherwise the next slide
+		// pull would file lectures under the site's own title again.
+		if (this.lms().configured && this.courses.length === 0) await this.refreshCourses().catch(() => undefined);
+		const folderName = safeFileName(from);
+		const full = this.fullNameIn(folderName, this.courseNamesInUse(), from);
+		const names = full ? [full, folderName] : [from];
+		const isOld = (name: string) => names.some((n) => n.toLowerCase() === name.toLowerCase());
+		// A meeting can be listed by one of the names only, and its notes can still be in the course folder.
+		const roots = names.map((name) => normalizePath(this.folderFor(name)));
+		const root = roots.find((r) => this.app.vault.getAbstractFileByPath(`${r}/${folderName}`) instanceof TFolder) ?? normalizePath(this.folderFor(from));
+		const oldDir = `${root}/${folderName}`;
 		const newDir = `${root}/${safeFileName(to)}`;
 		// A lecture of this course is being finished in the background: its note is being written
 		// to, and it must not move under that. The work is short; the user tries again.
 		const inWork = this.waiting?.working ?? [];
-		if (inWork.some(({ entry }) => entry.course.toLowerCase() === from.toLowerCase()) || this.waiting?.isWorkingUnder(oldDir)) throw new Error("A lecture of this course is being finished in the background right now. Try again in a moment.");
+		if (inWork.some(({ entry }) => isOld(entry.course)) || this.waiting?.isWorkingUnder(oldDir)) throw new Error("A lecture of this course is being finished in the background right now. Try again in a moment.");
 		const folder = this.app.vault.getAbstractFileByPath(oldDir);
 		if (oldDir.toLowerCase() !== newDir.toLowerCase() && this.app.vault.getAbstractFileByPath(newDir)) throw new Error(`${newDir} already exists.`);
 		// Every note this rename may change is copied first: the course notes, the notes that link them,
@@ -1349,18 +1393,16 @@ export default class LectureCompanionPlugin extends Plugin {
 			for (const p of saved) backedUp.add(p === oldNote ? `${newDir}/${safeFileName(to)}.md` : p.startsWith(`${oldDir}/`) ? `${newDir}/${p.slice(oldDir.length + 1)}` : p);
 		}
 		// Settings first, so isMeeting/folderFor/vault names follow the new name from here on.
-		// The Canvas course must be known to save the new name for it; otherwise the next slide pull
-		// would file lectures under Canvas's own title again.
-		if (this.lms().configured && this.courses.length === 0) await this.refreshCourses().catch(() => undefined);
-		const canvasCourse = this.canvasCourseFor(from);
-		// Only for a name no folder can have: with any other, renaming the "Biology" of last year, which has
-		// an alias, leaves the name to the "Biology" that the site has this year.
-		const filedThere = safeFileName(from) === from ? [] : this.courses.filter((c) => vaultCourseName(this.settings, c).toLowerCase() === from.toLowerCase());
-		const aliased = renameCourseInSettings(this.settings, from, to);
+		const vaultName = (c: CanvasCourse) => vaultCourseName(this.settings, c);
+		const canvasCourse = this.courses.find((c) => isOld(vaultName(c))) ?? this.canvasCourseFor(from);
+		// Not for an ordinary name: renaming the "Biology" of last year, which has an alias, leaves the name
+		// to the "Biology" that the site has this year.
+		const filedThere = full || folderName !== from ? this.courses.filter((c) => isOld(vaultName(c))) : [];
+		const aliased = renameCourseInSettings(this.settings, names, to);
 		if (!aliased && canvasCourse) setCourseAlias(this.settings, canvasCourse, to);
 		// An alias of another course can have had the same name; this one's own is still the old one then.
-		for (const c of filedThere) if (vaultCourseName(this.settings, c) !== to) setCourseAlias(this.settings, c, to);
-		this.reminders.courseRenamed(from, to);
+		for (const c of filedThere) if (vaultName(c) !== to) setCourseAlias(this.settings, c, to);
+		for (const name of names) this.reminders.courseRenamed(name, to);
 		await this.saveSettings();
 		let notes = 0;
 		if (folder instanceof TFolder) {
@@ -1374,7 +1416,7 @@ export default class LectureCompanionPlugin extends Plugin {
 					if (!file) continue;
 					let changed = false;
 					await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-						if (typeof fm.course === "string" && fm.course.trim().toLowerCase() === from.toLowerCase()) {
+						if (typeof fm.course === "string" && isOld(fm.course.trim())) {
 							fm.course = to;
 							changed = true;
 						}
@@ -1386,7 +1428,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		// Lectures of this course that wait for the battery follow the notes to their new paths. The
 		// rename events did this already where Obsidian sends one per note; this covers the rest.
 		if (folder instanceof TFolder) this.waiting?.rename(oldDir, newDir, to);
-		this.waiting?.renameCourse(from, to);
+		for (const name of names) this.waiting?.renameCourse(name, to);
 		const attachments = await this.renameCourseAttachments(from, to, newDir, backedUp);
 		if (recordedThere() && !this.session.isBusy) this.session.reset();
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refreshCourses();

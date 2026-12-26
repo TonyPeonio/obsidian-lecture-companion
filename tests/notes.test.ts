@@ -34,7 +34,7 @@ import {
 	upsertSection,
 } from "../src/core/notes";
 import { buildSummaryMessages, capSlideText, fitToContext, MIN_TRANSCRIPT_CHARS, MIN_TRANSCRIPT_SEC, SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO, stripThinkTags, tooShortToSummarize, transcriptLength } from "../src/core/summarize";
-import { addCourseAlias, addMeeting, courseNoteOverride, coursesInSettings, DEFAULT_SETTINGS, hiddenCourseIds, meetingList, parseCourseNotes, parseKeyValueLines, renameCourseInSettings, setCourseAlias, setCourseHidden, vaultCourseName, visibleCourses } from "../src/settings";
+import { addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, hiddenCourseIds, meetingList, parseCourseNotes, parseKeyValueLines, renameCourseInSettings, setCourseAlias, setCourseHidden, vaultCourseName, visibleCourses } from "../src/settings";
 import { parseWeeklySchedule } from "../src/core/schedule";
 import { extraVocabulary } from "../src/core/vocab";
 
@@ -211,11 +211,27 @@ describe("paths and formatting", () => {
 			vocabularyExtra: "E: 5 = E = mc2\nfor every course\n# Y = z",
 			classSchedule: "F = 6 = Mon 10:00-11:00\nG: 7 = Mon\n# Z = Tue 9:00-10:00\n = Wed 9:00-10:00",
 		};
-		const names = coursesInSettings(s);
+		const coursesIn = (settings: typeof s): string[] => Object.values(courseListsInSettings(settings)).flat();
+		const names = coursesIn(s);
 		expect(names).toEqual(["A: 1", "C: 3", "B: 2", "D: 4", "E: 5", "F = 6", "G: 7"]);
 		names.forEach((name, n) => renameCourseInSettings(s, name, `New ${n}`));
-		expect(coursesInSettings(s)).toEqual(names.map((_, n) => `New ${n}`));
-		expect(coursesInSettings(DEFAULT_SETTINGS)).toEqual([]);
+		expect(coursesIn(s)).toEqual(names.map((_, n) => `New ${n}`));
+		expect(coursesIn(DEFAULT_SETTINGS)).toEqual([]);
+	});
+
+	it("renames a course with two old names; lines that are the same then are kept once, all others stay as they are", () => {
+		const s = {
+			...DEFAULT_SETTINGS,
+			courseAliases: "5 = A: 1\n6 = a- 1",
+			manualCourses: "Bio\nA- 1\n\nBio\nA: 1",
+			classSchedule: "A: 1 = Mon 10:00-11:00\nA- 1 = Mon 10:00-11:00\nA- 1 = Tue 10:00-11:00",
+		};
+		expect(renameCourseInSettings(s, ["A: 1", "A- 1"], "New")).toBe(true);
+		expect(s).toMatchObject({ courseAliases: "5 = New\n6 = New", manualCourses: "Bio\nNew\n\nBio", classSchedule: "New = Mon 10:00-11:00\nNew = Tue 10:00-11:00" });
+		// Also when the new name is one of the old ones.
+		const back = { ...DEFAULT_SETTINGS, manualCourses: "A: 1\nA- 1" };
+		renameCourseInSettings(back, ["A: 1", "A- 1"], "A- 1");
+		expect(back.manualCourses).toBe("A- 1");
 	});
 
 	it("takes neither a line for all courses nor a comment nor a course of the same folder for the renamed course", () => {

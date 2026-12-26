@@ -50,9 +50,12 @@ to set it up, [Installing](install.md).
   the new name as well (the vocabulary not to a name with a `=` in it: that setting cannot hold
   one). With a note of the course open, the command starts with the full name that the course has in
   its notes and settings, also when the folder cannot hold it (`CS 101: Intro` is in
-  `CS 101- Intro`). If one of them has the folder's name, or none has the full one, it starts with
-  the folder's name and renames what has that. A course cannot be renamed while it is being
-  recorded. Recordings named after the course are renamed too, and
+  `CS 101- Intro`). Notes and settings that have the folder's name instead are renamed as well. Two
+  courses can share a folder, as `Intro to C#` and `Intro to C` do. With names like these, only what
+  has the name in the window is renamed when your course site has an `Intro to C`, when one of the
+  settings has both, or when the site cannot be reached: check in the window which of the two it is.
+  The folder moves with the notes of both. A course cannot be renamed while it is being recorded.
+  Recordings named after the course are renamed too, and
   every note in the vault that embeds or links one follows it: `![[name]]`, `[[folder/name|label]]`,
   `[[name#t=90]]`, `[[name\|label]]` in a table, and markdown links (`![](name%20x.webm)`,
   `[text](<name x.webm>)`), in any letter case. A name inside a code block or inline code is left

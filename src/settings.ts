@@ -385,61 +385,74 @@ export function addMeeting(settings: LectureCompanionSettings, name: string): bo
 	return true;
 }
 
-/** The names of courses and meetings in the settings: all that {@link renameCourseInSettings} finds there. */
-export function coursesInSettings(settings: LectureCompanionSettings): string[] {
+/**
+ * The names of courses and meetings in the settings: all that {@link renameCourseInSettings} finds
+ * there. One list per kind of setting (the course list and the meetings together), so that two names
+ * in the same list can be told from one name that two settings have.
+ */
+export function courseListsInSettings(settings: LectureCompanionSettings): { aliases: string[]; listed: string[]; notes: string[]; vocabulary: string[]; schedule: string[] } {
 	const before = (text: string, find: "indexOf" | "lastIndexOf") =>
 		text
 			.split("\n")
 			.filter((line) => !line.trim().startsWith("#"))
-			.map((line) => line.slice(0, Math.max(0, line[find]("="))));
-	return [
-		...parseKeyValueLines(settings.courseAliases).map((alias) => alias.value),
-		...meetingList(settings),
-		...manualCourseList(settings),
-		...before(settings.courseNotes, "indexOf"),
-		...before(settings.vocabularyExtra, "indexOf"),
-		...before(settings.classSchedule, "lastIndexOf"),
-	]
-		.map((name) => name.trim())
-		.filter(Boolean);
+			.map((line) => line.slice(0, Math.max(0, line[find]("="))).trim())
+			.filter(Boolean);
+	return {
+		aliases: parseKeyValueLines(settings.courseAliases).map((alias) => alias.value),
+		listed: [...meetingList(settings), ...manualCourseList(settings)],
+		notes: before(settings.courseNotes, "indexOf"),
+		vocabulary: before(settings.vocabularyExtra, "indexOf"),
+		schedule: before(settings.classSchedule, "lastIndexOf"),
+	};
 }
 
 /**
  * Renames a course everywhere the settings mention it by name: the value of a Canvas alias
  * (`id = name`), the meeting list, the manual course list, the keys of course-note overrides, and
- * the courses of the class schedule and of the extra vocabulary. Comparison ignores case. Returns
- * true when an alias pointed at the old name.
+ * the courses of the class schedule and of the extra vocabulary. Comparison ignores case. A course
+ * can have more than one old name; lines that are the same once they are renamed are kept once.
+ * Returns true when an alias pointed at an old name.
  */
-export function renameCourseInSettings(settings: LectureCompanionSettings, oldName: string, newName: string): boolean {
-	const from = oldName.trim().toLowerCase();
+export function renameCourseInSettings(settings: LectureCompanionSettings, oldNames: string | readonly string[], newName: string): boolean {
+	const from = new Set([oldNames].flat().map((name) => name.trim().toLowerCase()));
+	const isOld = (name: string) => from.has(name.trim().toLowerCase());
 	const to = newName.trim();
 	let aliased = false;
-	const mapLines = (text: string, fn: (line: string) => string) =>
-		text
+	/** `fn` gives the renamed line, or null for a line of another course. */
+	const mapLines = (text: string, fn: (line: string) => string | null) => {
+		const renamed = new Set<string>();
+		return text
 			.split("\n")
-			.map((line) => fn(line))
+			.flatMap((line) => {
+				const now = fn(line);
+				if (now === null) return [line];
+				if (renamed.has(now)) return [];
+				renamed.add(now);
+				return [now];
+			})
 			.join("\n");
+	};
 	settings.courseAliases = mapLines(settings.courseAliases, (line) => {
 		const idx = line.indexOf("=");
-		if (idx <= 0 || line.slice(idx + 1).trim().toLowerCase() !== from) return line;
+		if (idx <= 0 || !isOld(line.slice(idx + 1))) return null;
 		aliased = true;
 		return `${line.slice(0, idx).trim()} = ${to}`;
 	});
 	settings.courseNotes = mapLines(settings.courseNotes, (line) => {
 		const idx = line.indexOf("=");
-		if (idx <= 0 || line.slice(0, idx).trim().toLowerCase() !== from) return line;
+		if (idx <= 0 || !isOld(line.slice(0, idx))) return null;
 		return `${to} = ${line.slice(idx + 1).trim()}`;
 	});
 	// `course = …`, where the course ends at `idx`. A line that starts with "#" is a comment in both.
 	const renameCourseOf = (line: string, idx: number) => {
-		if (idx <= 0 || line.trim().startsWith("#") || line.slice(0, idx).trim().toLowerCase() !== from) return line;
+		if (idx <= 0 || line.trim().startsWith("#") || !isOld(line.slice(0, idx))) return null;
 		return `${to} = ${line.slice(idx + 1).trim()}`;
 	};
 	// A class's days and time stand after the last "=" (`parseWeeklySchedule`), the words after the
 	// first (`extraVocabulary`): there a new name with a "=" would give the words to another course.
 	settings.classSchedule = mapLines(settings.classSchedule, (line) => renameCourseOf(line, line.lastIndexOf("=")));
 	if (!to.includes("=")) settings.vocabularyExtra = mapLines(settings.vocabularyExtra, (line) => renameCourseOf(line, line.indexOf("=")));
-	const rename = (line: string) => (line.trim().toLowerCase() === from ? to : line);
+	const rename = (line: string) => (isOld(line) ? to : null);
 	settings.meetings = mapLines(settings.meetings, rename);
 	settings.manualCourses = mapLines(settings.manualCourses, rename);
 	return aliased;

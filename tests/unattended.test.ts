@@ -130,6 +130,20 @@ describe("when a class begins", () => {
 		expect(app.modal.titleEl.textContent).toMatch(/^Biology starts in/);
 	});
 
+	it("dismissed under the folder's name of the course, does not ask again when the course is renamed by its full one", async () => {
+		monday();
+		const app = await startPlugin({ files: { "Courses/A- B/2026-02-23.md": lectureOnDisk({ course: "A: B" }) }, settings: { classSchedule: "A- B = Mon 10:00-11:00" } });
+		await advance(6);
+		expect(app.modal.titleEl.textContent).toBe("A- B starts in 2 min. Record?");
+		await app.press("Dismiss");
+		const renamed = app.plugin.renameCourse("A: B", "Algebra");
+		await advance(5);
+		await renamed;
+		expect(app.saved().classSchedule).toBe("Algebra = Mon 10:00-11:00");
+		await advance(60);
+		expect(app.modals).toEqual([]);
+	});
+
 	it("renamed while a slow calendar that has it, too, is on its way, is not asked about by the old name afterwards", async () => {
 		monday();
 		haveCanvas([{ id: 5, name: "Bio", code: "BIO1" }]);
