@@ -10,13 +10,37 @@ import { hasMarks } from "./transcript";
 /** What a token is counted as: fewer characters than in English prose, where it is about four. */
 export const CHARS_PER_TOKEN = 3.2;
 
+/** Characters to a token in scripts of which a model knows fewer whole words; counted low, not measured. */
+const PER_TOKEN: [RegExp, number][] = [
+	[/[\u2e80-\ua4cf\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|[\ud840-\udbff][\udc00-\udfff]/g, 1.2],
+	[/[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]/g, 1.5],
+	[/[\u0370-\u0dff\u10a0-\u10ff]/g, 2.2],
+];
+
+/** Characters to a token in this text: Chinese needs almost a token for each, and a window that counts on 3.2 overflows without a word. */
+export function charsPerToken(text: string): number {
+	const sample = text.length > 20_000 ? text.slice(0, 10_000) + text.slice(-10_000) : text;
+	if (!sample) return CHARS_PER_TOKEN;
+	let latin = sample.length;
+	let tokens = 0;
+	for (const [script, per] of PER_TOKEN) {
+		const n = sample.match(script)?.length ?? 0;
+		latin -= n;
+		tokens += n / per;
+	}
+	const per = sample.length / (tokens + latin / CHARS_PER_TOKEN);
+	// A few Greek letters in a formula change nothing.
+	return per > 3 ? CHARS_PER_TOKEN : per;
+}
+
 /**
  * Characters of input (slide text plus transcript) one chat call may carry: a token is counted
  * as 3.2 characters, which leaves about a fifth of the window for the system prompt and the
- * answer, and 2500 characters are held back on top of that.
+ * answer, and 2500 characters are held back on top of that. Fewer in other scripts, by `text`.
  */
-export function contextBudgetChars(numCtx: number): number {
-	return Math.max(4000, Math.floor(numCtx * CHARS_PER_TOKEN) - 2500);
+export function contextBudgetChars(numCtx: number, text = ""): number {
+	const latin = Math.max(4000, Math.floor(numCtx * CHARS_PER_TOKEN) - 2500);
+	return Math.floor((latin * charsPerToken(text)) / CHARS_PER_TOKEN);
 }
 
 /** Slide text may take at most this share of the budget of one call. */
@@ -34,6 +58,11 @@ export const SLIDE_BUDGET_SHARE = 0.3;
  * covered more evenly on a real lecture is not measured; the cap costs more calls.
  */
 export const PART_TARGET_CHARS = 45000;
+
+/** The same length of speech in this transcript's script. */
+export function partTargetChars(text: string): number {
+	return Math.floor((PART_TARGET_CHARS * charsPerToken(text)) / CHARS_PER_TOKEN);
+}
 
 /** A transcript part is never planned smaller than this, however small the context window is. */
 export const MIN_PART_CHARS = 1000;

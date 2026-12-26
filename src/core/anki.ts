@@ -2,6 +2,7 @@
 // which deck and columns it has, so there is nothing to set in Anki's dialog, and importing it
 // again updates the cards that are there (Anki matches on the first field). Pure.
 
+import { toAnkiMath } from "./maths";
 import { SECTION_FLASHCARDS, type Flashcard } from "./flashcards";
 
 /**
@@ -40,7 +41,7 @@ export function ankiTag(text: string): string {
 }
 
 function field(text: string): string {
-	const one = text.replace(/[\t\r\n]+/g, " ").trim();
+	const one = toAnkiMath(text.replace(/[\t\r\n]+/g, " ").trim());
 	// A field with a quote, or a line that starts like a header, is quoted the way CSV does it.
 	return /"/.test(one) || one.startsWith("#") ? `"${one.replace(/"/g, '""')}"` : one;
 }

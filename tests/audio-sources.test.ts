@@ -46,6 +46,7 @@ describe("audio sources", () => {
 		expect(explainCaptureError(Object.assign(new Error("Requested device not found"), { name: "NotFoundError" }), "microphone", "windows")).toMatch(/System default/);
 		expect(explainCaptureError(new Error("The screen capture came back with no audio track."), "system", "windows")).toMatch(/Stereo Mix/);
 		expect(explainCaptureError(new Error("The screen capture came back with no audio track."), "both", "linux")).toMatch(/monitor device/);
-		expect(explainCaptureError(new Error("boom"), "microphone", "windows")).toBe("Could not start: boom");
+		expect(explainCaptureError(new Error("boom"), "microphone", "windows")).toBe("boom"); // the caller puts "Could not start:" in front
+		expect(explainCaptureError(Object.assign(new Error("Could not start audio source"), { name: "NotReadableError" }), "microphone", "windows")).toMatch(/Another program may be using it/);
 	});
 });

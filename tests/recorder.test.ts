@@ -277,6 +277,36 @@ describe("the format of the copy", () => {
 	});
 });
 
+describe("the microphone that was chosen", () => {
+	const gone = () => Object.assign(new Error("Requested device not found"), { name: "NotFoundError" });
+	const other = vi.fn();
+	it("and is not connected: the system's default one records", async () => {
+		give = (c) => ((c.audio as MediaTrackConstraints).deviceId ? gone() : new Stream([new Track("audio")]));
+		const { got, cb } = heard();
+		const r = new MicRecorder();
+		await r.start(options({ deviceId: "headset" }), { ...cb, onOtherMicrophone: other });
+		expect(asked).toHaveLength(2);
+		expect(other).toHaveBeenCalledOnce();
+		expect(r.active).toBe(true);
+		all[0]?.lose();
+		expect(got.lost).toEqual(["microphone"]);
+		await r.stop();
+		letGo();
+	});
+	it("is not looked for again when there is none at all, or when it is refused or taken", async () => {
+		give = () => gone();
+		await expect(new MicRecorder().start(options(), heard().cb)).rejects.toThrow("Requested device not found");
+		expect(asked).toHaveLength(1);
+		for (const name of ["NotAllowedError", "NotReadableError"]) {
+			asked = [];
+			give = () => Object.assign(new Error("no"), { name });
+			await expect(new MicRecorder().start(options({ deviceId: "headset" }), heard().cb)).rejects.toThrow("no");
+			expect(asked).toHaveLength(1);
+		}
+		letGo();
+	});
+});
+
 describe("the computer's sound", () => {
 	it("alone is recorded without the microphone", async () => {
 		const { got, cb } = heard();

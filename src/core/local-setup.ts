@@ -38,6 +38,8 @@ export interface LocalSetupDeps {
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
 	/** A part became ready. */
 	partReady?(step: SetupStep): void;
+	/** Speech works, and the chat model is still on its way (that can take an hour). */
+	speechReady?(): void;
 	/** Everything has been tried: whether speech and summaries work now. */
 	ended?(result: { speech: boolean; chat: boolean }): void;
 	log?(message: string): void;
@@ -102,6 +104,7 @@ export class LocalSetup {
 				// Said only now: a lecture that waits for Whisper begins at once, and would take part in the test.
 				if (whisper) this.deps.partReady?.("whisper");
 				if (model) this.deps.partReady?.("model");
+				if (works && this.states.chatModel.kind !== "done" && this.states.chat.kind !== "failed" && this.states.chatModel.kind !== "failed") this.deps.speechReady?.();
 				return works;
 			}),
 			// The chat model is downloaded by the chat server, so it comes after it.

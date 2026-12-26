@@ -13,13 +13,15 @@ const SHOTS = path.resolve("e2e-screenshots");
 type Plugin = { settings: Record<string, unknown>; refreshViews(): void; openSetup(): void; createSample(): Promise<void> };
 type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
 
-async function shot(name: string): Promise<void> {
+async function shot(name: string, withNotices = false): Promise<void> {
 	mkdirSync(SHOTS, { recursive: true });
 	await browser.pause(400); // fonts and transitions
 	// What Obsidian or the test vault's repairs announce is not part of the picture.
-	await browser.execute(() => {
-		for (const notice of Array.from(document.querySelectorAll(".notice"))) notice.remove();
-	});
+	if (!withNotices) {
+		await browser.execute(() => {
+			for (const notice of Array.from(document.querySelectorAll(".notice"))) notice.remove();
+		});
+	}
 	await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
 }
 
@@ -40,11 +42,21 @@ async function openPanel(): Promise<void> {
 	await browser.executeObsidianCommand("lecture-companion:open-panel");
 	await browser.$(".lc-root .lc-course").waitForDisplayed({ timeout: 10_000 });
 	await closeModals();
+	await browser.execute(() => document.querySelectorAll(".notice").forEach((n) => n.remove()));
 }
 
 describe("Lecture Companion for the first time", function () {
 	beforeEach(async function () {
 		await browser.reloadObsidian({ vault: "./e2e/vault" });
+		await closeModals();
+	});
+
+	it("says that a setup is to be done, and opens the checklist from there", async function () {
+		const welcome = browser.$(".notice .lc-inbox-buttons button");
+		await welcome.waitForClickable({ timeout: 10_000, timeoutMsg: "no welcome after the first start" });
+		await shot("welcome", true);
+		await welcome.click();
+		await browser.$(".lc-setup-modal").waitForDisplayed({ timeout: 10_000 });
 		await closeModals();
 	});
 

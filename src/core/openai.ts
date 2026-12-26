@@ -100,8 +100,10 @@ export class OpenAiClient implements ChatClient {
 				if (retried !== null) return retried;
 				throw new OpenAiError(errorText(r.text, r.status), r.status);
 			}
-			const content = messageContent(parse(r.text));
+			const json = parse(r.text);
+			const content = messageContent(json);
 			if (content) req.onDelta?.(content);
+			if (firstChoice(json)?.finish_reason === "length") req.onCutOff?.();
 			return content;
 		}
 		if (!response.ok) {
@@ -116,7 +118,8 @@ export class OpenAiClient implements ChatClient {
 			if (event === "[DONE]") break;
 			const json = parse(event);
 			if (json.error) throw new OpenAiError(errorText(JSON.stringify(json), 500));
-			const choice = (Array.isArray(json.choices) ? json.choices[0] : undefined) as Record<string, unknown> | undefined;
+			const choice = firstChoice(json);
+			if (choice?.finish_reason === "length") req.onCutOff?.();
 			const delta = (choice?.delta ?? {}) as Record<string, unknown>;
 			if (typeof delta.content === "string" && delta.content) {
 				text += delta.content;
@@ -168,9 +171,12 @@ function parse(text: string): Record<string, unknown> {
 	}
 }
 
+function firstChoice(json: Record<string, unknown>): Record<string, unknown> | undefined {
+	return (Array.isArray(json.choices) ? json.choices[0] : undefined) as Record<string, unknown> | undefined;
+}
+
 function messageContent(json: Record<string, unknown>): string {
-	const choice = (Array.isArray(json.choices) ? json.choices[0] : undefined) as Record<string, unknown> | undefined;
-	const content = ((choice?.message ?? {}) as Record<string, unknown>).content;
+	const content = ((firstChoice(json)?.message ?? {}) as Record<string, unknown>).content;
 	return typeof content === "string" ? content : "";
 }
 

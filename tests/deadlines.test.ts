@@ -296,6 +296,7 @@ class World {
 
 	plugin(): LectureCompanionPlugin {
 		const fake = {
+			offerFlashcards: () => undefined,
 			settings: this.settings,
 			vault: {
 				// As src/vault.ts: a date section of a course note is read and written under its heading.

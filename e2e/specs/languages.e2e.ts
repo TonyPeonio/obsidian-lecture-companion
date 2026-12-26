@@ -47,6 +47,8 @@ async function useLanguage(code: string): Promise<void> {
 		settings.summarizeOnStop = false;
 	});
 	await closeModals();
+	// The welcome lies over the panel's buttons for half a minute.
+	await browser.execute(() => document.querySelectorAll(".notice").forEach((n) => n.remove()));
 }
 
 async function closeModals(): Promise<void> {

@@ -25,6 +25,8 @@ describe("Lecture Companion in Obsidian", function () {
 		await browser.reloadObsidian({ vault: "./e2e/vault" });
 		// Close anything Obsidian shows on a fresh start, so clicks reach the note.
 		await browser.execute(() => document.querySelectorAll<HTMLElement>(".modal-close-button, .modal-container .modal-header-button").forEach((b) => b.click()));
+		// And the plugin's own welcome, which lies over the panel's buttons for half a minute.
+		await browser.execute(() => document.querySelectorAll(".notice").forEach((n) => n.remove()));
 	});
 
 	it("moves a course note from before 0.1.19 into its folder on first start, keeping links, after a backup", async function () {

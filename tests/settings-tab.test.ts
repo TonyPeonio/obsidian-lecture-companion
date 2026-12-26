@@ -89,6 +89,7 @@ const NOT_IN_THE_TAB: Partial<Record<Key, string>> = {
 	hiddenCourses: "the eye beside a course; it has a test of its own below",
 	speechProvider: "the service dialog comes first; it has a test of its own below",
 	setupShown: "set when the checklist was shown",
+	flashcardsOffered: "set when the first summary offered them",
 	courseNotesInFolders: "set by a one-time move",
 	courseLinksRepaired: "set by a one-time repair",
 	lastCanvasPull: "set by a pull",

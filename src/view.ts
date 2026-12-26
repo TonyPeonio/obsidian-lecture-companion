@@ -36,6 +36,7 @@ export class LectureView extends ItemView {
 	private recordBtn!: HTMLButtonElement;
 	private pauseBtn!: HTMLButtonElement;
 	private stopBtn!: HTMLButtonElement;
+	private backgroundBtn!: HTMLButtonElement;
 	private newBtn!: HTMLButtonElement;
 	private importBtn!: HTMLButtonElement;
 	/** The speech address when the setup hint was last decided. */
@@ -144,6 +145,7 @@ export class LectureView extends ItemView {
 		this.recordBtn.addClass("mod-cta");
 		this.pauseBtn = iconButton(buttons, "pause", t("panel.pause"), () => this.togglePause());
 		this.stopBtn = labelButton(buttons, "square", t("panel.stopShort"), t("panel.stop"), () => void this.stopRecording());
+		this.backgroundBtn = labelButton(buttons, "list-end", t("panel.backgroundShort"), t("panel.background"), () => void this.plugin.session.finishInBackground());
 		this.importantBtn = iconButton(buttons, "star", t("panel.important"), () => this.plugin.markMoment("important"));
 		this.confusingBtn = iconButton(buttons, "help-circle", t("panel.confusing"), () => this.plugin.markMoment("confusing"));
 		this.catchUpBtn = iconButton(buttons, "history", t("panel.catchUp"), () => void this.catchUp());
@@ -757,6 +759,8 @@ export class LectureView extends ItemView {
 			this.noteDraft.reset();
 		}
 		this.stopBtn.toggleClass("is-hidden", !(session.status === "recording" || session.status === "paused"));
+		// For minutes or hours, and nothing that has to be watched.
+		this.backgroundBtn.toggleClass("is-hidden", !((session.status === "finishing" || session.status === "transcribing") && session.canRecord && session.lagSec > LAGGING_SEC));
 		setIcon(this.pauseBtn, session.status === "paused" ? "play" : "pause");
 		this.pauseBtn.setAttribute("aria-label", session.status === "paused" ? t("panel.resume") : t("panel.pause"));
 		this.courseInput.disabled = !session.canRecord;
@@ -788,8 +792,12 @@ export class LectureView extends ItemView {
 		} else if (recorded > 0) {
 			const lag = Math.max(0, recorded - p.transcribedSec);
 			const bits = [t("panel.transcribed", { done: formatTimestamp(p.transcribedSec), total: formatTimestamp(recorded) })];
-			if (lag >= 1) bits.push(t("panel.behind", { seconds: Math.round(lag) }));
-			if (p.queued > 0) bits.push(t("panel.queued", { count: p.queued }));
+			const left = session.leftSec;
+			if (left !== null) bits.push(left < 60 ? t("panel.lessThanMinute") : t("panel.minutesLeft", { minutes: Math.round(left / 60) }));
+			else {
+				if (lag >= 1) bits.push(t("panel.behind", { seconds: Math.round(lag) }));
+				if (p.queued > 0) bits.push(t("panel.queued", { count: p.queued }));
+			}
 			this.progressText.setText(bits.join(" · "));
 			this.progressBar.toggleClass("lc-lagging", lag > LAGGING_SEC);
 		} else {

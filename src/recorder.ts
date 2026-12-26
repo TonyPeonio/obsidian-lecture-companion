@@ -6,7 +6,7 @@
 import { Platform } from "obsidian";
 import { resample, rms } from "./core/audio/wav";
 import { t } from "./i18n";
-import { microphoneConstraints, pickScreenSource, systemAudioConstraints, systemAudioUnavailable, type AudioSource, type DesktopPlatform, type DesktopSource } from "./core/audio/sources";
+import { isDeviceMissing, microphoneConstraints, pickScreenSource, systemAudioConstraints, systemAudioUnavailable, type AudioSource, type DesktopPlatform, type DesktopSource } from "./core/audio/sources";
 
 export const TARGET_RATE = 16000;
 
@@ -22,6 +22,8 @@ export interface RecorderCallbacks {
 	onLevel(level: number): void;
 	/** A source went away (microphone unplugged, OS revoked access, screen capture ended). */
 	onLost?(source: "microphone" | "system"): void;
+	/** The chosen microphone is not connected; the system's default one, of this name, is used. */
+	onOtherMicrophone?(name: string): void;
 	/**
 	 * The next slice of the Opus copy (every `AUDIO_SLICE_MS`, and once more when capture stops).
 	 * The slices, appended in the order they arrive, are one playable file.
@@ -141,7 +143,15 @@ export class MicRecorder implements LectureRecorder {
 				for (const track of system.getAudioTracks()) track.addEventListener("ended", () => cb.onLost?.("system"));
 			}
 			if (wantMic) {
-				const mic = await navigator.mediaDevices.getUserMedia(microphoneConstraints(options.deviceId));
+				let mic: MediaStream;
+				try {
+					mic = await navigator.mediaDevices.getUserMedia(microphoneConstraints(options.deviceId));
+				} catch (err) {
+					// The headset stayed at home: the class is recorded with what is there.
+					if (!options.deviceId || !isDeviceMissing(err)) throw err;
+					mic = await navigator.mediaDevices.getUserMedia(microphoneConstraints(""));
+					cb.onOtherMicrophone?.(mic.getAudioTracks()[0]?.label ?? "");
+				}
 				this.streams.push(mic);
 				for (const track of mic.getAudioTracks()) track.addEventListener("ended", () => cb.onLost?.("microphone"));
 			}

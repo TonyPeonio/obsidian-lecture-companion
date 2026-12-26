@@ -470,6 +470,11 @@ export class FakeDocument {
 	documentElement = new FakeElement("HTML");
 	body = new FakeElement("BODY");
 	activeElement: FakeElement;
+	/** "hidden" when the window is minimized; then `dispatchEvent(new FakeEvent("visibilitychange"))`. */
+	visibilityState = "visible";
+	addEventListener = this.documentElement.addEventListener.bind(this.documentElement);
+	removeEventListener = this.documentElement.removeEventListener.bind(this.documentElement);
+	dispatchEvent = this.documentElement.dispatchEvent.bind(this.documentElement);
 
 	constructor() {
 		this.activeElement = this.body;

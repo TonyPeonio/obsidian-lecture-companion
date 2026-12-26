@@ -41,6 +41,9 @@ const TASK_DATES = /(?:📅|⏳|🛫|✅|➕|❌)\s*\d{4}-\d{2}-\d{2}/gu;
 /** A bullet that says there is nothing ("None", "No announcements were made in this lecture"), as letters and digits only. */
 const NOTHING =
 	/^(?:none|nothing|n a|no (?:announcements?|deadlines?)(?: (?:or|and|nor) (?:announcements?|deadlines?))?)(?: (?:was|were))?(?: (?:mentioned|announced|given|stated|said|noted|made))?(?: (?:in|for|during) (?:this|the) (?:lecture|part|class|transcript|session))?$/;
+/** The same with more words: "No upcoming deadlines were mentioned", "There were no announcements", "No homework, exams, or readings were mentioned". */
+const NOTHING_SAID =
+	/^(?:there (?:was|were|is|are) )?no(?: (?:specific|explicit|upcoming|new|further|other|particular))*(?: (?:announcements?|deadlines?|homework|assignments?|exams?|readings?|quiz|quizzes|tests?|projects?|due|dates?|logistics|information|and|or|nor|about))+(?: (?:was|were))(?: (?:mentioned|announced|given|stated|said|noted|made|discussed|provided))?(?: (?:in|for|during) (?:this|the) (?:lecture|part|class|transcript|session))?$|^there (?:was|were|is|are) no(?: (?:specific|explicit|upcoming|new|further|other|particular))*(?: (?:announcements?|deadlines?|homework|assignments?|exams?|readings?|and|or|nor))+(?: (?:mentioned|announced|given|stated|made|discussed))?(?: (?:in|for|during) (?:this|the) (?:lecture|part|class|transcript|session))?$/;
 const NOTHING_ELSEWHERE: ReadonlySet<string> = new Set(["keine", "keiner", "nichts", "ninguno", "ninguna", "nada", "aucun", "aucune", "rien", "nessuno", "nessuna", "niente", "nenhum", "nenhuma", "geen"]);
 
 /** The link back `addDeadlines` puts after a deadline's words: `([[lecture|date]])`. */
@@ -67,7 +70,7 @@ export function deadlineKey(line: string): string {
 }
 
 function saysNothing(key: string): boolean {
-	return key === "" || NOTHING.test(key) || NOTHING_ELSEWHERE.has(key);
+	return key === "" || NOTHING.test(key) || NOTHING_SAID.test(key) || NOTHING_ELSEWHERE.has(key);
 }
 
 /**

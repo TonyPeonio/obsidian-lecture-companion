@@ -122,6 +122,8 @@ export interface LectureCompanionSettings {
 	translateLanguage: string;
 	/** The setup checklist was shown once. */
 	setupShown: boolean;
+	/** The student was told once that there are flashcards. */
+	flashcardsOffered: boolean;
 	/** Set once the course notes from before 0.1.19 (`<folder>/<course>.md`) were moved into their course folders. */
 	courseNotesInFolders: boolean;
 	/** Set once links left pointing at a course's old folder name (renames before 0.3.1) were repaired. */
@@ -222,6 +224,7 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 	summaryLanguage: "",
 	translateLanguage: "English",
 	setupShown: false,
+	flashcardsOffered: false,
 	batterySaver: true,
 	batteryTranscribeAbove: 50,
 	// Most laptops in a lecture hall are below 80%, and a first recording that ends without a summary

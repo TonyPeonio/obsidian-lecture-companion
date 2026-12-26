@@ -240,7 +240,12 @@ Click the microphone in the ribbon or run **Lecture Companion: Open panel**.
 3. Press **stop**. The plugin finishes the last chunk, closes the audio file (Opus, about 20 MB
    per hour, written while you record), writes the transcript into the lecture note, then
    streams a summary from Ollama into the Summary section. For the next class, press **new recording** (or just type the other
-   course and press record): the panel clears and the previous lecture stays in its note.
+   course and press record): the panel clears and the previous lecture stays in its note. You need not
+   wait for the last lecture: **record** works while it is still transcribed, matched with its slides or
+   summarized, and the [waiting list](#battery) finishes it beside the new recording. When a lot is still to
+   be transcribed after Stop, the panel says about how many minutes it takes, and **In background** hands
+   the rest to that list so that the panel is free. The computer is kept from going to sleep while a
+   lecture is finished, as long as the Obsidian window can be seen.
    **Summarize** and **Open lecture note** work on the note for the course and date in the
    panel. While there is no such note (nothing recorded or imported for that day yet, or no
    course typed) they are greyed out, and their tooltip says what is missing.
@@ -296,6 +301,11 @@ recording, and it is transcribed in chunks with the same progress bar, then matc
 summarized exactly like a live session. The file is copied into the attachment folder and embedded
 in the transcript. Anything Chromium can decode works: webm, m4a, mp3, wav, ogg, flac, mp4.
 
+If Obsidian is closed or the speech service goes away in the middle, the note says from where on the
+transcript is missing, and the rest is written later from the copy in the vault. When you choose a
+recording that is in the note already (to transcribe it again with a better model or in the right
+language), the plugin asks first and then puts the new transcript in the place of the old one.
+
 ## Captions and transcripts you already have
 
 A Zoom, Teams or Panopto recording usually comes with a caption file, and most YouTube videos have a
@@ -312,7 +322,8 @@ transcript*, select it all and copy it.
 - Lines that automatic captions repeat from cue to cue are written once. Sounds such as `[Music]` are
   left out. When the file names the speakers, a name is written where the speaker changes.
 - A caption file can also be chosen under *Audio or video file*, and a pasted transcript under *Notes
-  you paste* is recognized when it has at least five times in order.
+  you paste* is recognized when it has at least five times in order. The transcripts Teams, Word and
+  Otter show (a name with the time, the words below it) can be copied and pasted as they are.
 
 ## Recordings from a phone
 
@@ -415,7 +426,8 @@ preview on demand.
 
 **Import all notes in this folder as lectures** does the same for every note in the active
 note's folder: one course, dates from the file names (`2026-11-05`, `11-05-2026`, `Nov 5 2026`
-all work; otherwise the file's creation date), slide matching set to automatic. Notes that are
+all work; a number over 12 is always the day, and with Obsidian in a language that writes the day first
+`05.10.2026` is the 5th of October; otherwise the file's creation date), slide matching set to automatic. Notes that are
 already lectures are skipped, so it is safe to run twice.
 
 ## Meetings (work, clubs, 1:1s)
@@ -515,8 +527,12 @@ a **remote whisper-server URL**, no process is started and that server is used i
 - **Obsidian crashes or quits during a lecture.** At the next start the plugin finds the
   recording that was never closed, adds a line to the transcript that says from where on
   nothing was transcribed (`**[52:10]** ⚠ Not transcribed (52:10–end)`) and says so in one
-  notice. Disabling or updating the plugin during a recording stops and saves it; after that
-  nothing more is started, no summary either.
+  notice. When the audio was kept, the lecture goes on the [waiting list](#battery): the missing
+  part is transcribed from it and the summary is written, without a click. Disabling or updating
+  the plugin during a recording stops and saves it; after that nothing more is started, no summary
+  either.
+- **The chosen microphone is not connected.** The recording is made with the system's default one,
+  and a notice says which that is.
 - **A request to Whisper fails twice.** The chunk is not dropped silently: the transcript gets
   `**[12:30]** ⚠ Not transcribed (12:30–12:50)`, one line for several chunks in a row.
   Summaries, translations and slide links ignore these lines.
@@ -678,7 +694,9 @@ and what to try by hand.
 
 One call to the chat model carries about 102,000 characters of slide text and transcript at the
 default *Context window (num_ctx)* of 32768 tokens; in the benchmark transcript that is the
-first 1 h 55 min of speech. A lecture that fits is summarized in one call. A longer one is split
+first 1 h 55 min of speech. In Chinese, Japanese, Korean, Thai, Cyrillic, Greek, Hebrew, Arabic and the
+scripts of India a character takes more of that window, so fewer are sent at once (by an estimate on
+the low side, not by measurement). A lecture that fits is summarized in one call. A longer one is split
 at paragraph boundaries into parts of at most 45,000 characters (about 50 minutes of speech).
 Each part is asked for notes that cite `[mm:ss]`, and the notes are checked as they come back.
 A timestamp written in another form (several in one pair of brackets, a range, round brackets,
@@ -694,7 +712,8 @@ bullet that repeats an earlier one word for word is written once, and so is a te
 parts define (the first definition is kept, unless it has no timestamp and a later one has).
 One last call writes only the one-sentence summary and the review questions. The panel says
 which part is being read, and when one is being read again. Whatever could not be given to the
-model (slides no part had room for, a part the model returned nothing for) is listed with its
+model (slides no part had room for, a part the model returned nothing for), and an answer the server
+cut off because its window was full, is listed with its
 size under *Left out of this summary*, and so is a part whose notes still lack timestamps
 after the second request.
 
@@ -765,6 +784,9 @@ lecture** under Settings → Summaries.
   the next lecture: Anki updates the cards it has, by their question, and adds the new ones.
 
 The answers are written by a model from the transcript. Read them before you learn them.
+
+Formulas are written between `$` signs, which Obsidian shows as formulas; the file for Anki has them
+in the form Anki shows (`\( … \)`).
 
 ## Notes typed while recording
 

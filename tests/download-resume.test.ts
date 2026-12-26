@@ -51,7 +51,9 @@ describe("a connection that is lost every 300 kB", () => {
 		const err = await downloadModel(dir, entry, via(where), (r) => seen.push(r)).then(() => null, (e: Error) => e);
 		expect(err).toBeNull();
 		expect(readFileSync(path.join(dir, entry.file)).equals(BYTES)).toBe(true);
-		expect(readdirSync(dir)).toEqual([entry.file]);
+		// And a vault that is kept with Git leaves the model out.
+		expect(readdirSync(dir).sort()).toEqual([".gitignore", entry.file]);
+		expect(readFileSync(path.join(dir, ".gitignore"), "utf8")).toBe("*\n");
 		rmSync(path.join(dir, entry.file));
 	}, 30_000);
 

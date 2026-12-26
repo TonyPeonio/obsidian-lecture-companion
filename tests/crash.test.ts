@@ -524,6 +524,7 @@ class World {
 
 	plugin(): LectureCompanionPlugin {
 		const fake = {
+			offerFlashcards: () => undefined,
 			settings: { ...DEFAULT_SETTINGS, chunkSeconds: 5, summarizeOnStop: false, alignSlides: false, keepAudio: true },
 			vault: this.vault,
 			startServer: async () => "http://127.0.0.1:1",

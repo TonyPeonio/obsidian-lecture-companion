@@ -7,8 +7,8 @@
 import { extractCitations } from "./faithfulness";
 import { sectionBody } from "./notes";
 import type { ChatClient, ChatMessage } from "./ollama";
-import { CHARS_PER_TOKEN, contextBudgetChars, indentOf, timeRange } from "./sectioned";
-import { fitToContext, stripThinkTags, type SummaryConfig } from "./summarize";
+import { charsPerToken, contextBudgetChars, indentOf, timeRange } from "./sectioned";
+import { fitToContext, stripThinkTags, type SummaryConfig, tidyAnswer } from "./summarize";
 import { hasTypedNotes, withoutTypedNotes } from "./transcript";
 
 export const SECTION_FLASHCARDS = "Flashcards";
@@ -100,7 +100,7 @@ export function buildFlashcardFollowUp(input: FlashcardInput, questions: string[
 		'Output exactly one line per question, in the form "<number>. <answer>", in the same order, and nothing else: no sections and no headings this time.',
 	].join("\n");
 	const messages: ChatMessage[] = [...before, { role: "user", content: ask }];
-	return messages.reduce((n, m) => n + m.content.length, ANSWERS_CHARS) <= numCtx * CHARS_PER_TOKEN ? messages : null;
+	return messages.reduce((n, m) => n + m.content.length, ANSWERS_CHARS) <= numCtx * charsPerToken(input.transcript) ? messages : null;
 }
 
 const MIN_TIMES_ITS_SUMMARY = 3;
@@ -192,7 +192,7 @@ Output exactly one line per question, in the form "<number>. <answer>", in the s
 /** The request that answers, from the notes of a summary made in parts (`flashcardNotes`), the questions the cut transcript left open; notes over the budget are thinned evenly. */
 export function buildNotesFlashcardMessages(input: FlashcardInput, notes: string, questions: string[], numCtx: number): ChatMessage[] {
 	const numbered = questions.map((q, i) => `${i + 1}. ${q}`);
-	const room = Math.max(1000, contextBudgetChars(numCtx) - numbered.join("\n").length - 200);
+	const room = Math.max(1000, contextBudgetChars(numCtx, notes) - numbered.join("\n").length - 200);
 	const parts = [`Course: ${input.course}`, `Date: ${input.date}`, "", "## Notes on the whole lecture", "", thinNotes(notes, room), "", "## Questions", "", ...numbered];
 	return [
 		{ role: "system", content: notesSystemPrompt() },
@@ -263,15 +263,17 @@ export async function generateFlashcards(client: ChatClient, cfg: SummaryConfig,
 	const input: FlashcardInput = { ...given, transcript: withoutTypedNotes(given.transcript) };
 	const questions = extractReviewQuestions(input.summary);
 	if (questions.length === 0 || !input.transcript.trim()) return [];
-	const ask = (messages: ChatMessage[]): Promise<string> =>
-		client.chat({
-			model: cfg.model,
-			messages,
-			options: { num_ctx: cfg.numCtx, temperature: 0.2 },
-			keep_alive: "10m",
-			think: false,
-			signal,
-		});
+	const ask = async (messages: ChatMessage[]): Promise<string> =>
+		tidyAnswer(
+			await client.chat({
+				model: cfg.model,
+				messages,
+				options: { num_ctx: cfg.numCtx, temperature: 0.2 },
+				keep_alive: "10m",
+				think: false,
+				signal,
+			}),
+		);
 	const cards = pairFlashcards(questions, parseFlashcardAnswers(await ask(buildFlashcardFollowUp(given, questions, cfg.numCtx) ?? buildFlashcardMessages(input, questions, cfg.numCtx)), questions.length));
 	const notes = flashcardNotes(input, cfg.numCtx);
 	if (notes === null) return cards;

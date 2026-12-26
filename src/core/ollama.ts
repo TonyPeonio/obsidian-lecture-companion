@@ -26,6 +26,8 @@ export interface ChatRequest {
 	think?: boolean;
 	signal?: AbortSignal;
 	onDelta?(content: string): void;
+	/** The answer ends here because the server has no room for more, not because it is complete. */
+	onCutOff?(): void;
 }
 
 /** What summaries, flashcards, catch-up and review notes need from a chat server (Ollama or OpenAI-compatible). */
@@ -118,6 +120,7 @@ export class OllamaClient implements ChatClient {
 			const raw = ((json.message ?? {}) as Record<string, unknown>).content;
 			const content = typeof raw === "string" ? raw : "";
 			if (content) req.onDelta?.(content);
+			if (json.done_reason === "length") req.onCutOff?.();
 			return content;
 		}
 		if (!response.ok) throw new OllamaError(extractError(await response.text(), response.status), response.status);
@@ -130,6 +133,7 @@ export class OllamaClient implements ChatClient {
 				text += m.content;
 				req.onDelta?.(m.content);
 			}
+			if (chunk.done_reason === "length") req.onCutOff?.();
 		}
 		return text;
 	}

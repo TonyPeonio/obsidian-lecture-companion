@@ -1,10 +1,11 @@
+import { toDollars } from "./maths";
 import { english, type Translate } from "../i18n-en";
 import { citeFromTranscript } from "./cite";
 import { lectureLanguage } from "./language";
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { closeFence, formatTimestamp, sectionBody } from "./notes";
-import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, PART_TARGET_CHARS, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withListMarks, withThousands, type TranscriptPart } from "./sectioned";
+import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, partTargetChars, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withListMarks, withThousands, type TranscriptPart } from "./sectioned";
 import { hasButtonMarks, hasQuestions, hasTypedNotes, typedNoteOfLine } from "./transcript";
 
 /**
@@ -242,7 +243,7 @@ function renderSlides(blocks: string[], keep: Set<number>): string {
  * For a transcript (not notes) the slide text is first capped relative to the transcript (SLIDE_TEXT_RATIO).
  */
 export function fitToContext(input: SummaryInput, numCtx: number): { transcript: string; slideText: string; truncated: boolean } {
-	const budgetChars = contextBudgetChars(numCtx);
+	const budgetChars = contextBudgetChars(numCtx, input.transcript);
 	let slideText = input.slideText?.trim() ?? "";
 	let transcript = input.transcript.trim();
 	let truncated = false;
@@ -308,7 +309,7 @@ export interface SummaryPlan {
  * call; a cut there is reported instead.
  */
 export function planSummary(input: SummaryInput, numCtx: number): SummaryPlan {
-	const budgetChars = contextBudgetChars(numCtx);
+	const budgetChars = contextBudgetChars(numCtx, input.transcript);
 	const transcript = input.transcript.trim();
 	const slides = input.slideText?.trim() ?? "";
 	const notes = input.source === "notes";
@@ -340,7 +341,7 @@ export function planSummary(input: SummaryInput, numCtx: number): SummaryPlan {
 		return { mode: "single", budgetChars, parts: [], omissions };
 	}
 	const extra = input.extraInstructions?.trim().length ?? 0;
-	const partBudget = Math.max(MIN_PART_CHARS, Math.min(PART_TARGET_CHARS, budgetChars - Math.min(slides.length, slideBudget) - extra));
+	const partBudget = Math.max(MIN_PART_CHARS, Math.min(partTargetChars(input.transcript), budgetChars - Math.min(slides.length, slideBudget) - extra));
 	const blocks = slides ? slideBlocks(slides) : [];
 	const used = new Set<number>();
 	const parts = splitTranscript(transcript, partBudget).map((part): PlannedPart => {
@@ -486,7 +487,7 @@ export function buildPartRetryMessages(input: SummaryInput, part: PlannedPart, i
 	const j = judgeNotes(previous);
 	// Headings with nothing under them are an empty answer too: there is no bullet to count.
 	if (part.fromSec === null || j.items === 0 || !system || !user) return first;
-	const room = Math.min(PREVIOUS_NOTES_CHARS, Math.floor(contextBudgetChars(numCtx) / 20));
+	const room = Math.min(PREVIOUS_NOTES_CHARS, Math.floor(contextBudgetChars(numCtx, part.text) / 20));
 	const shown: string[] = [];
 	let length = 0;
 	for (const line of previous.trim().split("\n")) {
@@ -601,8 +602,11 @@ export async function summarizeLectureDetailed(
 ): Promise<SummaryResult> {
 	if (!input.transcript.trim() && !input.slideText?.trim()) return { text: "", calls: 0, parts: 0, omissions: [], partNotes: [], askedAgain: [] };
 	let calls = 0;
+	/** The last answer ended because the server had no room for more. */
+	let cutOff = false;
 	const chat = async (messages: ChatMessage[], stream: boolean): Promise<string> => {
 		calls++;
+		cutOff = false;
 		const text = await client.chat({
 			model: cfg.model,
 			messages,
@@ -611,9 +615,11 @@ export async function summarizeLectureDetailed(
 			think: cfg.think,
 			signal,
 			onDelta: stream ? onDelta : undefined,
+			onCutOff: () => (cutOff = true),
 		});
-		return closeFence(stripThinkTags(text).trim());
+		return closeFence(tidyAnswer(text).trim());
 	};
+	const endMissing = (what: string): string => `${what} was cut off by the chat server before it was complete, most often because the context window is too small (${cfg.numCtx} tokens are asked for); its end is missing.`;
 	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${text}\n\n${leftOutNote(omissions)}` : text);
 	const plan = planSummary(input, cfg.numCtx);
 	if (plan.mode === "single") {
@@ -621,7 +627,8 @@ export async function summarizeLectureDetailed(
 		const written = await chat(messages, true);
 		const answer = stripOuterFence(written);
 		const text = input.source === "notes" ? answer : withTimes(answer, input.transcript);
-		return { text: withNote(text, plan.omissions), calls, parts: 1, omissions: plan.omissions, partNotes: [], askedAgain: [], conversation: [...messages, { role: "assistant", content: written }] };
+		const omissions = [...plan.omissions, ...(cutOff ? [endMissing("The summary")] : [])];
+		return { text: withNote(text, omissions), calls, parts: 1, omissions, partNotes: [], askedAgain: [], conversation: [...messages, { role: "assistant", content: written }] };
 	}
 	const count = plan.parts.length;
 	const omissions = [...plan.omissions];
@@ -654,6 +661,7 @@ export async function summarizeLectureDetailed(
 				failed = err instanceof Error ? err.message : String(err);
 			}
 		}
+		if (notes && cutOff) omissions.push(endMissing(`The answer about ${partHeading(i, count, part)}`));
 		if (!notes) {
 			omissions.push(`The model returned no notes for ${partHeading(i, count, part)}, so that stretch is missing from the summary.`);
 		} else if (short(notes)) {
@@ -696,7 +704,18 @@ export async function summarizeLecture(
 	return (await summarizeLectureDetailed(client, cfg, input, onDelta, signal, onProgress)).text;
 }
 
-/** Some models leak <think>…</think> into content when thinking is not separated. */
+/**
+ * Some models leak <think>…</think> into content when thinking is not separated. With the opening tag
+ * in the model's template only the closing one arrives; without a closing one the answer never came.
+ */
 export function stripThinkTags(text: string): string {
-	return text.replace(/<think>[\s\S]*?<\/think>\s*/g, "");
+	return text
+		.replace(/<think>[\s\S]*?<\/think>\s*/g, "")
+		.replace(/^[\s\S]*<\/think>\s*/, "")
+		.replace(/^\s*<think>[\s\S]*$/, "");
+}
+
+/** An answer as the note takes it: no reasoning, formulas between $ signs, headings that are only headings ("### **Key points**"). */
+export function tidyAnswer(text: string): string {
+	return toDollars(stripThinkTags(text)).replace(/^(#{1,6}[ \t]+)\*\*([^*\n]+?):?\*\*:?[ \t]*$/gm, "$1$2");
 }

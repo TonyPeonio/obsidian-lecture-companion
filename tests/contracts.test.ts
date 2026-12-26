@@ -88,7 +88,7 @@ describe("the settings in data.json", () => {
 			noteMode: "per-lecture", manualCourses: "", agentBridge: true, formerCourseNames: "", pastCourses: "", meetings: "", meetingFolder: "Meetings", courseNotesInFolders: false, courseLinksRepaired: false,
 			whisperVocabulary: true, vocabularyExtra: "", alignSlides: true, readOwnSlides: true, detectQuestions: true, catchUpMinutes: 5,
 			classReminders: true, classRemindersCanvas: true, classSchedule: "", reminderLeadMinutes: 2, lms: "none", moodleUrl: "", moodleToken: "",
-			llmProvider: "ollama", openaiUrl: "http://localhost:1234", openaiModel: "", openaiKey: "", summaryLanguage: "", translateLanguage: "English", setupShown: false,
+			llmProvider: "ollama", openaiUrl: "http://localhost:1234", openaiModel: "", openaiKey: "", summaryLanguage: "", translateLanguage: "English", setupShown: false, flashcardsOffered: false,
 			batterySaver: true, batteryTranscribeAbove: 50, batterySummaryAtLeast: 40, batteryIgnoreWhenCharging: false, catchUpWhileRecording: true, deadlinesToTodo: true, recordingInboxFolder: "",
 			speechProvider: "whisper", speechApiUrl: "https://api.groq.com/openai/v1", speechApiModel: "whisper-large-v3-turbo", speechApiKey: "", showAdvanced: false,
 		});

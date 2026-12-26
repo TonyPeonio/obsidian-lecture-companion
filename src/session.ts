@@ -17,7 +17,7 @@ import { waitingNotice } from "./core/waiting-runner";
 import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
 import { withoutRecording } from "./core/play-target";
-import { progressLabel, summarizeLectureDetailed, tooShortToSummarize } from "./core/summarize";
+import { progressLabel, summarizeLectureDetailed, tidyAnswer, tooShortToSummarize } from "./core/summarize";
 import { serviceNotReady } from "./core/service-errors";
 import { chunkLengths, sendWav, speechUrl } from "./speech";
 import { SPEECH_LANGUAGES, speechCode } from "./core/whisper/languages";
@@ -142,6 +142,8 @@ export class LectureSession {
 	private noSound?: Notice;
 	/** Counts the recordings, so that something that began with one knows whether it still runs. */
 	private run = 0;
+	/** When the last stretch began to be transcribed (Stop, or a file), and from where. */
+	private endingSince: { at: number; sec: number } | null = null;
 	private stopping = false;
 	/** Given when the next recording begins while this lecture is still being finished: the rest goes on the waiting list. */
 	private leaving = new AbortController();
@@ -239,6 +241,15 @@ export class LectureSession {
 		return this.pipeline?.progress ?? EMPTY_PROGRESS;
 	}
 
+	/** Seconds until everything that was recorded is transcribed, by the pace since Stop (or since the file was begun); null while that says nothing yet. */
+	get leftSec(): number | null {
+		if (!this.endingSince || (this.status !== "finishing" && this.status !== "transcribing")) return null;
+		const { recordedSec, transcribedSec } = this.progress;
+		const done = transcribedSec - this.endingSince.sec;
+		if (done < 60) return null;
+		return (Math.max(0, recordedSec - transcribedSec) * (Date.now() - this.endingSince.at)) / 1000 / done;
+	}
+
 	get lagSec(): number {
 		return this.pipeline?.lagSec ?? 0;
 	}
@@ -278,6 +289,11 @@ export class LectureSession {
 			this.pipeline?.leaveRest();
 		} else this.cancelSummary();
 		await this.work;
+	}
+
+	/** The rest of a lecture or a file that is being transcribed is left to the waiting list, and the panel is free. */
+	async finishInBackground(): Promise<void> {
+		if ((this.status === "finishing" || this.status === "transcribing") && this.canRecord) await this.giveWay();
 	}
 
 	/** Something that keeps the session busy begins; the function returned says that it has ended. */
@@ -372,6 +388,7 @@ export class LectureSession {
 		this.whisperDown = false;
 		this.heldAny = false;
 		this.heard = false;
+		this.endingSince = null;
 		this.priorTranscript = "";
 		this.segments.length = 0;
 		this.marks.length = 0;
@@ -488,6 +505,7 @@ export class LectureSession {
 					this.levelDirty = true;
 					if (level >= 0.01 && this.status === "recording") this.lastSpeechAt = Date.now();
 				},
+				onOtherMicrophone: (name) => new Notice(t("notice.otherMicrophone", { name: name || t("set.systemDefault") }), 12_000),
 				onLost: (source) =>
 					void (source === "microphone"
 						? this.autoStop("the microphone stopped (device removed or access revoked)", t("notice.autoStopMicrophone"))
@@ -608,7 +626,7 @@ export class LectureSession {
 			signal,
 			onDelta,
 		});
-		return out.replace(/<think>[\s\S]*?<\/think>\s*/g, "").trim();
+		return tidyAnswer(out).trim();
 	}
 
 	/**
@@ -673,6 +691,7 @@ export class LectureSession {
 			const last = this.chunker?.flush();
 			if (last && this.pipeline) this.pipeline.enqueue(last);
 			this.sayWhenBehind();
+			this.endingSince = { at: Date.now(), sec: this.progress.transcribedSec };
 			await this.pipeline?.drain();
 			// A write of the note that a typed note began is let end first: it must not land after the last one.
 			await this.typedSaved;
@@ -1013,6 +1032,7 @@ export class LectureSession {
 			}
 			this.movable = original !== undefined && !picked;
 			this.status = "transcribing";
+			this.endingSince = { at: Date.now(), sec: 0 };
 			this.emit();
 			if (picked) await this.writeTranscript();
 			// Feed in 100 ms frames so chunk boundaries fall at pauses, exactly like the mic path.
@@ -1197,6 +1217,7 @@ export class LectureSession {
 			if (leaving.aborted && !out.tooShort && this.plugin.settings.flashcards) await this.leaveSummary(target, meta, true);
 			this.status = "done";
 			this.emit();
+			if (out.text && !leaving.aborted) this.plugin.offerFlashcards(target, out.text);
 			return out.text;
 		} catch (err) {
 			const aborted = err instanceof Error && err.name === "AbortError";

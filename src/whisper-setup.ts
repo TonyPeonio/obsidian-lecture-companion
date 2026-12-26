@@ -178,6 +178,7 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 		partReady: () => {
 			plugin.servicesChanged();
 		},
+		speechReady: () => void new Notice(t("notice.setupSpeechFirst"), 15_000),
 		ended: ({ speech, chat }) => {
 			const sec = elsewhere() ? undefined : plugin.whisperSpeeds[s.whisperModel];
 			const slow = speech && sec !== undefined && !keepsUp(sec) && fasterModel(s.whisperModel) !== null;

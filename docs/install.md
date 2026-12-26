@@ -35,6 +35,8 @@ language, the checklist offers a model that knows it.
 2. Choose the service, paste your key and press **Check the key**. Only the list of models is asked
    for at this point; no audio is sent.
 3. Keep the suggested models or pick others, read what is sent where, and press **Use this service**.
+   Then a few seconds of a made-up test sound are sent once, so that a key without credit is found out
+   now and not in class.
 
 You can use the service for speech only and keep summaries on Ollama, or the other way round: untick
 the one you do not want.
@@ -73,6 +75,9 @@ then gets everything that is missing:
 At the end it transcribes a few seconds as a test. The checklist then says whether the model keeps up
 with speech on your computer, and offers a smaller one if it does not, or a larger one if there
 is room for it.
+
+When speech works and the chat model is still on its way, a notice says that you can record now. A
+model download that was interrupted goes on where it stopped when you start it again.
 
 You can close the checklist meanwhile. A lecture you record before everything is ready is transcribed
 and summarized afterwards, by itself. The rest of this page is the same thing step by step.
@@ -182,6 +187,9 @@ Things that trip people up:
 brew install whisper-cpp
 ```
 
+This needs [Homebrew](https://brew.sh). On a Mac without it, the setup checklist says so and offers its
+page: install Homebrew first, then come back.
+
 ### Linux
 
 Press **Copy the install command** in the setup checklist and paste it into a terminal. It downloads the
@@ -197,6 +205,13 @@ Or build from source (`cmake -B build && cmake --build build -j`, then the binar
 
 Settings → Lecture Companion → **Detect** should say `Found: <path>`. Then **Download model**
 (wait for *Installed*) and **Start**; the status line should read `ready · http://127.0.0.1:<port>`.
+
+### A vault that is synced or kept with Git
+
+The Whisper model lies in the plugin's folder (`.obsidian/plugins/lecture-companion/models`, up to 1.5 GB).
+A `.gitignore` in that folder keeps it out of a vault that is kept with Git. With iCloud Drive, OneDrive,
+Dropbox or Syncthing, leave that folder out of the sync if the space matters: each computer can download
+its own model.
 
 ## Mac (Apple silicon)
 

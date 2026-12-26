@@ -387,6 +387,7 @@ class World {
 		// As in main.ts: when the user's request to the chat model has ended, the list has its turn again.
 		this.chatOwner.onFree(() => this.runner.nudge());
 		const fake = {
+			offerFlashcards: () => undefined,
 			settings: this.settings,
 			vault: this.vault,
 			battery: this.battery,

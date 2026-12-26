@@ -27,6 +27,10 @@ export interface TranscriptSegment {
 	noSpeech?: number;
 }
 
+/** So few words for so long a piece of sound, twice in a row, are no lecture. */
+const STOCK_PHRASE_WORDS = 4;
+const STOCK_PHRASE_SEC = 8;
+
 /** In a chunk let through as quiet speech, a segment Whisper itself doubts this much is not kept. */
 export const QUIET_NO_SPEECH = 0.6;
 
@@ -108,6 +112,8 @@ export class TranscriptionPipeline {
 	/** The last answer looped: the next chunk is sent without the end of the transcript. */
 	private skipTail = false;
 	private abandoned = false;
+	/** The last answer, when it was only a few words. */
+	private lastShort = "";
 	/** How long the last two answers took, in seconds. */
 	private took: number[] = [];
 	/** On hold: chunks with speech are not sent to Whisper, they are reported as not transcribed. */
@@ -287,6 +293,7 @@ export class TranscriptionPipeline {
 						// Abandoned while the second, prompt-free request was in flight: the chunk has been
 						// reported as a gap, so neither answer is used.
 						if (this.abandoned) break;
+						segs = this.withoutStockPhrase(segs, chunk.endSec - chunk.startSec);
 					}
 					if (segs.length > 0) {
 						this.segments.push(...segs);
@@ -307,6 +314,21 @@ export class TranscriptionPipeline {
 		}
 		this.transcribedSec = Math.max(this.transcribedSec, chunk.endSec);
 		this.emitProgress();
+	}
+
+	/**
+	 * Over the noise of a break Whisper answers with a phrase of its own ("Thank you."), piece after
+	 * piece. A few words that are the whole answer again are written once, and are no prompt. (Said twice
+	 * in a short piece they may well have been said.)
+	 */
+	private withoutStockPhrase(segs: TranscriptSegment[], sec: number): TranscriptSegment[] {
+		const words = splitWords(joinText(segs)).map(wordKey).filter(Boolean);
+		const all = words.length > 0 && words.length <= STOCK_PHRASE_WORDS && sec >= STOCK_PHRASE_SEC ? words.join(" ") : "";
+		const again = all !== "" && all === this.lastShort;
+		this.lastShort = all;
+		if (!again) return segs;
+		this.skipTail = true;
+		return [];
 	}
 
 	/**
@@ -420,7 +442,7 @@ const STARTS_IN_WORD = /^[A-Za-z0-9À-ɏͰ-ϿЀ-ԯ'’-]/;
 /** Whisper emits things like "[BLANK_AUDIO]", "(music)" or "♪" for non-speech; they are not transcript. */
 export function isNoiseMarker(text: string): boolean {
 	const t = text.trim();
-	if (/^[[(][^\])]*[\])]$/.test(t)) return true;
+	if (/^(?:(?:[[(][^\])]*[\])]|\*[^*]+\*)\s*)+$/.test(t)) return true;
 	if (/^[\s.♪♫*-]*$/.test(t)) return true;
 	return false;
 }

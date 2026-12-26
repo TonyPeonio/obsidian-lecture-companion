@@ -681,6 +681,7 @@ class World {
 
 	plugin(): LectureCompanionPlugin {
 		const fake = {
+			offerFlashcards: () => undefined,
 			settings: this.settings,
 			vault: this.vault,
 			battery: this.battery,

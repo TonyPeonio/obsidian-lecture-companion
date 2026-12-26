@@ -33,6 +33,7 @@ import { SetupModal } from "./setup";
 import type { LocalSetup } from "./core/local-setup";
 import { makeLocalSetup } from "./whisper-setup";
 import { ankiFile, flashcardsOfNote, type AnkiNote } from "./core/anki";
+import { extractReviewQuestions } from "./core/flashcards";
 import { VIDEO_PROPERTY } from "./core/video-link";
 import { REPO_URL } from "./core/report";
 import { serviceNotReady } from "./core/service-errors";
@@ -53,6 +54,7 @@ import { parseExtraArgs, WhisperServerManager, type ServerConfig, type ServerSta
 import { defaultThreads, nodeLocateDeps, nodeServerDeps } from "./node/deps";
 import { convertPptxToPdf, findPptxConverter, type PptxConverter } from "./node/convert";
 import { abortError, isAbortError } from "./core/abort";
+import { KeepAwake } from "./awake";
 import { batteryPercent, batteryPolicy, batteryRulesApply, describeBattery, isSummaryPlaceholder, type BatterySource } from "./core/battery";
 import { lectureCount, lectureLabel, type WaitingEntry } from "./core/waiting";
 import { WaitingRunner, type StepContext } from "./core/waiting-runner";
@@ -209,6 +211,11 @@ export default class LectureCompanionPlugin extends Plugin {
 		setReporter((summary) => new ReportModal(this.app, this, summary).open());
 		this.setUpBatterySaver();
 		this.session = new LectureSession(this);
+		const awake = new KeepAwake();
+		const finishing = ["transcribing", "finishing", "matching", "summarizing"];
+		this.register(this.session.subscribe(() => awake.set(finishing.includes(this.session.status))));
+		this.registerDomEvent(activeDocument, "visibilitychange", () => void awake.apply());
+		this.register(() => awake.set(false));
 		this.setUpActivity();
 		this.matcher = new SlideMatcher(this);
 		this.lectureIndex = new LectureIndex(this);
@@ -501,12 +508,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			checkCallback: (checking) => {
 				const file = this.app.workspace.getActiveFile();
 				if (!(file instanceof TFile) || file.extension !== "md" || this.session.isBusy) return false;
-				if (!checking) {
-					void this.activateView();
-					this.session.makeFlashcards(this.targetForExistingNote(file.path)).catch((err: Error) => {
-						if (err.name !== "AbortError") new Notice(t("notice.flashcardsFailed", { reason: reasonOf(err) }), 10_000);
-					});
-				}
+				if (!checking) this.flashcardsFor(this.targetForExistingNote(file.path));
 				return true;
 			},
 		});
@@ -598,6 +600,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			// The waiting list is looked at only after a cut-off recording has been dealt with: that
 			// recording may be put on the list, and its note must not be written by two hands at once.
 			void this.recoverInterruptedRecording().then(() => this.startWaitingList());
+			if (!this.settings.setupShown) this.offerSetup();
 			void this.syncAgentConventions(false);
 			if (this.lms().configured) {
 				void this.refreshCourses().catch(() => undefined);
@@ -2140,6 +2143,40 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (adapter instanceof FileSystemAdapter) shell?.showItemInFolder(adapter.getFullPath(path));
 	}
 
+	/** Right after it was switched on nothing is to be seen of the plugin but an icon: said until the checklist was open once. */
+	private offerSetup(): void {
+		const frag = createFragment();
+		frag.createDiv({ text: t("notice.welcome") });
+		const button = frag.createDiv({ cls: "lc-inbox-buttons" }).createEl("button", { text: t("notice.welcomeButton"), cls: "mod-cta" });
+		const notice = new Notice(frag, 30_000);
+		button.addEventListener("click", () => {
+			notice.hide();
+			void this.activateView();
+		});
+	}
+
+	/** After the first summary with questions, once: that there are flashcards. */
+	offerFlashcards(target: NoteTarget, summary: string): void {
+		if (this.settings.flashcards || this.settings.flashcardsOffered || extractReviewQuestions(summary).length === 0) return;
+		this.settings.flashcardsOffered = true;
+		void this.saveSettings();
+		const frag = createFragment();
+		frag.createDiv({ text: t("notice.offerCards") });
+		const button = frag.createDiv({ cls: "lc-inbox-buttons" }).createEl("button", { text: t("notice.offerCardsButton"), cls: "mod-cta" });
+		const notice = new Notice(frag, 30_000);
+		button.addEventListener("click", () => {
+			notice.hide();
+			this.flashcardsFor(target);
+		});
+	}
+
+	private flashcardsFor(target: NoteTarget): void {
+		void this.activateView();
+		this.session.makeFlashcards(target).catch((err: Error) => {
+			if (!isAbortError(err)) new Notice(t("notice.flashcardsFailed", { reason: reasonOf(err) }), 10_000);
+		});
+	}
+
 	/**
 	 * The notice for a recording or a file that ended with an error. When the transcript is in the
 	 * note and only the summary is missing, it says that, not that the lecture failed: it is what
@@ -2230,7 +2267,9 @@ export default class LectureCompanionPlugin extends Plugin {
 				const e = result.entry;
 				this.waiting?.add({ path: e.notePath, ...(e.parentHeading ? { parentHeading: e.parentHeading } : {}), course: e.course, date: e.date, owed: { transcript: true, slides: true, summary: this.settings.summarizeOnStop } });
 			}
-			const message = result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, batteryRulesApply(batteryPolicy(this.settings), this.battery?.reading() ?? null)) : "";
+			const battery = batteryRulesApply(batteryPolicy(this.settings), this.battery?.reading() ?? null);
+			const lecture = result ? lectureLabel({ path: result.entry.notePath, course: result.entry.course, date: result.entry.date }) : "";
+			const message = later ? t(battery ? "notice.recoveredBattery" : "notice.recovered", { lecture }) : result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, battery) : "";
 			if (message) new Notice(message, 20_000);
 		} catch (err) {
 			logError(`Looking for a recording that was cut off failed: ${(err as Error).message}`);

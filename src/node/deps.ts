@@ -209,7 +209,8 @@ export function nodeDownloadDeps(silentMs = SILENT_MS): DownloadDeps {
 	return {
 		exists,
 		size: async (p) => (await fs.stat(p)).size,
-		mkdir: (dir) => fs.mkdir(dir, { recursive: true }).then(() => undefined),
+		// The models lie in the plugin's folder: a vault that is kept with Git must not take gigabytes along (GitHub refuses the file, and with it the student's backup).
+		mkdir: (dir) => fs.mkdir(dir, { recursive: true }).then(() => fs.writeFile(`${dir}/.gitignore`, "*\n", { flag: "wx" }).catch(() => undefined)),
 		download: (url, dest, onProgress, signal) => download(url, dest, onProgress, signal, silentMs),
 		sha256: (p) =>
 			new Promise<string>((resolve, reject) => {

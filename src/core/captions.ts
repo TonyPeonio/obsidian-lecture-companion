@@ -81,12 +81,21 @@ function isSpokenTime(line: string, at: number): boolean {
 /** The longest a line can take to say, in seconds: a very slow speaker, and a breath. */
 const longestSaid = (text: string): number => 5 + text.split(/\s+/).filter(Boolean).length * 0.6;
 
+/** "Ada Lovelace   0:03", with the words below it: how Teams, Word and Otter write a transcript. */
+const NAMED_TIME = /^(\p{L}[^\t]{0,60}?)(?:[ \u00a0]{2,}|\s*\t\s*)((?:\d{1,2}:)?\d{1,3}:\d{2})$/u;
+
 /** Lines that begin with, or consist of, a time: `0:00` then the words, or `0:00 the words`. */
 function pastedLines(lines: string[]): Cue[] {
 	const cues: Cue[] = [];
 	const TIMED = /^[[(]?((?:\d{1,2}:)?\d{1,3}:\d{2})[\])]?(?:\s*[-–—:]?\s+(.*))?$/;
 	const said = lines.map((l) => l.trim()).filter((l) => l && !SPOKEN_TIME.test(l));
 	for (const [i, line] of said.entries()) {
+		const by = NAMED_TIME.exec(line);
+		const since = by ? parseTimestamp(by[2] ?? "") : null;
+		if (by && since !== null) {
+			cues.push({ start: since, end: since, text: "", speaker: (by[1] ?? "").trim() });
+			continue;
+		}
 		const m = TIMED.exec(line);
 		const at = m ? parseTimestamp(m[1] ?? "") : null;
 		if (m && at !== null) {
@@ -167,7 +176,7 @@ export function parseCaptions(text: string, strict = false): ParsedCaptions | nu
 	if (cues.length === 0) cues = cueBlocks(lines, SBV);
 	if (cues.length === 0) {
 		cues = pastedLines(lines);
-		const first = lines.findIndex((l) => /^\s*[[(]?(?:\d{1,2}:)?\d{1,3}:\d{2}[\])]?(?:\s|$)/.test(l));
+		const first = lines.findIndex((l) => /^\s*[[(]?(?:\d{1,2}:)?\d{1,3}:\d{2}[\])]?(?:\s|$)/.test(l) || NAMED_TIME.test(l.trim()));
 		const ordered = cues.every((c, i) => i === 0 || c.start >= (cues[i - 1]?.start ?? 0));
 		if (strict && (cues.length < 5 || !ordered || first > 5)) return null;
 	}

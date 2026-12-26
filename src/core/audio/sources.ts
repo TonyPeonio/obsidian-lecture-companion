@@ -85,7 +85,7 @@ export function systemAudioUnavailable(platform: DesktopPlatform, hasDesktopCapt
 	return undefined;
 }
 
-/** A sentence for the Notice when capture fails, naming the source that failed and the usual fix. */
+/** A sentence for "Could not start: …" when capture fails, naming the source that failed and the usual fix. */
 export function explainCaptureError(err: unknown, source: AudioSource, platform: DesktopPlatform, tr: Translate = english): string {
 	const msg = err instanceof Error ? err.message : String(err);
 	const name = err instanceof Error ? err.name : "";
@@ -95,8 +95,16 @@ export function explainCaptureError(err: unknown, source: AudioSource, platform:
 	if (/NotFound|Requested device not found|OverconstrainedError/i.test(name + " " + msg)) {
 		return tr("err.microphoneMissing", { why: msg });
 	}
+	if (/NotReadable|TrackStart|Could not start audio source/i.test(name + " " + msg)) {
+		return tr("err.microphoneBusy", { why: msg });
+	}
 	if (source !== "microphone" && /no audio track/i.test(msg)) {
 		return tr(platform === "linux" ? "err.noAudioTrackLinux" : "err.noAudioTrack", { why: msg });
 	}
-	return tr("notice.couldNotStart", { reason: msg });
+	return msg;
+}
+
+/** The microphone that was asked for is not connected. */
+export function isDeviceMissing(err: unknown): boolean {
+	return err instanceof Error && /NotFound|OverconstrainedError|DevicesNotFound/i.test(err.name);
 }

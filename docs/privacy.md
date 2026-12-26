@@ -18,12 +18,13 @@ This plugin makes network requests only to:
 - the **speech service URL** you configure, only when *Where speech is transcribed* is set to a speech
   service (it is not by default): the audio, while you record or transcribe a file, with your API key,
   the language and a short prompt (words of the course and the end of the transcript so far). The
-  *Set up with a key* dialog asks the service for its list of models when you press *Check the key*;
+  *Set up with a key* dialog asks the service for its list of models when you press *Check the key*, and
+  sends a few seconds of a made-up test sound once when you press *Use this service*;
 - a **link you paste** into *Transcribe audio from a link*, to download that file;
 - **`127.0.0.1`** (the local `whisper-server` it started) or the **remote whisper-server URL**
   you configure, sending recorded audio for transcription.
 
-It opens pages in your browser only when you click (a guide, a key page, Ollama's download page during the setup, a GitHub issue, the video of
+It opens pages in your browser only when you click (a guide, a key page, the pages of Ollama and Homebrew during the setup, a GitHub issue, the video of
 a lecture). It never contacts any other host and collects no telemetry. Audio is captured only while you
 record and is stored only in your vault (if *Keep the audio* is on). Canvas and Moodle tokens and API keys are saved
 in this plugin's `data.json` inside your vault's configuration folder, like other plugin
