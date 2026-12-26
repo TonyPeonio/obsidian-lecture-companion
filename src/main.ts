@@ -63,7 +63,7 @@ import { ActivityFeed, FileReads, readActivity } from "./core/lc-activity";
 import { captureBegins, captureRunning } from "./core/play-target";
 import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
-import { migrateSettings, addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, renameCourseInSettings, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
+import { migrateSettings, addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, parseCourseNotes, renameCourseInSettings, withCourseNotesAt, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
 import { LectureCompanionSettingTab } from "./settings-tab";
 import { VaultIO, type NoteTarget } from "./vault";
 import { LectureView, VIEW_TYPE } from "./view";
@@ -1347,8 +1347,9 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * notes, rewrites links to them, and updates the settings that name the course (a Canvas
 	 * alias is added or changed, so new lectures and slide pulls use the new name). What has the
 	 * folder's name instead of the course's full one is renamed as well, whichever of them is given
-	 * (see {@link fullNameIn}). `skipped` names the notes (or recordings) that could not be read,
-	 * renamed or rewritten while the recordings were renamed.
+	 * (see {@link fullNameIn}). A note that is set for the course ("Course note overrides") stays its
+	 * note, also when it moves with the folder. `skipped` names the notes (or recordings) that could
+	 * not be read, renamed or rewritten while the recordings were renamed.
 	 */
 	async renameCourse(fromName: string, toName: string): Promise<{ moved: boolean; notes: number; attachments: number; skipped: string[] }> {
 		const from = fromName.trim();
@@ -1360,7 +1361,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		const recordedThere = () => !!this.session.course && safeFileName(this.session.course).toLowerCase() === safeFileName(from).toLowerCase();
 		if (this.session.isBusy && recordedThere()) throw new Error("Stop the recording of this course first.");
 		await this.waitForLinkIndex();
-		await this.moveCourseNotesIntoFolders();
+		await this.withSetNotesFollowing(() => this.moveCourseNotesIntoFolders());
 		// The courses of the site must be known to save the new name for one; otherwise the next slide
 		// pull would file lectures under the site's own title again.
 		if (this.lms().configured && this.courses.length === 0) await this.refreshCourses().catch(() => undefined);
@@ -1398,17 +1399,53 @@ export default class LectureCompanionPlugin extends Plugin {
 		// Not for an ordinary name: renaming the "Biology" of last year, which has an alias, leaves the name
 		// to the "Biology" that the site has this year.
 		const filedThere = full || folderName !== from ? this.courses.filter((c) => isOld(vaultName(c))) : [];
+		const isNew = (name: string) => name.toLowerCase() === to.toLowerCase();
+		const siteNotes = this.allCourses.map((course) => ({ course, note: courseNoteOverride(this.settings, course), hadName: isNew(vaultName(course)) }));
+		// Another course can have the new name already: at the site, in a line of the "Course note overrides",
+		// or as a folder in other letter case (then the move fails where the computer takes both for one). A
+		// meeting can have it, too.
+		const meetingOfName = this.isMeeting(to);
+		const lineOfName = courseNoteOverride(this.settings, { name: to });
+		const folderOfName = this.vault.coursesInFolder(root).some((n) => isNew(n) && this.app.vault.getAbstractFileByPath(`${root}/${n}`) instanceof TFolder);
+		const hasOtherNote = (note: string) => !isOld(to) && (meetingOfName || folderOfName || (lineOfName ?? note) !== note || siteNotes.some((c) => c.hadName && c.note !== note));
 		const aliased = renameCourseInSettings(this.settings, names, to);
 		if (!aliased && canvasCourse) setCourseAlias(this.settings, canvasCourse, to);
 		// An alias of another course can have had the same name; this one's own is still the old one then.
 		for (const c of filedThere) if (vaultName(c) !== to) setCourseAlias(this.settings, c, to);
+		// A course of the site is found in the "Course note overrides" by the site's id, name or code. Where
+		// the old name was the site's own, the line with the new one does not lead to the note: the id does.
+		for (const { course, note, hadName } of siteNotes) {
+			if (!note || !isNew(vaultName(course))) continue;
+			const byId = `${course.id} = ${note}`;
+			if (courseNoteOverride(this.settings, course) !== note) {
+				// Not with the name of another one: its lectures would go into this note, too. The course can
+				// have the new name itself already, when only its folder still has the old one.
+				if (hadName ? [course.name, course.courseCode].some(isOld) : !hasOtherNote(note)) this.settings.courseNotes = `${byId}\n${this.settings.courseNotes}`;
+			} else if (!hadName && isNew(course.name)) {
+				// Back at the site's own name, the line with the name is enough again.
+				const courseNotes = this.settings.courseNotes.split("\n").filter((line) => line !== byId).join("\n");
+				if (courseNoteOverride({ ...this.settings, courseNotes }, course) === note) this.settings.courseNotes = courseNotes;
+			}
+		}
 		for (const name of names) this.reminders.courseRenamed(name, to);
 		await this.saveSettings();
 		let notes = 0;
 		if (folder instanceof TFolder) {
 			const note = this.vault.file(`${oldDir}/${safeFileName(from)}.md`);
-			if (note) await this.moveWithLinks(note, `${oldDir}/${safeFileName(to)}.md`);
-			await this.moveWithLinks(folder, newDir);
+			await this.withSetNotesFollowing(
+				async () => {
+					if (note) await this.moveWithLinks(note, `${oldDir}/${safeFileName(to)}.md`);
+					await this.moveWithLinks(folder, newDir);
+				},
+				// Not made yet, or written in other letter case than it has: it would be made in the old folder.
+				(path) => {
+					if (folder.path !== newDir || !path.toLowerCase().startsWith(`${oldDir}/`.toLowerCase())) return path;
+					// Where the computer tells letter case apart, that can be another folder.
+					if (this.app.vault.getAbstractFileByPath(path.slice(0, oldDir.length)) instanceof TFolder) return path;
+					const inside = path.slice(oldDir.length + 1);
+					return `${newDir}/${inside.toLowerCase() === `${folderName}.md`.toLowerCase() ? `${safeFileName(to)}.md` : inside}`;
+				},
+			);
 			const renamed = this.app.vault.getAbstractFileByPath(newDir);
 			if (renamed instanceof TFolder) {
 				for (const path of this.notesUnder(renamed)) {
@@ -1433,6 +1470,27 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (recordedThere() && !this.session.isBusy) this.session.reset();
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (leaf.view instanceof LectureView) leaf.view.refreshCourses();
 		return { moved: folder instanceof TFolder, notes, attachments: attachments.renamed, skipped: attachments.skipped };
+	}
+
+	/**
+	 * Moves notes, then gives the "Course note overrides" the places where their notes are now, also
+	 * when the move fails half-way. `unmade` gives the new place for the path of a note that is not there.
+	 */
+	private async withSetNotesFollowing(move: () => Promise<unknown>, unmade = (path: string) => path): Promise<void> {
+		const files = new Map(parseCourseNotes(this.settings.courseNotes).map(({ path }) => [path, this.vault.file(path)]));
+		try {
+			await move();
+		} finally {
+			const courseNotes = withCourseNotesAt(this.settings.courseNotes, (path) => {
+				const written = normalizePath(path);
+				const now = files.get(path)?.path ?? unmade(written);
+				return now === written ? path : now;
+			});
+			if (courseNotes !== this.settings.courseNotes) {
+				this.settings.courseNotes = courseNotes;
+				await this.saveSettings();
+			}
+		}
 	}
 
 	/**

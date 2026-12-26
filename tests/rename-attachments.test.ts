@@ -106,7 +106,7 @@ class Vault {
 				fileManager: { processFrontMatter: async () => undefined },
 				workspace: { getLeavesOfType: () => [] },
 			},
-			vault: { file: (p: string) => (this.files.get(p) instanceof TFile ? this.files.get(p) : null) },
+			vault: { file: (p: string) => (this.files.get(p) instanceof TFile ? this.files.get(p) : null), coursesInFolder: () => [] },
 			backupNotes: async (paths: string[], reason: string) => {
 				this.log.push(`backup ${reason}`);
 				this.backups.push({ paths: [...new Set(paths)].sort(), reason });
@@ -116,6 +116,7 @@ class Vault {
 			reminders: { courseRenamed: () => undefined },
 			settings: { ...DEFAULT_SETTINGS },
 			courses: [],
+			allCourses: [],
 			session: { isBusy: false, course: "" },
 			waitForLinkIndex: async () => undefined,
 			moveCourseNotesIntoFolders: async () => 0,

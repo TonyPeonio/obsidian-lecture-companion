@@ -63,8 +63,13 @@ describe("Lecture Companion in Obsidian", function () {
 	it("renames a course, its course note, recording and links", async function () {
 		await browser.waitUntil(() => exists("Courses/Bio/Bio.md"), { timeout: 30_000 });
 		await browser.executeObsidian(async ({ plugins }) => {
-			await (plugins as unknown as { lectureCompanion: Lc }).lectureCompanion.renameCourse("ML Old", "Machine Learning");
+			const lc = (plugins as unknown as { lectureCompanion: Lc }).lectureCompanion;
+			// Notes that are set for courses: they move with the folder, and the settings must follow.
+			lc.settings.courseNotes = "ML Old = Courses/ML Old/ML Old.md\nLab = Courses/ML Old/2026-10-01.md\nBio = Inbox/links.md";
+			await lc.renameCourse("ML Old", "Machine Learning");
 		});
+		const set = await browser.executeObsidian(({ plugins }) => (plugins as unknown as { lectureCompanion: Lc }).lectureCompanion.settings.courseNotes);
+		expect(set).toBe("Machine Learning = Courses/Machine Learning/Machine Learning.md\nLab = Courses/Machine Learning/2026-10-01.md\nBio = Inbox/links.md");
 		expect(await exists("Courses/Machine Learning/Machine Learning.md")).toBe(true);
 		expect(await exists("Courses/Machine Learning/attachments/Machine Learning 2026-10-01 1000.wav")).toBe(true);
 		expect(await exists("Courses/ML Old")).toBe(false);

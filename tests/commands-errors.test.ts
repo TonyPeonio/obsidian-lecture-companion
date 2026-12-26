@@ -163,7 +163,7 @@ describe("Rename a course, of a name no folder can have", () => {
 		await until("the end", () => app.notices().includes('Renamed "CS 101: Intro" to "Intro CS": folder and course note moved, 1 note updated, 1 recording renamed.'));
 		expect(app.paths().filter((p) => p.startsWith("Courses/")).sort()).toEqual(["Courses/Intro CS/2026-03-02.md", "Courses/Intro CS/Intro CS.md", "Courses/Intro CS/attachments/Intro CS 2026-03-02 1000.webm"]);
 		expect(await app.plugin.seriesOfNote("Courses/Intro CS/2026-03-02.md")).toBe("Intro CS");
-		expect(app.saved()).toMatchObject({ manualCourses: "Intro CS", classSchedule: "Intro CS = Mon 10:00-11:00", vocabularyExtra: "Intro CS = Dijkstra", courseNotes: "Intro CS = Notes/cs.md", courseAliases: "7 = Intro CS" });
+		expect(app.saved()).toMatchObject({ manualCourses: "Intro CS", classSchedule: "Intro CS = Mon 10:00-11:00", vocabularyExtra: "Intro CS = Dijkstra", courseNotes: "7 = Notes/cs.md\nIntro CS = Notes/cs.md", courseAliases: "7 = Intro CS" });
 	});
 
 	// A rename under a running recording moves its note and its audio file away: the rest of the lecture
@@ -824,5 +824,392 @@ describe("the ribbon", () => {
 		await tick();
 		expect(app.app.workspace.getLeavesOfType("lecture-companion-view")).toHaveLength(1);
 		expect(page.opened).toEqual([]);
+	});
+});
+
+// "Course note overrides": the lectures of a course go into a note of the student's choice (with the
+// layout "Sections in the course note"). A course of the site is found there by the site's id, name or
+// code, any other one by its name. A rename must not send the next lecture anywhere else.
+describe("Rename a course, whose lectures go into a note that is set for it", () => {
+	const SECTIONS = { noteMode: "per-course-section" } as const;
+	const SITE = [{ id: 7, name: "CS 101: Intro", code: "CS101", decks: [] }, { id: 9, name: "Chem", code: "CHEM", decks: [] }];
+	const files = { "Notes/cs.md": "## 2026-03-02\n", "Courses/CS 101- Intro/Lab.md": "Mine.\n" };
+	const goes = (app: AppUnderTest, course: string): string => app.plugin.noteTargetFor(course, "2026-03-09").path;
+	/** The site's courses are not known (a start without a connection), then they are. */
+	const goesAlways = async (app: AppUnderTest, course: string): Promise<string[]> => {
+		await app.plugin.refreshCourses();
+		const online = goes(app, course);
+		app.plugin.courses = app.plugin.allCourses = [];
+		const offline = goes(app, course);
+		await app.plugin.refreshCourses();
+		return [online, offline];
+	};
+
+	it("the next lecture is written there, and no other note is made", async () => {
+		haveCanvas(SITE);
+		haveWhisper();
+		haveOllama("Sorted.");
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseNotes: "CS 101: Intro = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Intro CS");
+		const before = app.paths().filter((p) => p.endsWith(".md"));
+		const panel = await app.panel();
+		await panel.type("Intro CS", "2026-03-09");
+		await panel.press(t("panel.record"));
+		await until("the recording", () => app.plugin.session.status === "recording");
+		machine.recorder?.hear(speech(12));
+		await panel.press(t("panel.stop"));
+		await until("the end", () => app.plugin.session.status === "done");
+		expect(app.read("Notes/cs.md")).toContain("2026-03-09");
+		expect(app.read("Notes/cs.md")).toContain("Bubble sort compares neighbours.");
+		expect(app.paths().filter((p) => p.endsWith(".md"))).toEqual(before);
+	});
+
+	it.each(
+		(
+			[
+				["the site's name", "CS 101: Intro = Notes/cs.md", ""],
+				["the site's name, in other letter case and without .md", "cs 101: intro = /Notes/cs", ""],
+				["the site's code", "CS101 = Notes/cs.md", ""],
+				["the site's id", "7 = Notes/cs.md", ""],
+				["the site's name, and it has another one here", "CS 101: Intro = Notes/cs.md", "7 = CS 101- Intro"],
+				["its name before the site's id, with another note", "CS 101: Intro = Notes/cs.md\n7 = Notes/other.md", ""],
+				["the site's id before its name, with another note", "7 = Notes/cs.md\nCS 101: Intro = Notes/other.md", ""],
+			] as const
+		).flatMap(([by, courseNotes, courseAliases]) => ["CS 101: Intro", "CS 101- Intro"].map((given) => [by, given, courseNotes, courseAliases] as const)),
+	)("set by %s, given %s", async (_by, given, courseNotes, courseAliases) => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseNotes: `# Mine\n9 = Notes/chem.md\n${courseNotes}`, courseAliases } });
+		await app.plugin.refreshCourses();
+		expect(goes(app, "CS 101: Intro")).toBe("Notes/cs.md");
+		expect(await app.plugin.renameCourse(given, "Intro CS")).toMatchObject({ moved: true });
+		await app.plugin.refreshCourses();
+		expect(goes(app, "Intro CS")).toBe("Notes/cs.md");
+		// The other course, and what the student wrote between the lines, stay.
+		expect(goes(app, "Chem")).toBe("Notes/chem.md");
+		expect(app.saved().courseNotes.split("\n")).toEqual(expect.arrayContaining(["# Mine", "9 = Notes/chem.md"]));
+	});
+
+	it("also when the computer has no connection the next time, and after a second rename, without more lines", async () => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseNotes: "CS 101: Intro = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Intro CS");
+		expect(await goesAlways(app, "Intro CS")).toEqual(["Notes/cs.md", "Notes/cs.md"]);
+		await app.plugin.renameCourse("Intro CS", "Programming");
+		expect(await goesAlways(app, "Programming")).toEqual(["Notes/cs.md", "Notes/cs.md"]);
+		expect(app.saved().courseNotes).toBe("7 = Notes/cs.md\nProgramming = Notes/cs.md");
+	});
+
+	it("without a course site there is one line, with the new name", async () => {
+		const app = await startPlugin({ files, settings: { ...SECTIONS, courseNotes: "Bio = Notes/bio.md\nCS 101: Intro = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Intro CS");
+		expect(goes(app, "Intro CS")).toBe("Notes/cs.md");
+		expect(app.saved().courseNotes).toBe("Bio = Notes/bio.md\nIntro CS = Notes/cs.md");
+	});
+
+	// Last year's course gets another name to make room, often before the site has its new token.
+	it.each(["the site answers", "the site does not answer"])("the old name is free for this year's course when %s", async (when) => {
+		haveCanvas([{ id: 2, name: "Biology", code: "BIO", decks: [] }]);
+		const app = await startPlugin({ files: { "Notes/bio.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseAliases: "1 = Biology", courseNotes: "Biology = Notes/bio.md" } });
+		const site = vi.spyOn(app.plugin, "refreshCourses");
+		if (when === "the site does not answer") site.mockRejectedValue(new Error("offline"));
+		await app.plugin.renameCourse("Biology", "Biology 2025");
+		expect(app.saved().courseNotes).toBe("Biology 2025 = Notes/bio.md");
+		site.mockRestore();
+		await app.plugin.refreshCourses();
+		expect(goes(app, "Biology")).toBe("Courses/Biology/Biology.md");
+	});
+
+	it("only in upper and lower case, without an answer of the site: no line twice", async () => {
+		haveCanvas([]);
+		const app = await startPlugin({ files: { "Courses/Bio/x.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseNotes: "Bio = Notes/bio.md" } });
+		vi.spyOn(app.plugin, "refreshCourses").mockRejectedValue(new Error("offline"));
+		await app.plugin.renameCourse("Bio", "BIO");
+		expect(app.saved().courseNotes).toBe("BIO = Notes/bio.md");
+	});
+
+	it("a new name that has a line already: that is another course's note, and stays the one of this name", async () => {
+		const app = await startPlugin({ files, settings: { ...SECTIONS, courseNotes: "Biology = Notes/bio.md\nBiology Lab = Notes/lab.md" } });
+		await app.plugin.renameCourse("Biology Lab", "Biology");
+		expect(goes(app, "Biology")).toBe("Notes/bio.md");
+		expect(app.saved().courseNotes).toBe("Biology = Notes/bio.md\nBiology = Notes/lab.md");
+	});
+
+	it("a new name that another course of the site has: that one's note is not changed", async () => {
+		const CHEM = { id: 9, name: "CHEM 101 Lecture", code: "K9", decks: [] }, LAB = { id: 7, name: "CHEM 101 Lab", code: "K7", decks: [] };
+		for (const site of [[CHEM, LAB], [LAB, CHEM]]) {
+			haveCanvas(site);
+			const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseAliases: "9 = Chem\n7 = Chem Lab", courseNotes: "9 = Notes/chem.md\n7 = Notes/lab.md" } });
+			await app.plugin.renameCourse("Chem Lab", "Chem");
+			expect(app.saved()).toMatchObject({ courseAliases: "9 = Chem\n7 = Chem", courseNotes: "9 = Notes/chem.md\n7 = Notes/lab.md" });
+		}
+	});
+
+	// The site can list the renamed course first; then the shared name finds that one.
+	it.each([
+		["at the site, without a note that is set", [{ id: 2, name: "Zoo", code: "K2", decks: [] }], {}, "", "Courses/zoo/zoo.md"],
+		["at the site, by the name it has here", [{ id: 2, name: "Animals", code: "K2", decks: [] }], { courseAliases: "2 = ZOO" }, "", "Courses/zoo/zoo.md"],
+		["at the site, hidden", [{ id: 2, name: "Zoo", code: "K2", decks: [] }], { hiddenCourses: "2" }, "", "Courses/zoo/zoo.md"],
+		["only here, with a note that is set", [], {}, "Zoo = Notes/zoo.md\n", "Courses/zoo/zoo.md"],
+	])("a new name that another course has %s: nothing is added", async (_where, others, settings, line, after) => {
+		haveCanvas([...SITE, ...others]);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, ...settings, courseNotes: `${line}CS 101: Intro = Notes/cs.md` } });
+		await app.plugin.renameCourse("CS 101: Intro", "zoo");
+		expect(goes(app, "zoo")).toBe(after);
+		expect(app.saved().courseNotes).toBe(`${line}zoo = Notes/cs.md`);
+	});
+
+	it.each([
+		["listed in the settings", { meetings: "Standup" }, {}],
+		["with a folder of its own", {}, { "Meetings/Standup/2026-03-02.md": "" }],
+	])("the new name is that of a meeting, %s: its recordings do not go into the course's note", async (_where, settings, more) => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files: { ...files, ...more }, settings: { ...CANVAS, ...SECTIONS, ...settings, courseNotes: "CS 101: Intro = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Standup");
+		expect(goes(app, "Standup")).toBe("Meetings/Standup/Standup.md");
+		expect(app.saved().courseNotes).toBe("Standup = Notes/cs.md");
+	});
+
+	// The guide: type the short name once in the panel, or give it in the settings. Then the folder follows.
+	it.each(["CS 101: Intro", "CS 101- Intro"])("the course has the new name already, only its folder does not, given %s", async (given) => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseAliases: "7 = Life", courseNotes: "CS 101: Intro = Notes/cs.md\nCS101 = Notes/other.md" } });
+		await app.plugin.refreshCourses();
+		expect(goes(app, "Life")).toBe("Notes/cs.md");
+		expect(await app.plugin.renameCourse(given, "Life")).toMatchObject({ moved: true });
+		expect(goes(app, "Life")).toBe("Notes/cs.md");
+		expect(app.saved().courseNotes).toBe("7 = Notes/cs.md\nLife = Notes/cs.md\nCS101 = Notes/other.md");
+	});
+
+	it("the course has the new name already, its folder and line have its code", async () => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files: { "Courses/CS101/x.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseAliases: "7 = Life", courseNotes: "CS101 = Notes/cs.md" } });
+		await app.plugin.refreshCourses();
+		expect(goes(app, "Life")).toBe("Notes/cs.md");
+		await app.plugin.renameCourse("CS101", "Life");
+		expect(goes(app, "Life")).toBe("Notes/cs.md");
+	});
+
+	// Two courses become one: the renamed one's note is that of both, as in 0.13.3.
+	it.each([["", "by the site's name"], ["1 = Chem", "with that as its name here, too"]])("another course of the site has the new name and a note of its own (aliases %j, %s)", async (courseAliases) => {
+		haveCanvas([{ id: 1, name: "Chem", code: "K1", decks: [] }]);
+		const app = await startPlugin({ files: { "Courses/Bio/x.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseAliases, courseNotes: "Bio = Notes/all.md\nK1 = Notes/chem.md" } });
+		await app.plugin.renameCourse("Bio", "Chem");
+		expect(app.saved().courseNotes).toBe("Chem = Notes/all.md\nK1 = Notes/chem.md");
+	});
+
+	it("a line for the new name is there already, with the same note", async () => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseNotes: "Life = Notes/cs.md\nCS 101: Intro = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Life");
+		expect(goes(app, "Life")).toBe("Notes/cs.md");
+	});
+
+	it("renamed and renamed back, the lines are as they were", async () => {
+		haveCanvas([{ id: 1, name: "Biology", code: "BIO", decks: [] }]);
+		const was = "9 = Notes/chem.md\nBiology = Notes/bio.md\n# Mine";
+		const app = await startPlugin({ files: { "Courses/Biology/x.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseNotes: was } });
+		await app.plugin.renameCourse("Biology", "Life");
+		expect(app.saved().courseNotes).toBe("1 = Notes/bio.md\n9 = Notes/chem.md\nLife = Notes/bio.md\n# Mine");
+		await app.plugin.renameCourse("Life", "Biology");
+		expect(app.saved().courseNotes).toBe(was);
+	});
+
+	it("renamed to the site's own name, a line with the id stays as long as it is needed", async () => {
+		haveCanvas([{ id: 1, name: "Biology", code: "BIO", decks: [] }]);
+		for (const courseNotes of ["1 = Notes/bio.md", "1 = Notes/bio.md\nBIO = Notes/other.md"]) {
+			const app = await startPlugin({ files: { "Courses/Life/x.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseAliases: "1 = Life", courseNotes } });
+			await app.plugin.renameCourse("Life", "Biology");
+			expect(app.saved().courseNotes).toBe(courseNotes);
+		}
+	});
+
+	it("a line with the id stays when the course gets another name than the site's, also where another line has the note", async () => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseNotes: "7 = Notes/cs.md\nCS101 = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Life");
+		expect(app.saved().courseNotes).toBe("7 = Notes/cs.md\nCS101 = Notes/cs.md");
+	});
+
+	it("another course of the site has the new name and the same note", async () => {
+		haveCanvas([{ id: 7, name: "CS 101: Intro", code: "CS101", decks: [] }, { id: 8, name: "Term 2", code: "T2", decks: [] }]);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseAliases: "8 = Life", courseNotes: "CS 101: Intro = Notes/cs.md\nT2 = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Life");
+		expect(goes(app, "Life")).toBe("Notes/cs.md");
+	});
+
+	it("the id's line of another course stays when a course gets its name and shares its note", async () => {
+		haveCanvas([{ id: 9, name: "Chem", code: "CHEM", decks: [] }]);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseNotes: "9 = Notes/chem.md\nLab = Notes/chem.md" } });
+		await app.plugin.renameCourse("Lab", "Chem");
+		expect(app.saved().courseNotes).toBe("9 = Notes/chem.md\nChem = Notes/chem.md");
+	});
+
+	it("the new name can be that of the note itself, which lies next to the folders", async () => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files: { ...files, "Courses/Intro CS.md": "Old." }, settings: { ...CANVAS, ...SECTIONS, courseNotes: "CS 101: Intro = Courses/Intro CS.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Intro CS");
+		expect(goes(app, "Intro CS")).toBe("Courses/Intro CS.md");
+		expect(app.read("Courses/Intro CS.md")).toBe("Old.");
+	});
+
+	it("the new name can be the other one that the course has: its folder's, which the site's course may have here, too", async () => {
+		haveCanvas(SITE);
+		for (const courseAliases of ["", "7 = CS 101- Intro"]) {
+			const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseAliases, courseNotes: "CS 101: Intro = Notes/cs.md" } });
+			await app.plugin.renameCourse("CS 101: Intro", "CS 101- Intro");
+			expect(goes(app, "CS 101- Intro")).toBe("Notes/cs.md");
+			expect(app.saved().courseNotes).toBe("7 = Notes/cs.md\nCS 101- Intro = Notes/cs.md");
+		}
+	});
+
+	// The plugin takes such a name for the site's course everywhere. The guide says to check the setting.
+	it("a new name that looks like another course of the site: that one's note is not changed", async () => {
+		haveCanvas([{ id: 9, name: "Chemistry of Life", code: "CHEM", decks: [] }]);
+		const app = await startPlugin({ files: { "Courses/Bio/x.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseNotes: "Bio = Notes/bio.md\n9 = Notes/chem.md" } });
+		await app.plugin.renameCourse("Bio", "Chemistry");
+		expect(goes(app, "Chemistry of Life")).toBe("Notes/chem.md");
+		expect(goes(app, "Chemistry")).toBe("Notes/chem.md");
+		expect(app.saved().courseNotes).toBe("Chemistry = Notes/bio.md\n9 = Notes/chem.md");
+	});
+
+	it("a course without a note of its own does not get the one of a course whose name is like its folder's", async () => {
+		haveCanvas([{ id: 7, name: "Fall 2026 CSCI-578-A", code: "CSCI", decks: [] }, { id: 8, name: "CS 101: Intro Lab", code: "LAB", decks: [] }]);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseAliases: "7 = CS 101: Intro", courseNotes: "8 = Notes/lab.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Intro CS");
+		expect(goes(app, "Intro CS")).toBe("Courses/Intro CS/Intro CS.md");
+		expect(app.saved().courseNotes).toBe("8 = Notes/lab.md");
+	});
+
+	it("two courses of the site had the name: the one that gets the new name keeps its own line", async () => {
+		haveCanvas([{ id: 9, name: "Biology", code: "K9", decks: [] }, { id: 5, name: "BIO 2025 Section 2", code: "K5", decks: [] }]);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseAliases: "5 = Biology", courseNotes: "9 = Notes/new.md\n5 = Notes/old.md" } });
+		await app.plugin.renameCourse("Biology", "Biology 2025");
+		expect(goes(app, "Biology 2025")).toBe("Notes/old.md");
+		expect(goes(app, "Biology")).toBe("Notes/new.md");
+		expect(app.saved().courseNotes).toBe("9 = Notes/new.md\n5 = Notes/old.md");
+	});
+
+	it("a hidden course of the site has its note when it is shown again", async () => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, hiddenCourses: "7", courseAliases: "7 = CS 101- Intro", courseNotes: "CS 101: Intro = Notes/cs.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Intro CS");
+		expect(goes(app, "Intro CS")).toBe("Notes/cs.md");
+		await app.plugin.setCourseHidden(7, false);
+		expect(app.plugin.courses.map((c) => c.id)).toContain(7);
+		expect(goes(app, "Intro CS")).toBe("Notes/cs.md");
+	});
+
+	// Windows and macOS take both for one folder, so the move is refused only when it is tried.
+	it("a rename that fails because another course has the name, in other letter case: that one's note is not changed", async () => {
+		haveCanvas([{ id: 1, name: "Biology", code: "K1", decks: [] }, { id: 2, name: "Biology Lab", code: "K2", decks: [] }]);
+		for (const site of [CANVAS, {}]) {
+			const app = await startPlugin({ files: { "Courses/Biology/x.md": "", "Courses/Biology Lab/y.md": "" }, settings: { ...site, ...SECTIONS, courseNotes: "Biology = Notes/bio.md\nBiology Lab = Notes/lab.md" } });
+			await expect(app.plugin.renameCourse("Biology Lab", "biology")).rejects.toThrow("already exists");
+			expect(goes(app, "Biology")).toBe("Notes/bio.md");
+		}
+		// The other course has only a folder.
+		haveCanvas([{ id: 2, name: "Biology Lab", code: "K2", decks: [] }]);
+		const app = await startPlugin({ files: { "Courses/Biology/x.md": "", "Courses/Biology Lab/y.md": "" }, settings: { ...CANVAS, ...SECTIONS, courseNotes: "Biology Lab = Notes/lab.md" } });
+		await expect(app.plugin.renameCourse("Biology Lab", "biology")).rejects.toThrow("already exists");
+		expect(app.saved().courseNotes).toBe("biology = Notes/lab.md");
+	});
+
+	it("a new name with a = in it, which this setting cannot hold: the line is written as in 0.13.3, and no other one is added", async () => {
+		// It is read as a line for a course "E".
+		const app = await startPlugin({ files: { "Courses/Bio/x.md": "" }, settings: { ...SECTIONS, courseNotes: "Bio = Notes/bio.md" } });
+		await app.plugin.renameCourse("Bio", "E=mc2");
+		expect(app.saved().courseNotes).toBe("E=mc2 = Notes/bio.md");
+	});
+
+	it("a course without a note of its own gets no line", async () => {
+		haveCanvas(SITE);
+		const app = await startPlugin({ files, settings: { ...CANVAS, ...SECTIONS, courseNotes: "9 = Notes/chem.md" } });
+		await app.plugin.renameCourse("CS 101: Intro", "Intro CS");
+		expect(app.saved().courseNotes).toBe("9 = Notes/chem.md");
+		expect(goes(app, "Intro CS")).toBe("Courses/Intro CS/Intro CS.md");
+	});
+
+	// The note can be in the course's folder, which gets the new name.
+	it.each([
+		["a note in it", "Courses/Bio/All lectures.md", "Courses/Bio/All lectures.md", "Courses/Biology/All lectures.md"],
+		["a note in a folder of it", "Courses/Bio/2026/All.md", "Courses/Bio/2026/All.md", "Courses/Biology/2026/All.md"],
+		["the course note", "Courses/Bio/Bio.md", "Courses/Bio/Bio.md", "Courses/Biology/Biology.md"],
+		["the course note, without .md", "Courses/Bio/Bio.md", "/Courses/Bio/Bio", "Courses/Biology/Biology.md"],
+		["a note that is not made yet", "", "Courses/Bio/All lectures.md", "Courses/Biology/All lectures.md"],
+		["the course note that is not made yet", "", "Courses/Bio/Bio.md", "Courses/Biology/Biology.md"],
+		["a note, written in other letter case", "Courses/Bio/All lectures.md", "courses/bio/All lectures.md", "Courses/Biology/All lectures.md"],
+		["the course note, written in other letter case", "Courses/Bio/Bio.md", "courses/bio/bio.md", "Courses/Biology/Biology.md"],
+		["the course note next to it, as before 0.1.19", "Courses/Bio.md", "Courses/Bio.md", "Courses/Biology/Biology.md"],
+		["a note in a folder whose name only starts the same", "Courses/Bio 2/All.md", "Courses/Bio 2/All.md", "Courses/Bio 2/All.md"],
+		["a note that is not made yet, in a folder whose name only starts the same", "", "Courses/Bio 2/All.md", "Courses/Bio 2/All.md"],
+		["a note somewhere else that is not made yet", "", "Notes//bio.md", "Notes//bio.md"],
+		["a note somewhere else, written with a slash too many", "Notes/bio.md", "Notes//bio.md", "Notes//bio.md"],
+	])("moves with its folder: %s", async (_what, note, set, after) => {
+		const app = await startPlugin({
+			files: { "Courses/Bio/x.md": "", ...(note ? { [note]: "## 2026-03-02\nOld.\n" } : {}) },
+			settings: { ...SECTIONS, courseNotes: `Bio = ${set}\nBio Lab=${set}\nChem=Notes/chem` },
+		});
+		await app.plugin.renameCourse("Bio", "Biology");
+		expect(goes(app, "Biology")).toBe(after);
+		// The lab of another name has its lectures in the same note.
+		expect(goes(app, "Bio Lab")).toBe(after);
+		if (note) expect(app.read(after.replace("//", "/"))).toContain("Old.");
+		expect(app.saved().courseNotes).toBe(app.plugin.settings.courseNotes);
+		// A line that needs no change stays as the student wrote it.
+		expect(app.saved().courseNotes.split("\n")[2]).toBe("Chem=Notes/chem");
+		if (set === after) expect(app.saved().courseNotes.split("\n")[1]).toBe(`Bio Lab=${set}`);
+	});
+
+	it("a course without a folder: its note stays where it is set, wherever that is", async () => {
+		const app = await startPlugin({ files: {}, settings: { ...SECTIONS, manualCourses: "Bio", courseNotes: "Bio = Courses/Bio/All.md" } });
+		expect(await app.plugin.renameCourse("Bio", "Biology")).toMatchObject({ moved: false });
+		expect(app.saved().courseNotes).toBe("Biology = Courses/Bio/All.md");
+	});
+
+	it("given the folder's name, that fits two courses of the site: the note of the one that is renamed", async () => {
+		haveCanvas([{ id: 8, name: "CS 101: Intro Lab", code: "LAB", decks: [] }, ...SITE]);
+		const app = await startPlugin({
+			files: { "Courses/CS 101- Intro/1.md": lectureOnDisk({ course: "CS 101: Intro" }) },
+			settings: { ...CANVAS, ...SECTIONS, courseNotes: "CS 101: Intro Lab = Notes/lab.md\nCS 101: Intro = Notes/cs.md" },
+		});
+		await app.plugin.renameCourse("CS 101- Intro", "Intro CS");
+		expect(goes(app, "Intro CS")).toBe("Notes/cs.md");
+		expect(goes(app, "CS 101: Intro Lab")).toBe("Notes/lab.md");
+	});
+
+	it("a rename that fails after the folder has moved: the settings know where the note is", async () => {
+		const app = await startPlugin({ files: { "Courses/Bio/All.md": "Old.", "Courses/Bio/x.md": "" }, settings: { ...SECTIONS, courseNotes: "Bio = Courses/Bio/All.md\nLab = Courses/Bio/Lab.md" } });
+		// So it is for a note whose properties cannot be read.
+		vi.spyOn(app.app.fileManager, "processFrontMatter").mockRejectedValue(new Error("YAMLParseError"));
+		await expect(app.plugin.renameCourse("Bio", "Biology")).rejects.toThrow("YAMLParseError");
+		expect(app.has("Courses/Biology/All.md")).toBe(true);
+		expect(app.saved().courseNotes).toBe("Biology = Courses/Biology/All.md\nLab = Courses/Biology/Lab.md");
+	});
+
+	it("a rename that fails before the folder has moved: the settings know where the notes are, too", async () => {
+		const app = await startPlugin({ files: { "Courses/Bio/Bio.md": "Old.", "Courses/Bio/x.md": "" }, settings: { ...SECTIONS, courseNotes: "Bio = Courses/Bio/Bio.md\nLab = Courses/Bio/Lab.md\nClub = courses/bio/not made yet.md" } });
+		const { rename } = app.app.vault;
+		// Another program has the folder open.
+		vi.spyOn(app.app.vault, "rename").mockImplementation(async (item, to) => {
+			if (item.path === "Courses/Bio") throw new Error("EBUSY");
+			await rename.call(app.app.vault, item, to);
+		});
+		await expect(app.plugin.renameCourse("Bio", "Biology")).rejects.toThrow("EBUSY");
+		expect(app.has("Courses/Bio/Biology.md")).toBe(true);
+		expect(app.saved().courseNotes).toBe("Biology = Courses/Bio/Biology.md\nLab = Courses/Bio/Lab.md\nClub = courses/bio/not made yet.md");
+	});
+
+	it("a rename that is refused, but has moved a course note from before 0.1.19: the settings know where it is", async () => {
+		const app = await startPlugin({ files: { "Courses/Bio.md": "Old.", "Courses/Bio/x.md": "", "Courses/Biology/y.md": "" }, settings: { ...SECTIONS, courseNotes: "Bio = Courses/Bio.md" } });
+		await expect(app.plugin.renameCourse("Bio", "Biology")).rejects.toThrow("Courses/Biology already exists.");
+		expect(app.has("Courses/Bio/Bio.md")).toBe(true);
+		expect(app.saved().courseNotes).toBe("Bio = Courses/Bio/Bio.md");
+	});
+
+	it("a folder that differs only in upper and lower case is another one where the computer tells them apart", async () => {
+		const app = await startPlugin({ files: { "Courses/Bio/x.md": "", "Courses/BIO/All.md": "Other." }, settings: { ...SECTIONS, courseNotes: "Lab = Courses/BIO/All.md\nClub = Courses/BIO/Not made yet.md" } });
+		await app.plugin.renameCourse("Bio", "Biology");
+		expect(app.has("Courses/BIO/All.md")).toBe(true);
+		expect(app.saved().courseNotes).toBe("Lab = Courses/BIO/All.md\nClub = Courses/BIO/Not made yet.md");
 	});
 });

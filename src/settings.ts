@@ -285,6 +285,18 @@ export function courseNoteOverride(
 	return undefined;
 }
 
+/** The `course = note` lines with each note at its place now: `now` gives it for a path. Other lines stay as they are. */
+export function withCourseNotesAt(text: string, now: (path: string) => string): string {
+	return text
+		.split("\n")
+		.map((line) => {
+			const [entry] = parseCourseNotes(line);
+			const path = entry && now(entry.path);
+			return !entry || path === entry.path ? line : `${line.slice(0, line.indexOf("=")).trim()} = ${path}`;
+		})
+		.join("\n");
+}
+
 /** `key = value` lines; keys lower-cased. Shared by the alias and note-override settings. */
 export function parseKeyValueLines(text: string): { key: string; value: string }[] {
 	const out: { key: string; value: string }[] = [];

@@ -34,7 +34,7 @@ import {
 	upsertSection,
 } from "../src/core/notes";
 import { buildSummaryMessages, capSlideText, fitToContext, MIN_TRANSCRIPT_CHARS, MIN_TRANSCRIPT_SEC, SLIDE_TEXT_FLOOR_CHARS, SLIDE_TEXT_RATIO, stripThinkTags, tooShortToSummarize, transcriptLength } from "../src/core/summarize";
-import { addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, hiddenCourseIds, meetingList, parseCourseNotes, parseKeyValueLines, renameCourseInSettings, setCourseAlias, setCourseHidden, vaultCourseName, visibleCourses } from "../src/settings";
+import { addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, hiddenCourseIds, meetingList, parseCourseNotes, parseKeyValueLines, renameCourseInSettings, setCourseAlias, setCourseHidden, vaultCourseName, visibleCourses, withCourseNotesAt } from "../src/settings";
 import { parseWeeklySchedule } from "../src/core/schedule";
 import { extraVocabulary } from "../src/core/vocab";
 
@@ -488,6 +488,13 @@ describe("settings helpers", () => {
 		expect(courseNoteOverride(s, { id: 12345, name: "X" })).toBe("A.md");
 		expect(courseNoteOverride(s, { name: "Intro", courseCode: "CS101" })).toBe("B.md");
 		expect(courseNoteOverride(s, { name: "Other" })).toBeUndefined();
+	});
+
+	it("gives the course notes the settings name their new places, and leaves every other line as it is", () => {
+		const text = "# 1 = A.md\n  Bio=A\n\nChem = /B.md\nbad line\nLA = x=A.md\n= A.md\nArt = \n";
+		expect(withCourseNotesAt(text, (path) => (path === "A.md" ? "New/A.md" : path))).toBe("# 1 = A.md\nBio = New/A.md\n\nChem = /B.md\nbad line\nLA = x=A.md\n= A.md\nArt = \n");
+		expect(withCourseNotesAt(text, (path) => path)).toBe(text);
+		expect(withCourseNotesAt("", () => "New.md")).toBe("");
 	});
 
 	it("maps Canvas courses to the names used in the vault", () => {

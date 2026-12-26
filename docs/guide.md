@@ -54,7 +54,13 @@ to set it up, [Installing](install.md).
   courses can share a folder, as `Intro to C#` and `Intro to C` do. With names like these, only what
   has the name in the window is renamed when your course site has an `Intro to C`, when one of the
   settings has both, or when the site cannot be reached: check in the window which of the two it is.
-  The folder moves with the notes of both. A course cannot be renamed while it is being recorded.
+  The folder moves with the notes of both. A note you set for a course under *Course note
+  overrides* stays the one its lectures go into, also when it moves with the folder. For this, the
+  rename can add a line with the number that the course has at your course site. Check the setting
+  after the rename if your course site could not be reached, or if the old or the new name is (or
+  resembles) that of another course, too: when you rename last year's course to make room for this
+  year's, and this year's lectures go into last year's note, remove the line with the number. A
+  course cannot be renamed while it is being recorded.
   Recordings named after the course are renamed too, and
   every note in the vault that embeds or links one follows it: `![[name]]`, `[[folder/name|label]]`,
   `[[name#t=90]]`, `[[name\|label]]` in a table, and markdown links (`![](name%20x.webm)`,
