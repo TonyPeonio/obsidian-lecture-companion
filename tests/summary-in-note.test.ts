@@ -135,6 +135,14 @@ describe("own words typed under Summary during class", () => {
 		expect(app.read(NOTE).split("TYPED IN CLASS")).toHaveLength(2);
 		expect(section(app.read(NOTE), "My notes")).not.toContain("Loops.");
 	});
+	it("in place of the line", async () => {
+		const app = await lecture((md) => md.replace("_No summary yet._", "TYPED IN CLASS\n\n- a point of my own"));
+		expect(section(app.read(NOTE), "Summary")).toBe("### In one sentence\nLoops.");
+		expect(section(app.read(NOTE), "My notes")).toContain("TYPED IN CLASS\n\n- a point of my own");
+		await summarize(app);
+		expect(app.read(NOTE).split("TYPED IN CLASS")).toHaveLength(2);
+		expect(section(app.read(NOTE), "My notes")).not.toContain("Loops.");
+	});
 	it("below the line, summary by the waiting list", async () => {
 		const battery = new FakeBattery(0.3);
 		const app = await lecture((md) => md.replace("_No summary yet._", "_No summary yet._\n\nTYPED IN CLASS"), battery);

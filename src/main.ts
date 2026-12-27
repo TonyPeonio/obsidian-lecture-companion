@@ -192,9 +192,13 @@ export default class LectureCompanionPlugin extends Plugin {
 			nodeServerDeps(),
 			() => this.serverConfigSync(),
 			(state) => this.serverListeners.forEach((l) => l(state)),
+			this.vault.whisperRunning(),
 		);
+		void this.server.endLeftover();
 		// Obsidian does not unload its plugins when it quits, and macOS and Linux do not end a program with the one that started it.
 		this.registerEvent(this.app.workspace.on("quit", () => this.server.dispose()));
+		// Nor when its window is reloaded, which is said by the page alone.
+		this.registerDomEvent(window, "pagehide", () => this.server.dispose());
 		this.canvasClient = new CanvasClient(
 			() => this.settings.canvasUrl,
 			() => this.settings.canvasToken,

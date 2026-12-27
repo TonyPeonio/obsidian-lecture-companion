@@ -78,7 +78,8 @@ is room for it.
 
 When speech works and the chat model is still on its way, a notice says that you can record now. When
 the connection is lost for a moment, the download of the Whisper model goes on by itself where it was;
-one that you stopped, or that Obsidian was closed on, starts from the beginning.
+one that Obsidian was closed on goes on there too, once you start it again. One that you cancelled
+starts from the beginning.
 
 You can close the checklist meanwhile. A lecture you record before everything is ready is transcribed
 and summarized afterwards, by itself. The rest of this page is the same thing step by step.

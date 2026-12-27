@@ -7,7 +7,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as deps from "../src/node/deps";
-import { downloadModel, type ModelEntry } from "../src/core/whisper/models";
+import { downloadModel, WHISPER_MODELS, type DownloadDeps, type ModelEntry } from "../src/core/whisper/models";
 import { runProblem } from "../src/core/whisper/run-check";
 
 let dir = "";
@@ -69,6 +69,89 @@ describe("a connection that is lost every 300 kB", () => {
 		rmSync(path.join(dir, entry.file), { force: true });
 		expect(ended).toBe("done");
 	}, 30_000);
+});
+
+describe("a download that was begun before", () => {
+	const part = (): string => path.join(dir, `${entry.file}.part`);
+	const whole = (): boolean => readFileSync(path.join(dir, entry.file)).equals(BYTES);
+	const clean = (): void => {
+		for (const f of readdirSync(dir)) if (f !== ".gitignore") rmSync(path.join(dir, f));
+	};
+
+	it("goes on behind what was there when Obsidian was closed", async () => {
+		clean();
+		asked = [];
+		writeFileSync(part(), BYTES.subarray(0, 800_000));
+		const seen: number[] = [];
+		await downloadModel(dir, entry, via("/cut"), (r) => seen.push(r));
+		expect(asked).toEqual(["/cut bytes=800000-"]);
+		expect(Math.min(...seen)).toBeGreaterThan(800_000);
+		expect(whole()).toBe(true);
+	});
+
+	it("is not asked for again when only the last step was missing", async () => {
+		clean();
+		writeFileSync(part(), BYTES);
+		await downloadModel(dir, entry, { ...via("/cut"), download: async () => undefined });
+		expect(whole()).toBe(true);
+	});
+
+	it.each([
+		["its end is damaged", (): Buffer => Buffer.concat([BYTES.subarray(0, 700_000), Buffer.alloc(100_000)])],
+		["it is longer than the model", (): Buffer => Buffer.alloc(1_200_000)],
+	])("begins again by itself when %s", async (_why, left) => {
+		clean();
+		writeFileSync(part(), left());
+		await downloadModel(dir, entry, via("/norange"));
+		expect(whole()).toBe(true);
+		expect(readdirSync(dir).sort()).toEqual([".gitignore", entry.file]);
+	});
+
+	it("keeps what came when the network is gone for good, and nothing when it is cancelled", async () => {
+		clean();
+		const gone = { ...real, wait: async () => undefined, download: async (_u: string, dest: string, say: (a: number, b: number) => void) => {
+			if (!readdirSync(dir).some((f) => f.endsWith(".part"))) writeFileSync(dest, BYTES.subarray(0, 500_000));
+			say(500_000, BYTES.length);
+			throw new Error("getaddrinfo ENOTFOUND huggingface.co");
+		} };
+		await expect(downloadModel(dir, entry, gone)).rejects.toThrow("ENOTFOUND");
+		expect(readFileSync(part())).toHaveLength(500_000);
+		const stop = new AbortController();
+		await expect(downloadModel(dir, entry, via("/cut"), () => stop.abort(), stop.signal)).rejects.toThrow("cancelled");
+		expect(readdirSync(dir)).toEqual([".gitignore"]);
+	});
+
+	it("runs once when the setup and the settings both ask for it", async () => {
+		clean();
+		asked = [];
+		const first: number[] = [];
+		const second: number[] = [];
+		await Promise.all([downloadModel(dir, entry, via("/cut"), (r) => first.push(r)), downloadModel(dir, entry, via("/cut"), (r) => second.push(r))]);
+		expect(asked).toHaveLength(4);
+		expect(second).toEqual(first);
+		expect(whole()).toBe(true);
+	});
+
+	it("does not leave the beginning of another model behind", async () => {
+		const [one, two] = WHISPER_MODELS as [ModelEntry, ModelEntry];
+		const files = new Map<string, number>([[`/m/${one.file}.part`, 5]]);
+		const fake: DownloadDeps = {
+			exists: async (p) => files.has(p),
+			size: async (p) => files.get(p) ?? 0,
+			mkdir: async () => undefined,
+			download: async (_u, dest) => void files.set(dest, two.bytes),
+			sha256: async () => two.sha256,
+			rename: async (a, b) => {
+				files.set(b, files.get(a) ?? 0);
+				files.delete(a);
+			},
+			unlink: async (p) => void files.delete(p),
+			wait: async () => undefined,
+		};
+		await downloadModel("/m", two, fake);
+		expect([...files.keys()]).toEqual([`/m/${two.file}`]);
+		clean();
+	});
 });
 
 describe("what node says about a program the system refuses", () => {

@@ -198,6 +198,9 @@ describe("WhisperServerManager", () => {
 					return handle;
 				},
 				probe: async () => listening,
+				isWhisper: async () => listening,
+				alive: () => false,
+				kill: () => undefined,
 				freePort: async () => 4321,
 				exists: async (p) => p.startsWith("/bin/") || p.startsWith("/m/"),
 				timers: {

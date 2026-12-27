@@ -1,6 +1,6 @@
 // Obsidian is closed: whisper-server, the summary that was being written, and the settings on the disk.
 import { describe, expect, it, vi } from "vitest";
-import { MANIFEST, startPlugin, tick, until, type AppUnderTest, type Panel } from "./plugin-app";
+import { MANIFEST, page, startPlugin, tick, until, type AppUnderTest, type Panel } from "./plugin-app";
 import { haveOllama, haveWhisper, machine, speech } from "./fake-machine";
 import { environment, Plugin } from "./obsidian-mock";
 import { section } from "./notes-on-disk";
@@ -39,6 +39,69 @@ describe("Obsidian quits", () => {
 		await tick(50);
 		expect(servers()).toEqual([]);
 		expect(tasks).toEqual([]);
+	});
+});
+
+const RUNNING = "lecture-companion-whisper-running";
+const remembered = (app: AppUnderTest): Any => JSON.parse((app.app as Any).localStorage.get(RUNNING) ?? "null");
+
+describe("the window is reloaded, or Obsidian crashes", () => {
+	it("a reload stops whisper-server, and nothing is remembered of it", async () => {
+		haveOllama(SAID);
+		const { app } = await recordAndStop();
+		await until("done", () => !app.plugin.session.isBusy);
+		expect(servers()).toHaveLength(1);
+		expect(remembered(app)).toEqual({ pid: 4001, url: "http://127.0.0.1:50000" });
+		for (const fn of page.listeners.get("pagehide") ?? []) fn();
+		await tick(20);
+		expect(servers()).toEqual([]);
+		expect(remembered(app)).toBeNull();
+	});
+
+	const left = { pid: 777, url: "http://127.0.0.1:50123" };
+	it("the next start ends the one that a crash left behind", async () => {
+		machine.processes.add(777);
+		machine.whispers.add(left.url);
+		const app = await startPlugin({ files: {}, local: { [RUNNING]: left } });
+		await until("its end", () => !machine.processes.has(777));
+		await tick(5);
+		expect(remembered(app)).toBeNull();
+	});
+
+	it("one that is still loading its model is waited for", async () => {
+		machine.processes.add(777);
+		vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
+		try {
+			await startPlugin({ files: {}, local: { [RUNNING]: left } });
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(machine.processes.has(777)).toBe(true);
+			machine.whispers.add(left.url);
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(machine.processes.has(777)).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("another program that has its number by now is left alone", async () => {
+		machine.processes.add(777);
+		vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
+		try {
+			const app = await startPlugin({ files: {}, local: { [RUNNING]: left } });
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(machine.processes.has(777)).toBe(true);
+			expect(remembered(app)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([["nothing", null], ["no number", { pid: "777", url: left.url }], ["every process", { pid: -1, url: left.url }], ["another computer", { pid: 777, url: "http://example.org:80" }]])("%s in the storage ends nothing", async (_what, stored) => {
+		machine.processes.add(777);
+		machine.whispers.add(left.url);
+		await startPlugin({ files: {}, local: { [RUNNING]: stored } });
+		await tick(50);
+		expect(machine.processes.has(777)).toBe(true);
 	});
 });
 

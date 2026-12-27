@@ -94,6 +94,8 @@ async function shot(name: string): Promise<void> {
 describe("Lecture Companion in Obsidian's language", function () {
 	before(async function () {
 		await browser.reloadObsidian({ vault: "./e2e/vault" });
+		// On macOS Obsidian shows the system's own menus, and the page has nothing of them to look at.
+		await browser.executeObsidian(({ app }) => (app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("nativeMenus", false));
 	});
 
 	after(async function () {

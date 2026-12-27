@@ -1486,12 +1486,14 @@ export class LectureSession {
 		return { text, tooShort: null };
 	}
 
-	/** What the student wrote beside "No summary yet" or "The summary will be written …" goes to My notes before the first summary takes its place. */
+	/** What the student wrote beside "No summary yet" or "The summary will be written …", or in its place, goes to My notes before the first summary takes it. */
 	private async keepWordsUnderPlaceholder(target: NoteTarget): Promise<void> {
 		const lines = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").split("\n");
 		const own = lines.filter((l) => !isSummaryPlaceholder(l) && l.trim() !== "_No summary yet._");
 		const words = own.join("\n").trim();
-		if (own.length < lines.length && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
+		// A summary has headings or times; words with neither are not one.
+		const typed = own.length < lines.length || !/^#{1,6} |\[\d{1,2}:\d{2}(?::\d{2})?\]/m.test(words);
+		if (typed && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
 	}
 
 	/** Whether a file is being transcribed that can be stopped. */

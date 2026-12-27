@@ -190,6 +190,28 @@ export function nodeServerDeps(): ServerDeps {
 				});
 				req.on("error", () => resolve(false));
 			}),
+		isWhisper: (url) =>
+			new Promise<boolean>((resolve) => {
+				const req = http.get(url, { timeout: 1500 }, (res) => {
+					let page = "";
+					res.on("data", (d: Buffer) => (page += page.length < 4000 ? d.toString() : ""));
+					res.on("error", () => resolve(false));
+					res.on("end", () => resolve(/whisper/i.test(`${res.headers.server ?? ""} ${page}`)));
+				});
+				req.on("timeout", () => {
+					req.destroy();
+					resolve(false);
+				});
+				req.on("error", () => resolve(false));
+			}),
+		alive: (pid) => {
+			try {
+				return process.kill(pid, 0);
+			} catch {
+				return false;
+			}
+		},
+		kill: (pid) => void process.kill(pid),
 		freePort: () =>
 			new Promise<number>((resolve, reject) => {
 				const server = net.createServer();

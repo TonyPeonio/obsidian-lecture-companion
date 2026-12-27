@@ -3,6 +3,7 @@ import { DeadlineRecord } from "./core/deadlines";
 import { courseNotePath, legacyCourseNotePath, nestedSectionBody, ownNotes, safeFileName, SECTION_MY_NOTES, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
 import { parseWaitingList, type WaitingStore } from "./core/waiting";
+import { parseRunningServer, type RunningServerStore } from "./core/whisper/server";
 import { parseSpeeds } from "./core/whisper/speed";
 import { appendToFile } from "./node/audio-file";
 
@@ -10,6 +11,7 @@ const OPEN_RECORDING_KEY = "lecture-companion-open-recording";
 const WAITING_LECTURES_KEY = "lecture-companion-waiting-lectures";
 const DEADLINES_OFFERED_KEY = "lecture-companion-deadlines-offered";
 const SPEEDS_KEY = "lecture-companion-whisper-speeds";
+const WHISPER_RUNNING_KEY = "lecture-companion-whisper-running";
 
 /** Where a lecture's sections live: a note, optionally nested under a date heading. */
 export interface NoteTarget {
@@ -133,6 +135,14 @@ export class VaultIO {
 		return {
 			read: () => parseWaitingList(this.app.loadLocalStorage(WAITING_LECTURES_KEY) as unknown),
 			write: (list) => this.app.saveLocalStorage(WAITING_LECTURES_KEY, list.length > 0 ? list : null),
+		};
+	}
+
+	/** The whisper-server that runs for this vault: a crash leaves it behind, and the next start ends it. */
+	whisperRunning(): RunningServerStore {
+		return {
+			read: () => parseRunningServer(this.app.loadLocalStorage(WHISPER_RUNNING_KEY) as unknown),
+			write: (server) => this.app.saveLocalStorage(WHISPER_RUNNING_KEY, server),
 		};
 	}
 

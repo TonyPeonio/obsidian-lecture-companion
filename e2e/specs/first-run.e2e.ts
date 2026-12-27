@@ -38,6 +38,8 @@ async function openPanel(): Promise<void> {
 		const settings = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"].settings;
 		settings.setupShown = true;
 		settings.summarizeOnStop = false;
+		// On macOS Obsidian shows the system's own menus, and the page has nothing of them to click.
+		(app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("nativeMenus", false);
 	});
 	await browser.executeObsidianCommand("lecture-companion:open-panel");
 	await browser.$(".lc-root .lc-course").waitForDisplayed({ timeout: 10_000 });

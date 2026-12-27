@@ -23,11 +23,12 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
-      - name: Known holes in what the plugin is built from
-        run: npm audit
+      # What is in main.js. The tools it is built and tested with do not reach anybody who installs it.
+      - name: Known holes in what the plugin ships
+        run: npm audit --omit=dev
       - name: The newest rules
         if: ${{ !cancelled() }}
         run: |
           npm install --no-save --no-audit --no-fund eslint-plugin-obsidianmd@latest
-          npm ls eslint-plugin-obsidianmd
+          node -p "'eslint-plugin-obsidianmd ' + require('./node_modules/eslint-plugin-obsidianmd/package.json').version"
           npx eslint . --max-warnings 0

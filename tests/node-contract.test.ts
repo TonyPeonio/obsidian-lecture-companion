@@ -104,6 +104,23 @@ describe("programs", () => {
 		expect(port).toBeGreaterThan(1023);
 		expect(await d.probe(`http://127.0.0.1:${port}/`)).toBe(false);
 		expect(await d.probe(`${base}/gone`)).toBe(true);
+		// Something answers there, and it is no whisper-server.
+		expect(await d.isWhisper(`${base}/gone`)).toBe(false);
+		expect(await d.isWhisper(`http://127.0.0.1:${port}/`)).toBe(false);
+	});
+
+	it("knows a whisper-server by its header or its page, and ends a process by its number", async () => {
+		const d = deps.nodeServerDeps();
+		const child = d.spawn(process.execPath, ["-e", "require('http').createServer((q, s) => { if (q.url === '/page') s.end('<title>Whisper.cpp Server</title>'); else s.writeHead(404, { Server: 'whisper.cpp' }).end(); }).listen(0, '127.0.0.1', function () { console.log('port ' + this.address().port); })"]);
+		const port = await new Promise<string>((resolve) => child.onStderr((text) => resolve(/port (\d+)/.exec(text)?.[1] ?? "")));
+		expect(await d.isWhisper(`http://127.0.0.1:${port}`)).toBe(true);
+		expect(await d.isWhisper(`http://127.0.0.1:${port}/page`)).toBe(true);
+		const pid = child.pid ?? 0;
+		expect(d.alive(pid)).toBe(true);
+		const ended = new Promise((resolve) => child.onExit(resolve));
+		d.kill(pid);
+		await ended;
+		expect(d.alive(pid)).toBe(false);
 	});
 });
 

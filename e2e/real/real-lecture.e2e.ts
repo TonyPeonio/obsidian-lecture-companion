@@ -4,7 +4,7 @@
 // killed while it records: Whisper must not stay behind, and the recording must still be there.
 // Needs what scripts/setup-check.ts installs, so it runs in .github/workflows/real.yml only.
 
-import { copyFileSync, existsSync, mkdirSync, statSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "fs";
 import { createServer } from "http";
 import type { AddressInfo } from "net";
 import * as path from "path";
@@ -24,11 +24,11 @@ const COURSE = "Algorithms";
 const WHISPER = process.env.WHISPER_SERVER ?? "";
 const MODEL = process.env.WHISPER_MODEL ?? "";
 
-/** Whether a process is still there. */
+/** Whether a process is still there. One that ended and was not yet asked for its result keeps its number on Linux. */
 function runs(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
-		return true;
+		return process.platform !== "linux" || !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
 	} catch {
 		return false;
 	}
@@ -86,6 +86,24 @@ async function setUp(more: Record<string, unknown> = {}): Promise<void> {
 	await clearScreen();
 }
 
+/** What the microphone and the audio system of this computer answer, step by step. */
+const microphone = async (): Promise<string> =>
+	await browser.execute(async () => {
+		const out: string[] = [];
+		const ask = async (name: string, what: () => Promise<unknown>): Promise<void> => {
+			const none = new Promise((resolve) => window.setTimeout(() => resolve("NO ANSWER"), 5000));
+			out.push(`${name}: ${String(await Promise.race([what(), none]).catch((err: Error) => `${err.name} ${err.message}`))}`);
+		};
+		type Electron = { remote: { systemPreferences: { getMediaAccessStatus?(kind: string): string } } };
+		const electron = (window as unknown as { require(name: string): Electron }).require("electron");
+		await ask("allowed by the system", async () => Promise.resolve(electron.remote.systemPreferences.getMediaAccessStatus?.("microphone") ?? "it is not asked here"));
+		await ask("devices", async () => (await navigator.mediaDevices.enumerateDevices()).map((d) => `${d.kind} ${d.label}`).join(", "));
+		await ask("microphone", async () => (await navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks().map((track) => track.label).join(", "));
+		const ctx = new AudioContext({ sampleRate: 16000 });
+		await ask("audio", async () => `${ctx.state}, ${await ctx.resume().then(() => ctx.state)}`);
+		return out.join("; ");
+	});
+
 /** Types the course and presses Record in the panel. */
 async function record(): Promise<void> {
 	await browser.executeObsidianCommand("lecture-companion:open-panel");
@@ -97,7 +115,7 @@ async function record(): Promise<void> {
 	await browser
 		.waitUntil(async () => (await session()).status === "recording", { timeout: 60_000, timeoutMsg: "the recording did not start" })
 		.catch(async (err: Error) => {
-			throw new Error(`${err.message}: ${JSON.stringify(await session())} ${await said()}`);
+			throw new Error(`${err.message}: ${JSON.stringify(await session())} ${await said()}\n${await microphone()}`);
 		});
 }
 
@@ -120,6 +138,16 @@ async function whisperReady(): Promise<number> {
 async function openAgain(): Promise<void> {
 	await browser.reloadObsidian();
 	await browser.waitUntil(() => browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] !== undefined), { timeout: 30_000 });
+}
+
+/** The transcript of a recording that was cut off is written from its audio, by itself. */
+async function finishedFromAudio(what: string): Promise<void> {
+	await browser
+		.waitUntil(async () => /\*\*\[0:\d\d\]\*\* .*sort/i.test((await lectureNote().catch(() => ({ text: "" }))).text), { timeout: 240_000, interval: 2000, timeoutMsg: `the lecture was not finished after the ${what}` })
+		.catch(async (err: Error) => {
+			throw new Error(`${err.message}: ${await said()}\n${JSON.stringify(await session())}\n${JSON.stringify(await notes())}`);
+		});
+	console.debug(`after the ${what}: ${await said()}\n${(await lectureNote()).text}`);
 }
 
 describe("a real lecture", function () {
@@ -160,7 +188,8 @@ describe("a real lecture", function () {
 			expect((await session()).status).toBe("recording");
 			await browser.$('.lc-root input.lc-note-input').setValue("ask about the worst case");
 			await browser.keys("Enter");
-			await recorded(25);
+			// Long enough for a summary (see MIN_TRANSCRIPT_SEC).
+			await recorded(75);
 			await browser.$('.lc-root button[aria-label="Stop and write the note"]').click();
 			await browser.waitUntil(async () => ["done", "error"].includes((await session()).status), { timeout: 180_000, interval: 1000, timeoutMsg: "the lecture was not finished" });
 			const end = await session();
@@ -224,6 +253,8 @@ describe("a real lecture", function () {
 			window.setTimeout(() => window.location.reload(), 200);
 		});
 		expect(await gone(pid, 30)).toBe(true);
+		// The recording is finished by the plugin that the reload started, with a Whisper of its own.
+		await finishedFromAudio("reload");
 	});
 
 	it("keeps the recording when Obsidian is killed, finishes it after the next start, and ends the Whisper that stayed", async function () {
@@ -235,13 +266,7 @@ describe("a real lecture", function () {
 		expect(await gone(main, 10)).toBe(true);
 		console.debug(`Whisper after the crash: ${runs(pid) ? "still there" : "gone"}`);
 		await openAgain();
-		// The transcript is written from the audio by itself.
-		await browser
-			.waitUntil(async () => /\*\*\[0:\d\d\]\*\* .*sort/i.test((await lectureNote()).text), { timeout: 240_000, interval: 2000, timeoutMsg: "the lecture was not finished after the crash" })
-			.catch(async (err: Error) => {
-				throw new Error(`${err.message}: ${await said()}\n${JSON.stringify(await session())}\n${JSON.stringify(await notes())}`);
-			});
-		console.debug(`after the crash: ${await said()}\n${(await lectureNote()).text}`);
-		expect(await gone(pid, 20)).toBe(true);
+		expect(await gone(pid, 60)).toBe(true);
+		await finishedFromAudio("crash");
 	});
 });

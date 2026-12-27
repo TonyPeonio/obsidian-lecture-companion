@@ -103,7 +103,7 @@ describe("a stopped model download", () => {
 		await downloadModel("/m", entry, deps, undefined, stop.signal).catch(() => undefined);
 		await downloadModel("/m", entry, deps);
 		expect(began).toEqual([0, 0]);
-		expect(readFileSync("docs/install.md", "utf8").replace(/\s+/g, " ")).toContain("one that you stopped, or that Obsidian was closed on, starts from the beginning");
+		expect(readFileSync("docs/install.md", "utf8").replace(/\s+/g, " ")).toContain("One that you cancelled starts from the beginning");
 	});
 });
 

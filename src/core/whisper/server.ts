@@ -17,6 +17,11 @@ export interface ServerDeps {
 	probe(url: string): Promise<boolean>;
 	freePort(): Promise<number>;
 	exists(path: string): Promise<boolean>;
+	/** True when what answers on `url` is a whisper-server. */
+	isWhisper(url: string): Promise<boolean>;
+	/** Whether a process of this number runs, started by whomever. */
+	alive(pid: number): boolean;
+	kill(pid: number): void;
 	/** Node's process.platform: what an exit code means depends on it. */
 	platform?: string;
 	/** Injected so tests do not wait; defaults to the window timers. */
@@ -51,6 +56,27 @@ export interface ServerConfig {
 	startupTimeoutMs?: number;
 	pollIntervalMs?: number;
 }
+
+/** The whisper-server that was started last, kept outside the process: after a crash of Obsidian it is still running. */
+export interface RunningServer {
+	pid: number;
+	url: string;
+}
+
+export interface RunningServerStore {
+	read(): RunningServer | null;
+	write(server: RunningServer | null): void;
+}
+
+export function parseRunningServer(raw: unknown): RunningServer | null {
+	if (typeof raw !== "object" || raw === null) return null;
+	const { pid, url } = raw as Record<string, unknown>;
+	return typeof pid === "number" && Number.isInteger(pid) && pid > 1 && typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(url) ? { pid, url } : null;
+}
+
+/** How often, and how many seconds apart, a leftover server is looked for: it can still be loading its model. */
+const LEFTOVER_LOOKS = 12;
+const LEFTOVER_EVERY_MS = 5000;
 
 export type ServerStatus = "stopped" | "starting" | "ready" | "error" | "remote";
 
@@ -109,6 +135,7 @@ export class WhisperServerManager {
 		private deps: ServerDeps,
 		private getConfig: () => ServerConfig,
 		private onState: (state: ServerState) => void = () => {},
+		private store?: RunningServerStore,
 	) {
 		this.timers = deps.timers ?? windowTimers();
 	}
@@ -145,6 +172,30 @@ export class WhisperServerManager {
 		}
 	}
 
+	/**
+	 * Obsidian crashed or was ended by force: nobody stopped its whisper-server, which keeps the model in
+	 * memory until the computer is switched off. Called once, at the next start. The number of a process
+	 * is given to another program later on, so it is ended only while a whisper-server answers at the
+	 * address it had.
+	 */
+	async endLeftover(): Promise<void> {
+		const left = this.store?.read();
+		if (!left) return;
+		for (let look = 0; look < LEFTOVER_LOOKS && !this.disposed && this.deps.alive(left.pid); look++) {
+			if (look > 0) await new Promise<void>((r) => this.timers.setTimeout(r, LEFTOVER_EVERY_MS));
+			if (this.disposed) return;
+			if (!(await this.deps.isWhisper(left.url))) continue;
+			try {
+				this.deps.kill(left.pid);
+			} catch {
+				// gone, or another user's
+			}
+			break;
+		}
+		// A server that was started meanwhile has taken its place there.
+		if (!this.disposed && this.store?.read()?.pid === left.pid) this.store.write(null);
+	}
+
 	stop(reason = "stopped"): void {
 		this.clearIdle();
 		const proc = this.proc;
@@ -157,6 +208,7 @@ export class WhisperServerManager {
 			} catch {
 				// already gone
 			}
+			this.store?.write(null);
 		}
 		if (this.state.status !== "remote" || proc) {
 			this.setState({ status: "stopped", message: reason === "idle" ? "Stopped after idle timeout" : undefined });
@@ -204,6 +256,7 @@ export class WhisperServerManager {
 		}
 		this.proc = proc;
 		this.launchedSignature = signature;
+		if (proc.pid) this.store?.write({ pid: proc.pid, url });
 		let exitCode: number | null | undefined;
 		proc.onStderr((text) => this.pushStderr(text));
 		proc.onExit((code) => {
@@ -212,6 +265,7 @@ export class WhisperServerManager {
 				this.proc = undefined;
 				this.baseUrl = undefined;
 				this.launchedSignature = undefined;
+				this.store?.write(null);
 				this.clearIdle();
 				this.setState({
 					status: "error",

@@ -1,6 +1,8 @@
 // Pinned GGML models from the official whisper.cpp Hugging Face repos. Sizes and SHA-256 are the
 // LFS object ids published by the repo (verified 2026-11-05); a download that does not match is deleted.
 
+import { untilAborted } from "../abort";
+
 export interface ModelEntry {
 	/** What it is good for is said by the text `model.<id>` (i18n-en.ts). */
 	id: string;
@@ -84,6 +86,8 @@ export async function isModelInstalled(modelsDir: string, entry: ModelEntry, dep
 /**
  * Downloads a model to `<modelsDir>/<file>.part`, verifies its SHA-256, then renames it into
  * place. Returns the final path. The caller is responsible for having asked the user first.
+ * What came before Obsidian was closed or the network went is kept, and the next download goes on
+ * behind it; a cancelled one leaves nothing.
  */
 export async function downloadModel(
 	modelsDir: string,
@@ -93,9 +97,44 @@ export async function downloadModel(
 	signal?: AbortSignal,
 ): Promise<string> {
 	const dest = modelPath(modelsDir, entry);
+	const same = running.get(dest);
+	if (same) {
+		same.told.add(onProgress);
+		return untilAborted(same.done, signal);
+	}
+	const told = new Set([onProgress]);
+	const done = resumeModel(modelsDir, entry, dest, deps, (received, total) => told.forEach((tell) => tell(received, total)), signal).finally(() => running.delete(dest));
+	running.set(dest, { done, told });
+	return done;
+}
+
+/** The downloads that run now, by their file: the setup and the settings can both ask for one, and two would write into each other. */
+const running = new Map<string, { done: Promise<string>; told: Set<(received: number, total: number) => void> }>();
+
+async function resumeModel(modelsDir: string, entry: ModelEntry, dest: string, deps: DownloadDeps, onProgress: (received: number, total: number) => void, signal?: AbortSignal): Promise<string> {
 	await deps.mkdir(modelsDir);
 	const part = `${dest}.part`;
-	if (await deps.exists(part)) await deps.unlink(part);
+	const begun = (await deps.exists(part)) ? await deps.size(part) : 0;
+	if (begun > entry.bytes) await deps.unlink(part);
+	try {
+		await fetchModel(entry, part, dest, deps, onProgress, signal);
+		// What is left of another model's download is not wanted any more.
+		if (WHISPER_MODELS.includes(entry)) {
+			for (const other of WHISPER_MODELS) {
+				const file = modelPath(modelsDir, other);
+				if (!running.has(file) && (await deps.exists(`${file}.part`))) await deps.unlink(`${file}.part`);
+			}
+		}
+		return dest;
+	} catch (err) {
+		// The end of what a crash left can be damaged: once more, from the beginning.
+		if (begun > 0 && begun <= entry.bytes && err instanceof ModelDownloadError && !signal?.aborted) return fetchModel(entry, part, dest, deps, onProgress, signal);
+		throw err;
+	}
+}
+
+async function fetchModel(entry: ModelEntry, part: string, dest: string, deps: DownloadDeps, onProgress: (received: number, total: number) => void, signal?: AbortSignal): Promise<string> {
+	let lost = false;
 	try {
 		let got = 0;
 		for (let failed = 0; ; failed++) {
@@ -107,8 +146,11 @@ export async function downloadModel(
 				if (got > before) failed = 0;
 				const pause = RETRY_AFTER_MS[failed];
 				// Nothing came at all: no network, or a server that refuses. A full disk does not get better either.
-				if (got === 0 || pause === undefined || signal?.aborted || /ENOSPC|EACCES|EPERM/.test(String(err))) throw err;
+				const noRoom = /ENOSPC|EACCES|EPERM/.test(String(err));
+				lost = !noRoom && !signal?.aborted;
+				if (got === 0 || pause === undefined || signal?.aborted || noRoom) throw err;
 				await deps.wait(pause, signal);
+				lost = false;
 			}
 		}
 		const size = await deps.size(part);
@@ -123,7 +165,8 @@ export async function downloadModel(
 		await deps.rename(part, dest);
 		return dest;
 	} catch (err) {
-		if (await deps.exists(part)) await deps.unlink(part);
+		// Lost with the network: what is there is worth hours on a slow connection.
+		if (!lost && (await deps.exists(part))) await deps.unlink(part);
 		throw err;
 	}
 }

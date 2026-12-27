@@ -48,6 +48,9 @@ function fresh() {
 		run: { code: 0, output: "usage: whisper-server [options]" } as RunResult,
 		/** The programs that were started, and whether they still run. */
 		started: [] as { command: string; args: string[]; running: boolean; exit(code: number | null): void; say(text: string): void }[],
+		/** Processes that were running before the plugin started, and the addresses where a whisper-server of that time answers. */
+		processes: new Set<number>(),
+		whispers: new Set<string>(),
 		/** Whether a started whisper-server answers. */
 		serverAnswers: true,
 		installers: [] as { dir: string; script: string; command: string; args: string[] }[],
@@ -207,6 +210,9 @@ export function nodeServerDeps() {
 			return { pid: 4000 + machine.started.length, kill: () => process.exit(null), onExit: (cb) => void exits.push(cb), onStderr: (cb) => void heard.push(cb) };
 		},
 		probe: async () => machine.serverAnswers,
+		isWhisper: async (url: string) => machine.whispers.has(url),
+		alive: (pid: number) => machine.processes.has(pid),
+		kill: (pid: number) => void machine.processes.delete(pid),
 		freePort: async () => 50000 + machine.started.length,
 		exists,
 	};
