@@ -5,6 +5,7 @@
 
 import { createServer } from "http";
 import type { AddressInfo } from "net";
+import { setTimeout } from "timers";
 import { browser, expect } from "@wdio/globals";
 
 const SILENT_MS = 720_000;

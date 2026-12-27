@@ -24,6 +24,7 @@ export default defineConfig([
 	{
 		// The plugin's own config leaves these out for end-to-end tests; the site's check does not.
 		files: E2E,
-		rules: { "obsidianmd/prefer-create-el": "error" },
+		// These tests run in Node, which has no `window`: they import their timers (0.13.5 was marked for one that did not).
+		rules: { "obsidianmd/prefer-create-el": "error", "obsidianmd/prefer-window-timers": "error" },
 	},
 ]);

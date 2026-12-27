@@ -1,0 +1,33 @@
+name: Obsidian's newest rules
+
+# Obsidian's community site checks a release with the newest version of its rules, which the lockfile
+# does not have yet. What fails here will be on the plugin's page after the next release, so it is
+# looked at before one. It does not gate a release: a rule can be new and wrong.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - name: Known holes in what the plugin is built from
+        run: npm audit
+      - name: The newest rules
+        if: ${{ !cancelled() }}
+        run: |
+          npm install --no-save --no-audit --no-fund eslint-plugin-obsidianmd@latest
+          npm ls eslint-plugin-obsidianmd
+          npx eslint . --max-warnings 0

@@ -1,0 +1,60 @@
+name: Obsidian versions
+
+# The end-to-end tests where students are: the oldest Obsidian the plugin supports, today's Obsidian
+# in an old installation (Obsidian updates itself, but not the Electron it was installed with), and
+# Windows and macOS. e2e.yml runs them on Linux with the newest of everything. Does not gate a release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/versions.yml"
+      - "e2e/**"
+      - "manifest.json"
+      - "package-lock.json"
+      - "src/**"
+      - "styles.css"
+      - "wdio.conf.mts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, app: earliest, installer: earliest }
+          - { os: ubuntu-latest, app: latest, installer: earliest }
+          - { os: windows-latest, app: latest, installer: latest }
+          - { os: macos-latest, app: latest, installer: latest }
+    name: ${{ matrix.os }}, app ${{ matrix.app }}, installer ${{ matrix.installer }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      OBSIDIAN_VERSION: ${{ matrix.app }}
+      OBSIDIAN_INSTALLER: ${{ matrix.installer }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: .obsidian-cache
+          key: obsidian-cache-${{ runner.os }}-${{ matrix.app }}-${{ matrix.installer }}-${{ hashFiles('package-lock.json') }}
+      - run: node esbuild.config.mjs production
+      - name: Run the end-to-end tests
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts
+          else
+            npx wdio run ./wdio.conf.mts
+          fi

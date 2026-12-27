@@ -1,6 +1,8 @@
 // End-to-end tests in a real Obsidian (wdio-obsidian-service downloads it into .obsidian-cache).
 // Run with `npm run e2e:obsidian` after `npm run build`. Each test starts from a fresh copy of
 // e2e/vault with this plugin installed.
+// OBSIDIAN_VERSION and OBSIDIAN_INSTALLER choose another Obsidian ("earliest": the oldest one the plugin
+// supports), OBSIDIAN_SWITCHES gives it command-line switches, one per line (.github/workflows/versions.yml, real.yml).
 import * as path from "path";
 
 export const config: WebdriverIO.Config = {
@@ -13,10 +15,11 @@ export const config: WebdriverIO.Config = {
 			browserName: "obsidian",
 			browserVersion: process.env.OBSIDIAN_VERSION ?? "latest",
 			"wdio:obsidianOptions": {
-				installerVersion: "latest",
+				installerVersion: process.env.OBSIDIAN_INSTALLER ?? "latest",
 				plugins: ["."],
 				vault: "e2e/vault",
 			},
+			"goog:chromeOptions": { args: (process.env.OBSIDIAN_SWITCHES ?? "").split("\n").filter((s) => s.trim()) },
 		},
 	],
 	services: ["obsidian"],

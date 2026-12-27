@@ -1,0 +1,103 @@
+name: A real lecture
+
+# Obsidian with the real whisper.cpp and a microphone that plays the fixture lecture: recorded,
+# written, summarized and played; then Obsidian is closed, reloaded and killed while it records
+# (e2e/real). And PowerPoint slides turned into PDF by a real LibreOffice. Does not gate a release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/real.yml"
+      - "e2e/real/**"
+      - "package-lock.json"
+      - "scripts/convert-check.ts"
+      - "scripts/setup-check.ts"
+      - "src/**"
+      - "wdio.conf.mts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lecture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: .obsidian-cache
+          key: obsidian-cache-${{ runner.os }}-latest-latest-${{ hashFiles('package-lock.json') }}
+      - run: node esbuild.config.mjs production
+      - name: Install whisper.cpp and a model as the setup does
+        run: |
+          npx esbuild scripts/setup-check.ts --bundle --platform=node --format=cjs --outfile=.e2e/setup-check.cjs --log-level=warning
+          node .e2e/setup-check.cjs install
+          node .e2e/setup-check.cjs model base
+      - name: Record a lecture; close, reload and kill Obsidian
+        run: |
+          wav="$PWD/tests/fixtures/lecture.wav"
+          if [ "$RUNNER_OS" = Windows ]; then wav="$(cygpath -w "$wav")"; fi
+          export OBSIDIAN_SWITCHES="--use-fake-ui-for-media-stream
+          --use-fake-device-for-media-stream
+          --use-file-for-fake-audio-capture=$wav"
+          run=(npx wdio run ./wdio.conf.mts --spec ./e2e/real/real-lecture.e2e.ts --mochaOpts.timeout 420000)
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" "${run[@]}"; else "${run[@]}"; fi
+
+  slides:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - name: Install LibreOffice
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q libreoffice-impress ;;
+            macOS) brew install --cask libreoffice ;;
+            Windows) choco install libreoffice-fresh -y --no-progress ;;
+          esac
+      - name: Make a PowerPoint file
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv" || python -m venv "$RUNNER_TEMP/venv"
+          py="$RUNNER_TEMP/venv/bin/python"; [ -x "$py" ] || py="$RUNNER_TEMP/venv/Scripts/python.exe"
+          "$py" -m pip install -q python-pptx
+          "$py" - "$RUNNER_TEMP/deck.pptx" <<'PY'
+          import sys
+          from pptx import Presentation
+          deck = Presentation()
+          for title in ("Sorting", "Merge sort", "Quick sort"):
+              slide = deck.slides.add_slide(deck.slide_layouts[1])
+              slide.shapes.title.text = title
+              slide.placeholders[1].text = title + " in three lines"
+          deck.save(sys.argv[1])
+          PY
+      - name: Turn it into a PDF as the plugin does
+        run: |
+          npx esbuild scripts/convert-check.ts --bundle --platform=node --format=cjs --outfile=.e2e/convert-check.cjs --log-level=warning
+          node .e2e/convert-check.cjs "$RUNNER_TEMP/deck.pptx"

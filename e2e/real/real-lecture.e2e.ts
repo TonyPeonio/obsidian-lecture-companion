@@ -1,0 +1,247 @@
+// A lecture from the microphone to the finished note with nothing pretended but the voice: the real
+// Obsidian, the real whisper.cpp and the panel's own buttons. The microphone is Chromium's test
+// device, which plays tests/fixtures/lecture.wav over and over. Then Obsidian is closed, reloaded and
+// killed while it records: Whisper must not stay behind, and the recording must still be there.
+// Needs what scripts/setup-check.ts installs, so it runs in .github/workflows/real.yml only.
+
+import { copyFileSync, existsSync, mkdirSync, statSync } from "fs";
+import { createServer } from "http";
+import type { AddressInfo } from "net";
+import * as path from "path";
+import { setTimeout as after } from "timers/promises";
+import { browser, expect } from "@wdio/globals";
+
+type State = { status: string; pid?: number; message?: string };
+type Plugin = {
+	settings: Record<string, unknown>;
+	saveSettings(): Promise<void>;
+	server: { state: State };
+	session: { status: string; error?: string; recordedSec: number; audioPath?: string };
+};
+type WithPlugins = { plugins: { plugins: Record<string, Plugin> } };
+
+const COURSE = "Algorithms";
+const WHISPER = process.env.WHISPER_SERVER ?? "";
+const MODEL = process.env.WHISPER_MODEL ?? "";
+
+/** Whether a process is still there. */
+function runs(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function gone(pid: number, seconds: number): Promise<boolean> {
+	for (let i = 0; i < seconds * 2; i++) {
+		if (!runs(pid)) return true;
+		await after(500);
+	}
+	return !runs(pid);
+}
+
+const session = (): Promise<{ status: string; error: string; sec: number; server: State }> =>
+	browser.executeObsidian(({ app }) => {
+		const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"];
+		return { status: plugin.session.status, error: plugin.session.error ?? "", sec: plugin.session.recordedSec, server: { ...plugin.server.state } };
+	});
+
+/** Every note of the course's folder, by its path. */
+const notes = async (): Promise<Record<string, string>> =>
+	await browser.executeObsidian(async ({ app }, course) => {
+		const out: Record<string, string> = {};
+		for (const file of app.vault.getMarkdownFiles()) if (file.path.includes(`/${course}/`)) out[file.path] = await app.vault.read(file);
+		return out;
+	}, COURSE);
+
+async function lectureNote(): Promise<{ path: string; text: string }> {
+	const found = Object.entries(await notes()).find(([p]) => /\d{4}-\d{2}-\d{2}/.test(p));
+	return { path: found?.[0] ?? "", text: found?.[1] ?? "" };
+}
+
+const vaultPath = (): Promise<string> => browser.executeObsidian(({ app }) => (app.vault.adapter as unknown as { getBasePath(): string }).getBasePath());
+
+const said = (): Promise<string> => browser.execute(() => Array.from(document.querySelectorAll(".notice")).map((n) => n.textContent ?? "").join(" | "));
+
+async function clearScreen(): Promise<void> {
+	await browser.execute(() => document.querySelectorAll<HTMLElement>(".modal-close-button, .modal-container .modal-header-button").forEach((b) => b.click()));
+	await browser.execute(() => document.querySelectorAll(".notice").forEach((n) => n.remove()));
+}
+
+/** Whisper and its model where the setup puts them, and the settings a student has afterwards. */
+async function setUp(more: Record<string, unknown> = {}): Promise<void> {
+	const models = path.join(await vaultPath(), ".obsidian", "plugins", "lecture-companion", "models");
+	mkdirSync(models, { recursive: true });
+	if (!existsSync(path.join(models, path.basename(MODEL)))) copyFileSync(MODEL, path.join(models, path.basename(MODEL)));
+	await browser.executeObsidian(
+		async ({ app }, settings) => {
+			const plugin = (app as unknown as WithPlugins).plugins.plugins["lecture-companion"];
+			Object.assign(plugin.settings, settings);
+			await plugin.saveSettings();
+		},
+		{ setupShown: true, whisperBinaryPath: WHISPER, whisperModel: "base", language: "en", summarizeOnStop: false, batterySaver: false, slideMatching: "off", ...more },
+	);
+	await clearScreen();
+}
+
+/** Types the course and presses Record in the panel. */
+async function record(): Promise<void> {
+	await browser.executeObsidianCommand("lecture-companion:open-panel");
+	const course = browser.$(".lc-root input.lc-course");
+	await course.waitForDisplayed({ timeout: 10_000 });
+	await course.setValue(COURSE);
+	await browser.keys("Tab");
+	await browser.$('.lc-root button[aria-label="Start recording"]').click();
+	await browser
+		.waitUntil(async () => (await session()).status === "recording", { timeout: 60_000, timeoutMsg: "the recording did not start" })
+		.catch(async (err: Error) => {
+			throw new Error(`${err.message}: ${JSON.stringify(await session())} ${await said()}`);
+		});
+}
+
+async function recorded(seconds: number): Promise<void> {
+	await browser.waitUntil(async () => (await session()).sec >= seconds, { timeout: (seconds + 60) * 1000, interval: 500, timeoutMsg: `${seconds} s were not recorded` }).catch(async (err: Error) => {
+		throw new Error(`${err.message}: ${JSON.stringify(await session())} ${await said()}`);
+	});
+}
+
+async function whisperReady(): Promise<number> {
+	await browser.waitUntil(async () => (await session()).server.status === "ready", { timeout: 120_000, interval: 500, timeoutMsg: "Whisper did not start" }).catch(async (err: Error) => {
+		throw new Error(`${err.message}: ${JSON.stringify(await session())}`);
+	});
+	const pid = (await session()).server.pid ?? 0;
+	expect(runs(pid)).toBe(true);
+	return pid;
+}
+
+/** After Obsidian was closed or killed: started again with the same vault and its own stored data. */
+async function openAgain(): Promise<void> {
+	await browser.reloadObsidian();
+	await browser.waitUntil(() => browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] !== undefined), { timeout: 30_000 });
+}
+
+describe("a real lecture", function () {
+	before(function () {
+		if (!WHISPER || !MODEL) throw new Error("set WHISPER_SERVER and WHISPER_MODEL (see scripts/setup-check.ts)");
+	});
+
+	beforeEach(async function () {
+		await browser.reloadObsidian({ vault: "./e2e/vault" });
+		await setUp();
+	});
+
+	it("is written down while it is recorded, summarized by a server that lets no browser in, and can be played", async function () {
+		// LM Studio and llama.cpp as they come: they answer programs, and say nothing of other origins.
+		const asked: string[] = [];
+		const chat = createServer((req, res) => {
+			asked.push(`${req.method ?? ""} ${req.url ?? ""}`);
+			if (req.method === "OPTIONS") return res.writeHead(404).end();
+			let body = "";
+			req.on("data", (d: Buffer) => (body += d.toString())).on("end", () => {
+				res.setHeader("Content-Type", "application/json");
+				if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: "local-model" }] }));
+				if ((JSON.parse(body) as { stream?: boolean }).stream) return res.writeHead(500).end("{}");
+				res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "### In one sentence\nMerge sort is stable `[0:05]`." }, finish_reason: "stop" }] }));
+			});
+		});
+		await new Promise<void>((resolve) => chat.listen(0, "127.0.0.1", resolve));
+		try {
+			await setUp({ summarizeOnStop: true, llmProvider: "openai", openaiUrl: `http://127.0.0.1:${(chat.address() as AddressInfo).port}`, openaiModel: "local-model" });
+			await record();
+			await whisperReady();
+			// Live: the words are in the panel while the lecture still runs.
+			await browser
+				.waitUntil(async () => /sort/i.test(await browser.execute(() => document.querySelector(".lc-transcript")?.textContent ?? "")), { timeout: 150_000, interval: 1000, timeoutMsg: "no transcript while recording" })
+				.catch(async (err: Error) => {
+					throw new Error(`${err.message}: ${JSON.stringify(await session())} ${await browser.execute(() => document.querySelector(".lc-root")?.textContent ?? "")}`);
+				});
+			expect((await session()).status).toBe("recording");
+			await browser.$('.lc-root input.lc-note-input').setValue("ask about the worst case");
+			await browser.keys("Enter");
+			await recorded(25);
+			await browser.$('.lc-root button[aria-label="Stop and write the note"]').click();
+			await browser.waitUntil(async () => ["done", "error"].includes((await session()).status), { timeout: 180_000, interval: 1000, timeoutMsg: "the lecture was not finished" });
+			const end = await session();
+			expect(`${end.status} ${end.error}`.trim()).toBe("done");
+		} finally {
+			chat.closeAllConnections();
+			chat.close();
+		}
+
+		const note = await lectureNote();
+		expect(note.text).toMatch(/\*\*\[0:\d\d\]\*\* .*sort/i);
+		expect(note.text).toContain("ask about the worst case");
+		expect(note.text).toContain("Merge sort is stable");
+		console.debug(`asked: ${asked.join(", ")}\n${note.text}`);
+
+		// The recording: on disk, as long as the lecture, and it plays from a clicked time.
+		const audio = /!\[\[([^\]|]+\.(?:webm|ogg))/.exec(note.text)?.[1] ?? "";
+		const file = path.join(await vaultPath(), ...audio.split("/"));
+		expect(statSync(file).size).toBeGreaterThan(20_000);
+		await browser.executeObsidian(async ({ app, obsidian }, p) => {
+			const f = app.vault.getAbstractFileByPath(p);
+			if (f instanceof obsidian.TFile) await app.workspace.getLeaf(true).openFile(f, { state: { mode: "preview" } });
+		}, note.path);
+		const stamp = browser.$(".markdown-preview-view .lc-timestamp");
+		await stamp.waitForExist({ timeout: 15_000 });
+		await browser.execute(() => {
+			const all = Array.from(document.querySelectorAll<HTMLElement>(".markdown-preview-view .lc-timestamp"));
+			all[all.length - 1]?.click();
+		});
+		await browser.waitUntil(
+			() =>
+				browser.execute(() => {
+					const el = document.querySelector<HTMLAudioElement>(".markdown-preview-view audio, .markdown-preview-view video");
+					return el !== null && el.readyState >= 2 && el.error === null && el.currentTime > 0;
+				}),
+			{ timeout: 20_000, timeoutMsg: "the recording did not play" },
+		);
+	});
+
+	it("leaves no Whisper behind when Obsidian is closed, and says what became of the recording", async function () {
+		await record();
+		const pid = await whisperReady();
+		await recorded(12);
+		// As the window's close button and Cmd+Q do it. The answer must be on its way before the window is gone.
+		await browser.execute(() => {
+			const electron = (window as unknown as { require(name: string): { remote: { app: { quit(): void } } } }).require("electron");
+			window.setTimeout(() => electron.remote.app.quit(), 200);
+		});
+		expect(await gone(pid, 30)).toBe(true);
+		await openAgain();
+		await browser.waitUntil(async () => (await lectureNote()).text.length > 0 && (await said()).length > 0, { timeout: 60_000, timeoutMsg: "nothing was said of the recording" });
+		console.debug(`after closing: ${await said()}\n${(await lectureNote()).text}`);
+		expect((await lectureNote()).text).toMatch(/!\[\[[^\]]+\.(?:webm|ogg)/);
+	});
+
+	it("leaves no Whisper behind when the window is reloaded", async function () {
+		await record();
+		const pid = await whisperReady();
+		await recorded(8);
+		await browser.execute(() => {
+			window.setTimeout(() => window.location.reload(), 200);
+		});
+		expect(await gone(pid, 30)).toBe(true);
+	});
+
+	it("keeps the recording when Obsidian is killed, finishes it after the next start, and ends the Whisper that stayed", async function () {
+		await record();
+		const pid = await whisperReady();
+		await recorded(20);
+		const main = await browser.execute(() => (window as unknown as { require(name: string): { remote: { process: { pid: number } } } }).require("electron").remote.process.pid);
+		process.kill(main, "SIGKILL");
+		expect(await gone(main, 10)).toBe(true);
+		console.debug(`Whisper after the crash: ${runs(pid) ? "still there" : "gone"}`);
+		await openAgain();
+		// The transcript is written from the audio by itself.
+		await browser
+			.waitUntil(async () => /\*\*\[0:\d\d\]\*\* .*sort/i.test((await lectureNote()).text), { timeout: 240_000, interval: 2000, timeoutMsg: "the lecture was not finished after the crash" })
+			.catch(async (err: Error) => {
+				throw new Error(`${err.message}: ${await said()}\n${JSON.stringify(await session())}\n${JSON.stringify(await notes())}`);
+			});
+		console.debug(`after the crash: ${await said()}\n${(await lectureNote()).text}`);
+		expect(await gone(pid, 20)).toBe(true);
+	});
+});
