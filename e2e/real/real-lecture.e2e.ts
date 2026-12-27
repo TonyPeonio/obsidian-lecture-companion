@@ -104,8 +104,31 @@ const microphone = async (): Promise<string> =>
 		return out.join("; ");
 	});
 
+/**
+ * On GitHub's Macs the browser leaves even its pretended microphone unanswered (allowed by the system,
+ * with and without the sandbox). There the page gets one that plays the same file.
+ */
+async function microphoneForMac(): Promise<void> {
+	if (process.platform !== "darwin") return;
+	await browser.execute(async (file) => {
+		const { readFileSync: read } = (window as unknown as { require(name: string): { readFileSync(file: string): Uint8Array } }).require("fs");
+		const ctx = new AudioContext();
+		const lecture = await ctx.decodeAudioData(new Uint8Array(read(file)).buffer);
+		navigator.mediaDevices.getUserMedia = () => {
+			const source = ctx.createBufferSource();
+			const out = ctx.createMediaStreamDestination();
+			source.buffer = lecture;
+			source.loop = true;
+			source.connect(out);
+			source.start();
+			return Promise.resolve(out.stream);
+		};
+	}, path.resolve("tests/fixtures/lecture.wav"));
+}
+
 /** Types the course and presses Record in the panel. */
 async function record(): Promise<void> {
+	await microphoneForMac();
 	await browser.executeObsidianCommand("lecture-companion:open-panel");
 	const course = browser.$(".lc-root input.lc-course");
 	await course.waitForDisplayed({ timeout: 10_000 });
