@@ -22,7 +22,8 @@ async function shot(name: string, withNotices = false): Promise<void> {
 			for (const notice of Array.from(document.querySelectorAll(".notice"))) notice.remove();
 		});
 	}
-	await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
+	// Only where they are kept (e2e.yml): the oldest Electron can wait for ever for a picture of a window behind another.
+	if (process.env.E2E_PICTURES) await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
 }
 
 async function closeModals(): Promise<void> {

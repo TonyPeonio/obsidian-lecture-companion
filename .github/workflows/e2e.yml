@@ -30,6 +30,8 @@ jobs:
           key: obsidian-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: node esbuild.config.mjs production
       - name: Run e2e tests under a virtual display
+        env:
+          E2E_PICTURES: "1"
         run: |
           set -o pipefail
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" npx wdio run ./wdio.conf.mts 2>&1 | tee e2e.log

@@ -90,7 +90,8 @@ async function look(selector: string): Promise<{ texts: string[]; cut: string[] 
 
 async function shot(name: string): Promise<void> {
 	mkdirSync(SHOTS, { recursive: true });
-	await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
+	// Only where they are kept (e2e.yml): the oldest Electron can wait for ever for a picture of a window behind another.
+	if (process.env.E2E_PICTURES) await browser.saveScreenshot(path.join(SHOTS, `${name}.png`));
 }
 
 describe("Lecture Companion in Obsidian's language", function () {
