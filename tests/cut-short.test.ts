@@ -209,6 +209,9 @@ describe("closed while it records", () => {
 		const f = files(one);
 		const old = kept(one).map(([k, v]): [string, string] => [k, k === JOURNAL ? JSON.stringify({ ...JSON.parse(v), closingAt: Date.now() - 3_600_000 }) : v]);
 		expect(old.map(([k]) => k)).toContain(JOURNAL);
+		// (That window is gone in truth: what it still writes here is not what the next start finds.)
+		await until("the old window", () => s.status === "done");
+		await tick(30);
 		one.clearNotices();
 		const start = (from: Record<string, string>, local: [string, string][]) => startPlugin({ settings: { slideMatching: "off" }, files: from, before: (a: Any) => local.forEach(([k, v]) => a.localStorage.set(k, v)) });
 		const two = await start(f, old);

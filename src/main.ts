@@ -46,7 +46,7 @@ import { buildTranslateMessages, cleanTranslation, translatedHeading, translatio
 import { hasGaps, parseTranscript } from "./core/transcript";
 import { LocalStore } from "./core/local-store";
 import { UnfinishedWrites } from "./core/unfinished";
-import { recoverInterrupted, recoveryNotice } from "./core/recording";
+import { recoverInterrupted, recoveryNotice, type OpenRecording } from "./core/recording";
 import { applyGapFills, fillGaps, gapFillSummary, type GapFillResult } from "./core/retranscribe";
 import { chunkLengths, sendWav, speechUrl } from "./speech";
 import { decodeAudioFile, TARGET_RATE } from "./recorder";
@@ -54,7 +54,7 @@ import { SAMPLE_COURSE, SAMPLE_DECK, sampleLectureNote, samplePdf } from "./core
 import { locateWhisperServer } from "./core/whisper/locate";
 import { findModel, modelPath, VAD_MODEL } from "./core/whisper/models";
 import { parseExtraArgs, WhisperServerManager, type ServerConfig, type ServerState } from "./core/whisper/server";
-import { defaultThreads, nodeLocateDeps, nodeServerDeps, nodeTextFiles } from "./node/deps";
+import { defaultThreads, machineMark, nodeLocateDeps, nodeServerDeps, nodeTextFiles } from "./node/deps";
 import { convertPptxToPdf, findPptxConverter, type PptxConverter } from "./node/convert";
 import { abortError, isAbortError } from "./core/abort";
 import { KeepAwake } from "./awake";
@@ -92,6 +92,11 @@ const QUIT_WAIT_MS = 8000;
 
 /** How soon a recording that the plugin's last instance is still saving is looked at again. */
 const CLOSING_LOOK_MS = 2000;
+/** A note that another program holds is free again soon. A disk that is full, or a drive that is away, takes longer. */
+const HELD_LOOKS = 10;
+const HELD_LOOK_MS = 60_000;
+/** The next recording is about to begin: it does not wait longer than this for the note of the one before. */
+const HELD_PAUSE_MS = 250;
 
 export default class LectureCompanionPlugin extends Plugin {
 	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS };
@@ -128,6 +133,10 @@ export default class LectureCompanionPlugin extends Plugin {
 	private batteryMonitor?: BatteryMonitor;
 	/** Set once start-up is through (after the look for a cut-off recording): from then on the waiting list is worked on. */
 	private waitingStarted = false;
+	/** The next look for a recording that was cut off, and how many have failed since one did what it had to. */
+	private nextLook: number | undefined;
+	private failedLooks = 0;
+	private looking: Promise<void> = Promise.resolve();
 	/**
 	 * Who may ask the chat model: everything the user starts takes it (`llm()`), the waiting list
 	 * borrows it (`backgroundLlm()`), so this plugin never has two requests with the model on the
@@ -189,7 +198,8 @@ export default class LectureCompanionPlugin extends Plugin {
 		await this.loadSettings();
 		const pluginDir = (): string => this.vault.pluginDir(this.manifest.id, this.manifest.dir);
 		const files = nodeTextFiles();
-		this.vault = new VaultIO(this.app, () => this.settings.attachmentFolder, new UnfinishedWrites(pluginDir, files), new LocalStore(localStorageOf(this.app), pluginDir, files));
+		const ofThisComputer = (): string => `${pluginDir()}/this-computer`;
+		this.vault = new VaultIO(this.app, () => this.settings.attachmentFolder, new UnfinishedWrites(ofThisComputer, files), new LocalStore(localStorageOf(this.app), ofThisComputer, files, Date.now, machineMark()));
 		this.modelsDir = `${pluginDir()}/models`;
 		this.localSetup = makeLocalSetup(this);
 
@@ -676,6 +686,7 @@ export default class LectureCompanionPlugin extends Plugin {
 
 	onunload(): void {
 		this.unloaded = true;
+		window.clearTimeout(this.nextLook);
 		setReporter(undefined);
 		// The session first: a recording with stretches held back puts itself on the waiting list
 		// before its first await. Then the background work is cancelled, before the server is
@@ -828,10 +839,10 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * session's own, which is a recording that runs (its note is kept free by `busyWith`) or a Stop
 	 * that failed. Nothing writes the note of a failed Stop until the next Record (which deals with
 	 * the entry, with the list held back meanwhile) or a restart, and the list would otherwise
-	 * stand still until then.
+	 * stand still until then. The same with a note that could not be written for a while now.
 	 */
 	private journalTaken(): boolean {
-		if (this.session.ownsJournal) return false;
+		if (this.session.ownsJournal || this.failedLooks > HELD_LOOKS) return false;
 		try {
 			return this.vault.journal().read() !== null;
 		} catch {
@@ -1661,7 +1672,7 @@ export default class LectureCompanionPlugin extends Plugin {
 					const file = this.vault.file(path);
 					if (!file) continue;
 					let changed = false;
-					await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+					await this.vault.changeProperties(file, (fm) => {
 						if (typeof fm.course === "string" && isOld(fm.course.trim())) {
 							fm.course = to;
 							changed = true;
@@ -2253,7 +2264,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		return this.session.importTranscript(course, date, segments, async (target) => {
 			const file = target.parentHeading ? null : this.vault.file(target.path);
 			if (!file || !video) return;
-			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+			await this.vault.changeProperties(file, (fm) => {
 				// The first video stays: the times of the transcript above belong to it.
 				fm[VIDEO_PROPERTY] ??= video;
 			});
@@ -2377,63 +2388,117 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * and the user is told once. `force`: a new recording is about to take the journal's slot, so
 	 * what is in it is finished now (see `recoverInterrupted`).
 	 */
-	async recoverInterruptedRecording(force = false): Promise<void> {
-		try {
-			for (const path of await this.vault.restoreUnfinished()) logError(`Obsidian ended while ${path} was written; the note has its text again.`);
-			const result = await recoverInterrupted(
-				this.vault.journal(),
-				{
-					fileSize: (path) => this.vault.fileSize(path),
-					readSection: (target, heading) => this.vault.readSection(target, heading),
-					writeSection: (target, heading, body) => this.vault.writeSection(target, heading, body, "replace"),
-					noteExists: (path) => this.vault.file(path) !== null,
-					removeFile: (path) => this.vault.removeFile(path),
-					// The look that was put off below can come after the next recording has been started.
-					recordingNow: () => this.session.ownsJournal,
-				},
-				Date.now(),
-				{ force },
-			);
-			if (result === "closing") {
-				// The version of the plugin that was just unloaded is still saving it: look again in a moment.
-				// The waiting list stays away until then (the journal's slot is taken) and is looked at
-				// right after, instead of at the next slow look. Only on this put-off call: the one at
-				// start-up is followed by its own delay, and the one before a recording by the recording.
-				const timer = window.setTimeout(
-					() =>
-						void this.recoverInterruptedRecording().then(() => {
-							if (this.waitingStarted && this.vault.journal().read() === null) void this.waiting?.run();
-						}),
-					CLOSING_LOOK_MS,
-				);
-				this.register(() => window.clearTimeout(timer));
+	recoverInterruptedRecording(force = false): Promise<void> {
+		// One after the other: a look that was put off can come just when Record is pressed.
+		const look = this.looking.then(() => this.lookForInterrupted(force));
+		this.looking = look.catch(() => undefined);
+		return look;
+	}
+
+	private async lookForInterrupted(force: boolean): Promise<void> {
+		for (let tries = 1; ; tries++) {
+			try {
+				const held = await this.putBackCutNotes(!force && this.failedLooks === HELD_LOOKS);
+				await this.finishInterrupted(force);
+				// Its text goes into it with the next write of the plugin; until then the student sees an empty note.
+				if (held) throw held;
+				this.failedLooks = 0;
 				return;
-			}
-			// What the recording holds and the note does not is written from it by itself, like the rest of
-			// a lecture that was stopped properly.
-			const later = result !== null && result.audioKept && result.noteFound && this.waiting !== undefined;
-			if (result && later) {
-				const e = result.entry;
-				this.waiting?.add({ path: e.notePath, ...(e.parentHeading ? { parentHeading: e.parentHeading } : {}), course: e.course, date: e.date, owed: { transcript: true, slides: true, summary: this.settings.summarizeOnStop } });
-			}
-			const battery = batteryRulesApply(batteryPolicy(this.settings), this.battery?.reading() ?? null);
-			const cutOff = (entry: { path: string; course: string; date: string }): string => t(battery ? "notice.recoveredBattery" : "notice.recovered", { lecture: lectureLabel(entry) });
-			// On Windows the window that closes is often still there long enough to save the recording itself.
-			for (const e of this.waiting?.takeCutOff() ?? []) {
-				// Said below: the window was gone before it had saved the recording that it had put on the list.
-				if (result && e.path === result.entry.notePath && e.parentHeading === result.entry.parentHeading) continue;
-				if (e.owed.transcript) new Notice(cutOff(e), 20_000);
-				// No audio was kept, and the end was still to be transcribed: it is gone, and the student is told.
-				else if (e.cutOff === "lost") {
-					const entry = { audioPath: "", notePath: e.path, course: e.course, date: e.date, transcribedSec: 0 };
-					new Notice(recoveryNotice({ entry, audioKept: false, audioBytes: 0, noteFound: true, hasTranscript: true, embedAdded: false, gapAdded: false }, ""), 20_000);
+			} catch (err) {
+				if (this.failedLooks === 0 && tries === 1) logError(`Obsidian ended in the middle of something, and it cannot be finished yet: ${(err as Error).message}`);
+				if (this.unloaded) return;
+				if (!force) return this.lookFailed();
+				if (tries < HELD_LOOKS) {
+					await new Promise((resolve) => window.setTimeout(resolve, HELD_PAUSE_MS));
+					continue;
 				}
+				// The next recording takes the journal's slot, and nothing would know of this one any more.
+				const entry = this.vault.journal().read();
+				if (entry) this.tellUnfinished(entry);
+				return this.lookFailed();
 			}
-			const message = result && later ? cutOff({ path: result.entry.notePath, course: result.entry.course, date: result.entry.date }) : result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, battery) : "";
-			if (message) new Notice(message, 20_000);
-		} catch (err) {
-			logError(`Looking for a recording that was cut off failed: ${(err as Error).message}`);
 		}
+	}
+
+	/** Notes that a write which was cut off has emptied get their text back. Answers why one of them could not, and tells (`tell`) the student. */
+	private async putBackCutNotes(tell: boolean): Promise<Error | null> {
+		const { restored, held } = await this.vault.restoreUnfinished();
+		for (const path of restored) logError(`Obsidian ended while ${path} was written; the note has its text again.`);
+		if (tell) for (const { path, error } of held) new Notice(t("notice.noteHeld", { note: path, reason: error.message }), 0);
+		return held.length > 0 ? new Error(held.map(({ path, error }) => `${path}: ${error.message}`).join("; ")) : null;
+	}
+
+	/** Looks again soon, and after a while less often. */
+	private lookFailed(): void {
+		this.failedLooks++;
+		if (this.failedLooks === HELD_LOOKS + 1) {
+			const entry = this.session.ownsJournal ? null : this.vault.journal().read();
+			if (entry) this.tellUnfinished(entry);
+		}
+		this.lookAgain(this.failedLooks > HELD_LOOKS ? HELD_LOOK_MS : CLOSING_LOOK_MS);
+	}
+
+	/** The recording is in the vault, and its note cannot be written: the student is told where it is, and what they typed. */
+	private tellUnfinished(entry: OpenRecording): void {
+		const message = recoveryNotice({ entry, audioKept: entry.audioPath !== "", audioBytes: 0, noteFound: false, noteHeld: true, hasTranscript: false, embedAdded: false, gapAdded: false, ...(entry.typed ? { typedLost: entry.typed } : {}) }, "");
+		if (message) new Notice(message, 0);
+	}
+
+	/** The waiting list stays away until then (the journal's slot is taken) and is looked at right after. */
+	private lookAgain(ms: number): void {
+		if (this.unloaded) return;
+		window.clearTimeout(this.nextLook);
+		this.nextLook = window.setTimeout(
+			() =>
+				void this.recoverInterruptedRecording().then(() => {
+					if (this.waitingStarted && this.vault.journal().read() === null) void this.waiting?.run();
+				}),
+			ms,
+		);
+	}
+
+	/** Finishes the recording that is in the journal, if it is not one that runs. */
+	private async finishInterrupted(force: boolean): Promise<void> {
+		const result = await recoverInterrupted(
+			this.vault.journal(),
+			{
+				fileSize: (path) => this.vault.fileSize(path),
+				readSection: (target, heading) => this.vault.readSection(target, heading),
+				writeSection: (target, heading, body) => this.vault.writeSection(target, heading, body, "replace"),
+				noteExists: (path) => this.vault.file(path) !== null,
+				removeFile: (path) => this.vault.removeFile(path),
+				// The look that was put off below can come after the next recording has been started.
+				recordingNow: () => this.session.ownsJournal,
+			},
+			Date.now(),
+			{ force },
+		);
+		if (result === "closing") {
+			// The version of the plugin that was just unloaded is still saving it: look again in a moment.
+			return this.lookAgain(CLOSING_LOOK_MS);
+		}
+		// What the recording holds and the note does not is written from it by itself, like the rest of
+		// a lecture that was stopped properly.
+		const later = result !== null && result.audioKept && result.noteFound && this.waiting !== undefined;
+		if (result && later) {
+			const e = result.entry;
+			this.waiting?.add({ path: e.notePath, ...(e.parentHeading ? { parentHeading: e.parentHeading } : {}), course: e.course, date: e.date, owed: { transcript: true, slides: true, summary: this.settings.summarizeOnStop } });
+		}
+		const battery = batteryRulesApply(batteryPolicy(this.settings), this.battery?.reading() ?? null);
+		const cutOff = (entry: { path: string; course: string; date: string }): string => t(battery ? "notice.recoveredBattery" : "notice.recovered", { lecture: lectureLabel(entry) });
+		// On Windows the window that closes is often still there long enough to save the recording itself.
+		for (const e of this.waiting?.takeCutOff() ?? []) {
+			// Said below: the window was gone before it had saved the recording that it had put on the list.
+			if (result && e.path === result.entry.notePath && e.parentHeading === result.entry.parentHeading) continue;
+			if (e.owed.transcript) new Notice(cutOff(e), 20_000);
+			// No audio was kept, and the end was still to be transcribed: it is gone, and the student is told.
+			else if (e.cutOff === "lost") {
+				const entry = { audioPath: "", notePath: e.path, course: e.course, date: e.date, transcribedSec: 0 };
+				new Notice(recoveryNotice({ entry, audioKept: false, audioBytes: 0, noteFound: true, hasTranscript: true, embedAdded: false, gapAdded: false }, ""), 20_000);
+			}
+		}
+		const message = result && later ? cutOff({ path: result.entry.notePath, course: result.entry.course, date: result.entry.date }) : result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, battery) : "";
+		if (message) new Notice(message, 20_000);
 	}
 
 	/**

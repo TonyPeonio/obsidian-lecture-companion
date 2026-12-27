@@ -169,7 +169,7 @@ const waiting = (): Promise<number> => browser.executeObsidian(({ app }) => ((ap
 
 /** The copies of notes that were being written when the window ended: each is used or thrown away at the next start. */
 const copies = async (): Promise<string[]> =>
-	await browser.executeObsidian(async ({ app }) => (await app.vault.adapter.list(`${app.vault.configDir}/plugins/lecture-companion`)).files.filter((f) => f.includes("unfinished-note-")));
+	await browser.executeObsidian(async ({ app }) => (await app.vault.adapter.list(`${app.vault.configDir}/plugins/lecture-companion/this-computer`)).files.filter((f) => f.includes("unfinished-note-")));
 
 /** A note that Obsidian was still writing has its text again. (Seen on Windows: the window had ended in that moment, and the note was empty.) */
 async function noteIsWhole(): Promise<void> {

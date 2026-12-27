@@ -103,7 +103,7 @@ class Vault {
 					getFileCache: () => null,
 					getFirstLinkpathDest: (linkpath: string) => this.dest(linkpath),
 				},
-				fileManager: { processFrontMatter: async () => undefined },
+				fileManager: {},
 				workspace: { getLeavesOfType: () => [] },
 			},
 			vault: {
@@ -111,6 +111,7 @@ class Vault {
 				coursesInFolder: () => [],
 				cached: (f: TFile) => fake.app.vault.cachedRead(f),
 				process: (f: TFile, change: (md: string) => string) => fake.app.vault.process(f, change),
+				changeProperties: async () => undefined,
 			},
 			backupNotes: async (paths: string[], reason: string) => {
 				this.log.push(`backup ${reason}`);

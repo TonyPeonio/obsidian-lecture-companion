@@ -29,7 +29,10 @@ a lecture). It never contacts any other host by itself (the Windows installer sc
 collects no telemetry. Audio is captured only while you
 record and is stored only in your vault (if *Keep the audio* is on). Canvas and Moodle tokens and API keys are saved
 in this plugin's `data.json` inside your vault's configuration folder, like other plugin
-settings; do not sync that folder to places you do not trust.
+settings; do not sync that folder to places you do not trust. The folder `this-computer` in the plugin's folder holds
+what it remembers there: the recording that is open with the notes you typed into it, the lectures that wait, and, for
+the moment in which a note is written, a copy of that note. To tell this computer from one that was set up as a copy of
+it, Obsidian's local storage holds a short code made from the kind of processor and the memory; it goes nowhere.
 
 The plugin **runs local programs**: `whisper-server` from whisper.cpp, at a path you install
 or choose, and, to turn PowerPoint decks into PDFs, PowerPoint (through PowerShell COM

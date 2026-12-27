@@ -48,6 +48,11 @@ export function findTimestamps(text: string): TimestampMatch[] {
 
 const AUDIO_EXT = /\.(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|m4v|mov|mkv|3gp)$/i;
 
+/** Whether a link names a recording (and not a picture, a PDF, a note). */
+export function isRecordingName(link: string): boolean {
+	return AUDIO_EXT.test(link);
+}
+
 /** The note's recording: frontmatter `audio:` (a wikilink or a path), else the first audio embed. Returns the link text (name or path). */
 export function audioLinkOfNote(markdown: string): string | null {
 	const fm = /^---\n([\s\S]*?)\n---/.exec(markdown)?.[1] ?? "";

@@ -484,6 +484,7 @@ export const ZH: Translation = {
 	"notice.lectureWritten": "课堂笔记已写好：{path}",
 	"notice.recovered": "{lecture} 的录音中断了。音频已保存在笔记中，缺少的转写现在会根据它补写。",
 	"notice.recoveredBattery": "{lecture} 的录音中断了。音频已保存在笔记中，缺少的转写会在电量允许时根据它补写。",
+	"notice.noteHeld": "{note} 的内容已保存，但暂时无法写回笔记：{reason}。请先不要在这篇笔记中写内容。插件会每分钟重试一次，下次启动 Obsidian 时也会重试。",
 	"notice.linkFailed": "无法转写该链接：{reason}",
 	"notice.fileFailed": "无法转写 {name}：{reason}",
 	"notice.stopFailed": "停止失败：{reason}",

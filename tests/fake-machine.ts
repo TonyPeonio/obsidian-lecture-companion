@@ -45,6 +45,8 @@ function fresh() {
 		/** The plugin's own small text files (copies of notes that are being written, what it remembers), and why none can be written. */
 		copies: new Map<string, string>(),
 		copyError: "",
+		/** Which computer it is (src/node/deps.ts, machineMark). */
+		mark: "this-computer",
 		/** Programs on the PATH. */
 		path: new Map<string, string>(),
 		/** What a program says when it is started with --help. */
@@ -167,6 +169,9 @@ export function haveOllama(reply: string | ((request: { model: string; messages:
 export async function exists(path: string): Promise<boolean> {
 	return machine.files.has(path);
 }
+export function machineMark(): string {
+	return machine.mark;
+}
 export function nodeTextFiles() {
 	const { copies } = machine;
 	return {
@@ -179,6 +184,13 @@ export function nodeTextFiles() {
 			copies.set(path, text);
 		},
 		read: (path: string) => copies.get(path) ?? null,
+		rename: (from: string, to: string) => {
+			const text = copies.get(from);
+			if (text === undefined) throw Object.assign(new Error("ENOENT: no such file or directory, rename"), { code: "ENOENT" });
+			copies.delete(from);
+			copies.set(to, text);
+		},
+		writtenAt: () => null,
 		remove: (path: string) => void copies.delete(path),
 		list: (folder: string) => [...copies.keys()].filter((p) => p.startsWith(`${folder}/`)).map((p) => p.slice(folder.length + 1)),
 	};

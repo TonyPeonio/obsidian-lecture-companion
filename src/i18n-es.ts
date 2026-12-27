@@ -485,6 +485,7 @@ export const ES: Translation = {
 	"notice.lectureWritten": "Nota de clase escrita: {path}",
 	"notice.recovered": "La grabación de {lecture} se interrumpió. El audio está guardado en la nota y ahora se escribe a partir de él la parte que falta de la transcripción.",
 	"notice.recoveredBattery": "La grabación de {lecture} se interrumpió. El audio está guardado en la nota y la parte que falta de la transcripción se escribirá a partir de él en cuanto la batería lo permita.",
+	"notice.noteHeld": "El texto de {note} está a salvo, pero todavía no se pudo devolver a la nota: {reason}. Por ahora no escribas en esa nota. Se vuelve a intentar cada minuto y la próxima vez que se inicie Obsidian.",
 	"notice.linkFailed": "No se pudo transcribir el enlace: {reason}",
 	"notice.fileFailed": "No se pudo transcribir {name}: {reason}",
 	"notice.stopFailed": "No se pudo detener: {reason}",

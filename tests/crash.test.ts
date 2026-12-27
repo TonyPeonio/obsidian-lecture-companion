@@ -1093,11 +1093,32 @@ describe("recoverInterrupted", () => {
 		expect(world.notes.get(world.notePath)).toBe(note);
 	});
 
-	it("clears the journal even when the note cannot be read, and ignores what is not a journal entry", async () => {
-		const world = setup({}, "## Transcript\n", [1]);
-		const io: RecoveryIO = { ...world.recoveryIO, readSection: async () => Promise.reject(new Error("locked")) };
-		await expect(recoverInterrupted(world.journal, io)).rejects.toThrow("locked");
+	it.each(["readSection", "writeSection"] as const)("a note that is held by another program for a moment (%s): the recording is remembered, and finished at the next look", async (what) => {
+		const world = setup({ transcribedSec: 40, typed: [{ at: 45, text: "on the exam" }] }, "## Transcript\n\n![[a.webm]]\n\n**[0:00]** Heard.\n", [1]);
+		const before = world.notes.get(world.notePath);
+		const io: RecoveryIO = { ...world.recoveryIO, [what]: async () => Promise.reject(new Error("EBUSY: resource busy or locked")) };
+		for (const force of [false, true]) await expect(recoverInterrupted(world.journal, io, Date.now(), { force })).rejects.toThrow("EBUSY");
+		expect(world.journal.read()).not.toBeNull();
+		expect(world.notes.get(world.notePath)).toBe(before);
+		expect(await recoverInterrupted(world.journal, world.recoveryIO)).toMatchObject({ noteFound: true, gapAdded: true, typedRestored: 1 });
+		expect(world.notes.get(world.notePath)).toContain("on the exam");
 		expect(world.journal.read()).toBeNull();
+	});
+
+	it("the entry of a recording that was begun while the note was written stays", async () => {
+		const world = setup({ transcribedSec: 40, run: "one" }, "## Transcript\n\n![[a.webm]]\n\n**[0:00]** Heard.\n", [1]);
+		const mine = { ...(world.journal.read() as OpenRecording), run: "two", audioPath: "Courses/Bio/attachments/b.webm" };
+		await recoverInterrupted(world.journal, {
+			...world.recoveryIO,
+			writeSection: async (...args) => {
+				await world.recoveryIO.writeSection(...args);
+				world.journal.write(mine);
+			},
+		});
+		expect(world.journal.read()).toEqual(mine);
+	});
+
+	it("ignores what is not a journal entry", () => {
 		expect(parseOpenRecording("recording")).toBeNull();
 		expect(parseOpenRecording({ audioPath: "a.webm" })).toBeNull();
 		expect(parseOpenRecording({ audioPath: "", notePath: "n.md", transcribedSec: "x" })).toEqual({ audioPath: "", notePath: "n.md", course: "", date: "", transcribedSec: 0 });

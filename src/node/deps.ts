@@ -4,11 +4,12 @@
 
 import { spawn } from "child_process";
 import { createHash } from "crypto";
-import { createReadStream, createWriteStream, promises as fs, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
+import { createReadStream, createWriteStream, mkdirSync, promises as fs, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import * as http from "http";
 import * as https from "https";
 import * as net from "net";
 import * as os from "os";
+import { dirname, join } from "path";
 import { setTimeout as sleep } from "timers/promises";
 import type { TextFiles } from "../core/unfinished";
 import type { DownloadDeps } from "../core/whisper/models";
@@ -25,12 +26,33 @@ export async function exists(path: string): Promise<boolean> {
 	}
 }
 
-/** The copies of notes that are being written (core/unfinished). */
+/**
+ * A mark of this computer, for telling it from another one that was set up as a copy of it: made from the
+ * processor and the memory, which nobody can read out of it. (The computer's name changes with the network.)
+ */
+export function machineMark(): string {
+	const what = [os.platform(), os.arch(), os.cpus()[0]?.model ?? "", Math.round(os.totalmem() / 1024 ** 3)].join("|");
+	return createHash("sha256").update(what).digest("hex").slice(0, 12);
+}
+
+/** The plugin's own small files: copies of notes that are being written (core/unfinished), what it remembers (core/local-store). */
 export function nodeTextFiles(): TextFiles {
+	const write = (path: string, text: string): void => {
+		try {
+			writeFileSync(path, text, "utf8");
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+			// The first one. They are of this computer: a vault that is kept with Git leaves them out.
+			const folder = dirname(path);
+			mkdirSync(folder, { recursive: true });
+			writeFileSync(join(folder, ".gitignore"), "*\n", "utf8");
+			writeFileSync(path, text, "utf8");
+		}
+	};
 	return {
-		write: (path, text) => writeFileSync(path, text, "utf8"),
+		write,
 		replace: (path, text) => {
-			writeFileSync(`${path}.new`, text, "utf8");
+			write(`${path}.new`, text);
 			try {
 				renameSync(`${path}.new`, path);
 			} catch {
@@ -40,6 +62,8 @@ export function nodeTextFiles(): TextFiles {
 			}
 		},
 		read: (path) => readFileSync(path, "utf8"),
+		rename: (from, to) => renameSync(from, to),
+		writtenAt: (path) => statSync(path).mtimeMs,
 		remove: (path) => rmSync(path, { force: true }),
 		list: (folder) => readdirSync(folder),
 	};

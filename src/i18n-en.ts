@@ -495,6 +495,7 @@ export const EN = {
 	"notice.lectureWritten": "Lecture note written: {path}",
 	"notice.recovered": "The recording of {lecture} was cut off. Its audio is saved in the note, and the missing part of the transcript is now written from it.",
 	"notice.recoveredBattery": "The recording of {lecture} was cut off. Its audio is saved in the note, and the missing part of the transcript is written from it as soon as the battery allows.",
+	"notice.noteHeld": "The text of {note} is safe, but it could not be put back into the note yet: {reason}. Please do not write into that note for now. It is tried again every minute, and at the next start of Obsidian.",
 	"notice.linkFailed": "Could not transcribe the link: {reason}",
 	"notice.fileFailed": "Could not transcribe {name}: {reason}",
 	"notice.stopFailed": "Stop failed: {reason}",

@@ -2,7 +2,7 @@ import { type App, FileSystemAdapter, normalizePath, TFile, TFolder } from "obsi
 import { DeadlineRecord } from "./core/deadlines";
 import { courseNotePath, legacyCourseNotePath, nestedSectionBody, ownNotes, plainLines, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
-import { UnfinishedWrites, type NotesIO } from "./core/unfinished";
+import { UnfinishedWrites, type NotesIO, type Restored, type Write } from "./core/unfinished";
 import type { LocalStorage } from "./core/local-store";
 import { parseWaitingList, type WaitingStore } from "./core/waiting";
 import { parseRunningServer, type RunningServerStore } from "./core/whisper/server";
@@ -65,7 +65,13 @@ export class VaultIO {
 	async read(path: string): Promise<string> {
 		const f = this.file(path);
 		if (!f) throw new Error(`Note not found: ${path}`);
-		return plainLines(await this.app.vault.read(f));
+		return this.text(f);
+	}
+
+	/** What the note holds, also while a write that was cut off has left less in its file (see core/unfinished). */
+	private async text(f: TFile): Promise<string> {
+		const raw = await this.app.vault.read(f);
+		return plainLines(this.writes?.whole(f.path, raw) ?? raw);
 	}
 
 	/** The note as Obsidian has it in memory (`Vault.cachedRead`): for looking at it, not for changing it. */
@@ -88,23 +94,45 @@ export class VaultIO {
 		const { writes } = this;
 		if (!writes) return this.app.vault.process(file, change);
 		return writes.run(async () => {
-			let before = "";
-			let end: (() => void) | undefined;
+			let going: Write | undefined;
 			try {
 				const text = await this.app.vault.process(file, (raw) => {
-					before = writes.whole(file.path, raw);
+					const before = writes.whole(file.path, raw);
 					const next = change(before);
 					if (next !== raw) {
-						end?.();
-						end = writes.begin(file.path, next);
+						if (going) writes.end(going);
+						going = writes.begin(file.path, next, before);
 					}
 					return next;
 				});
-				end?.();
+				if (going) writes.end(going);
 				writes.written(file.path);
 				return text;
 			} catch (err) {
-				if (end && (await writes.failed(file.path, before, this.plainNotes()))) end();
+				if (going) await writes.failed(going, this.plainNotes());
+				throw err;
+			}
+		});
+	}
+
+	/**
+	 * Changes properties of a note. Obsidian writes the whole note for it, so what stands in it is
+	 * kept beside it meanwhile, as in `rewrite`.
+	 */
+	async changeProperties(file: TFile, change: (properties: Record<string, unknown>) => void): Promise<void> {
+		const { writes } = this;
+		const { fileManager, vault } = this.app;
+		if (!writes) return fileManager.processFrontMatter(file, change);
+		await writes.run(async () => {
+			const raw = await vault.read(file);
+			const before = writes.whole(file.path, raw);
+			if (before !== raw) await this.rewrite(file, () => before);
+			const going = writes.begin(file.path, before, before, true);
+			try {
+				await fileManager.processFrontMatter(file, change);
+				writes.end(going);
+			} catch (err) {
+				await writes.failed(going, this.plainNotes());
 				throw err;
 			}
 		});
@@ -119,16 +147,22 @@ export class VaultIO {
 				return f ? vault.read(f) : null;
 			},
 			writtenAt: async (path) => (await vault.adapter.stat(normalizePath(path)))?.mtime ?? null,
-			write: async (path, text) => {
+			write: async (path, text, was) => {
 				const f = this.file(path);
-				if (f) await vault.process(f, () => text);
+				let done = false;
+				if (f)
+					await vault.process(f, (now) => {
+						done = now.replace(/^\uFEFF/, "") === was.replace(/^\uFEFF/, "");
+						return done ? text : now;
+					});
+				return done;
 			},
 		};
 	}
 
 	/** Puts back what a write that was cut off (Obsidian was closed, the computer went off) has taken from a note. */
-	async restoreUnfinished(): Promise<string[]> {
-		return (await this.writes?.restore(this.plainNotes())) ?? [];
+	async restoreUnfinished(): Promise<Restored> {
+		return (await this.writes?.restore(this.plainNotes())) ?? { restored: [], held: [] };
 	}
 
 	/** Creates the note (and folders) or replaces its content. */
@@ -144,11 +178,11 @@ export class VaultIO {
 		const { writes } = this;
 		if (!writes || !content) return this.app.vault.create(p, content);
 		return writes.run(async () => {
-			const end = writes.begin(p, content);
+			const going = writes.begin(p, content);
 			try {
 				return await this.app.vault.create(p, content);
 			} finally {
-				end();
+				writes.end(going);
 			}
 		});
 	}
@@ -310,7 +344,7 @@ export class VaultIO {
 	async readSection(target: NoteTarget, heading: string): Promise<string | null> {
 		const f = this.file(target.path);
 		if (!f) return null;
-		const md = plainLines(await this.app.vault.read(f));
+		const md = await this.text(f);
 		return target.parentHeading ? nestedSectionBody(md, target.parentHeading, heading) : sectionBody(md, heading);
 	}
 
@@ -318,7 +352,7 @@ export class VaultIO {
 	async readOwnNotes(target: NoteTarget): Promise<string | null> {
 		const f = this.file(target.path);
 		if (!f) return null;
-		const md = plainLines(await this.app.vault.read(f));
+		const md = await this.text(f);
 		if (!target.parentHeading) return ownNotes(md);
 		return ownNotes(sectionBody(md, target.parentHeading) ?? "", (/^#+/.exec(target.parentHeading)?.[0].length ?? 2) + 1);
 	}

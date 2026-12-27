@@ -90,8 +90,8 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 				const file = own ? plugin.vault.file(target.path) : null;
 				// The note's own properties stay, and the lecture's come to them. Properties that Obsidian cannot read are left as they are.
 				if (file) {
-					await plugin.app.fileManager
-						.processFrontMatter(file, (fm: Record<string, unknown>) => {
+					await plugin.vault
+						.changeProperties(file, (fm) => {
 							const tags = Array.isArray(fm.tags) ? (fm.tags as unknown[]).map(String) : typeof fm.tags === "string" ? fm.tags.split(/[,\s]+/).filter(Boolean) : [];
 							Object.assign(fm, { course, date: opts.date, tags: [...new Set([...tags, kind])] });
 						})

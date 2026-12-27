@@ -49,6 +49,7 @@ comes back. The others start the whole plugin and do what a person does:
 | File | What it guards |
 | --- | --- |
 | `recording.test.ts`, `recorder.test.ts` | A lecture from Record to the finished note; no microphone, no Whisper, a crash, a full disk, a low battery |
+| `closing.test.ts`, `cut-short.test.ts`, `crash.test.ts`, `cut-off-write.test.ts`, `held-notes.test.ts`, `local-store.test.ts` | Obsidian closed, killed or reloaded at any moment: the note is whole, the lecture is finished, nothing stands twice, and it is said once |
 | `panel.test.ts`, `commands.test.ts`, `settings-tab.test.ts` | Every button, menu entry, command and setting |
 | `no-english.test.ts` | Text that was written into the code instead of into `src/i18n-en.ts` |
 | `edges.test.ts` | The first and the last value a rule accepts: dates, sizes, addresses, class times |

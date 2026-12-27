@@ -213,7 +213,8 @@ Settings → Lecture Companion → **Detect** should say `Found: <path>`. Then *
 The Whisper model lies in the plugin's folder (`.obsidian/plugins/lecture-companion/models`, up to 1.5 GB).
 A `.gitignore` in that folder keeps it out of a vault that is kept with Git. With iCloud Drive, OneDrive,
 Dropbox or Syncthing, leave that folder out of the sync if the space matters: each computer can download
-its own model.
+its own model. The folder `this-computer` beside it holds what the plugin remembers on each computer (a
+recording that is open, the lectures that wait); Git leaves it out too, and it does no harm in a sync.
 
 ## Mac (Apple silicon)
 

@@ -543,7 +543,14 @@ a **remote whisper-server URL**, no process is started and that server is used i
 - **Obsidian is closed, or the plugin is updated or switched off, during a recording.** The recording
   is stopped and saved; Obsidian waits for that. What is still missing (the end of the transcript, the
   slides, the summary) is made when the plugin runs again. Without the audio (*Keep the audio* is
-  off), an end that was not transcribed yet is lost, and the plugin says so.
+  off), an end that was not transcribed yet is lost: the transcript has a "Not transcribed" line there.
+- **The computer goes off, or Obsidian is ended by force, while a note is being written.** Obsidian empties
+  a note's file before it fills it again, so the note can be left empty. The plugin keeps a copy of the
+  text for that moment, and the next start puts it back. A note that you changed since is left alone.
+- **The note cannot be written**: another program (OneDrive, a virus scanner) has it open, or the disk is
+  full. The plugin tries again every two seconds, and after a while every minute and at each start, and
+  tells you once. What it could not write is kept until then. If the next recording begins before that,
+  a notice says where the audio of the first one is, and what you typed into it.
 - **The chosen microphone is not connected.** The recording is made with the system's default one,
   and a notice says which that is.
 - **A request to Whisper fails twice.** The chunk is not dropped silently: the transcript gets
@@ -557,12 +564,13 @@ a **remote whisper-server URL**, no process is started and that server is used i
   fails again stays marked, and so do one that is too quiet to be sent and one the audio file
   does not reach (when the file ends inside a stretch, what it holds is written and the rest
   keeps a line): a line is removed without text only when Whisper heard the audio and found
-  nothing said in it. A second recording in the same note made without *Keep the audio* has no
+  nothing said in it, or when the recording ends just where the line begins. A second recording in the same note made without *Keep the audio* has no
   audio to fill its lines from; they are recognised by their times starting again and left as
   they are (`release-notes/0.4.0.md` says under Limits when that cannot be seen).
 
-None of this has been tried in a real Obsidian yet; it is covered by unit tests against a fake
-recorder, file and vault. `release-notes/0.4.0.md` lists what to try by hand.
+Before a release, Obsidian is closed, reloaded and ended by force during a recording on Windows, macOS
+and Linux, with a sound file in place of the microphone. A full disk, a power cut and an unplugged
+microphone are covered by unit tests only.
 
 ## Battery
 

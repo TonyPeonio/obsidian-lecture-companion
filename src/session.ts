@@ -9,7 +9,7 @@ import { extractReviewQuestions, generateFlashcards, SECTION_FLASHCARDS, withOwn
 import { extractTodos, headingsBelow, safeFileName, sectionBody, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
 import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
-import { AudioCopyWriter, untilLine } from "./core/recording";
+import { AudioCopyWriter, untilLine, type OpenRecording } from "./core/recording";
 import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, isSummaryPlaceholder, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
 import { lectureLabel, owesAnything, type Owed, type WaitingEntry } from "./core/waiting";
@@ -142,6 +142,8 @@ export class LectureSession {
 	private writer?: AudioCopyWriter;
 	/** The journal's entry is this session's own: written at Start and not cleared yet. */
 	private journalOpen = false;
+	/** The name of this recording in the journal. */
+	private journalRun = "";
 	private chunker?: Chunker;
 	private pipeline?: TranscriptionPipeline;
 	private flushTimer?: number;
@@ -395,8 +397,7 @@ export class LectureSession {
 		// In place: the work that is going on holds the same object.
 		for (const note of new Set([this.target, this.summaryNote, this.summarized])) if (note) note.path = movedTo(note.path);
 		if (this.audioPath) this.audioPath = movedTo(this.audioPath);
-		const open = this.journalOpen ? this.plugin.vault.journal().read() : null;
-		if (open) this.plugin.vault.journal().write({ ...open, notePath: movedTo(open.notePath), audioPath: movedTo(open.audioPath) });
+		this.changeJournal((open) => ({ ...open, notePath: movedTo(open.notePath), audioPath: movedTo(open.audioPath) }));
 		const moved = new Map<string, string>();
 		for (const [key, before] of this.deadlinesOwed) {
 			const cut = key.indexOf("\n");
@@ -673,10 +674,7 @@ export class LectureSession {
 		const now = this.recordedSec;
 		const mark: TranscriptMark = { at: at !== undefined && Number.isFinite(at) ? Math.min(now, Math.max(0, at)) : now, kind: "note", text: clean };
 		this.marks.push(mark);
-		if (this.journalOpen) {
-			const entry = this.plugin.vault.journal().read();
-			if (entry) this.plugin.vault.journal().write({ ...entry, typed: [...(entry.typed ?? []), { at: mark.at, text: clean }] });
-		}
+		this.changeJournal((entry) => ({ ...entry, typed: [...(entry.typed ?? []), { at: mark.at, text: clean }] }));
 		this.emit();
 		this.typedSaved = this.typedSaved.then(async () => {
 			// Stopped in the meantime: Stop writes the transcript itself, with every note in it.
@@ -886,7 +884,11 @@ export class LectureSession {
 		const notOwed = settings.summarizeOnStop && !owesTranscript && this.segments.length > 0 ? this.summaryOnList() : () => undefined;
 		if (owesTranscript) this.putOnWaitingList({ transcript: true, slides: true, summary: settings.summarizeOnStop }, false);
 		// The slides, too, until they are matched: many close the laptop right after Stop.
-		else if (this.segments.length > 0) this.putOnWaitingList({ transcript: false, slides: true, summary: false }, false);
+		else if (this.segments.length > 0) {
+			// Closed while the end was still to be transcribed, and there is no audio to do it from: the next start says so.
+			const lost = this.disposed && this.live && !this.keepsAudio && this.gaps.length > 0;
+			this.putOnWaitingList({ transcript: false, slides: true, summary: false }, false, lost ? "lost" : undefined);
+		}
 		// Audio closed, transcript written: the recording is no longer open. Only now that the list knows of
 		// the lecture: the window can end between the two, and then nothing would.
 		this.closeJournal();
@@ -1009,10 +1011,7 @@ export class LectureSession {
 		pipeline.setHold(hold);
 		this.audioOnly = this.batteryHold && reading ? { reason: "battery", percent: batteryPercent(reading), above: policy.transcribeAbove } : hold ? { reason: "whisper" } : null;
 		// Said in the journal as soon as the hold begins: after a crash the lecture is then finished by itself.
-		if (hold && this.journalOpen) {
-			const entry = this.plugin.vault.journal().read();
-			if (entry && !entry.heldForLater) this.plugin.vault.journal().write({ ...entry, heldForLater: true });
-		}
+		if (hold) this.changeJournal((entry) => (entry.heldForLater ? entry : { ...entry, heldForLater: true }));
 		if (was !== JSON.stringify(this.audioOnly)) {
 			this.emit();
 			// What holds this recording's transcript holds the transcripts of the waiting list too: a
@@ -1692,8 +1691,7 @@ export class LectureSession {
 		this.cancelSummary();
 		// Said before the first await: a plugin update loads the new version while this one still
 		// saves. That holds for a recording that was stopped and is still being transcribed too.
-		const open = this.journalOpen ? this.plugin.vault.journal().read() : null;
-		if (open) this.plugin.vault.journal().write({ ...open, closingAt: Date.now() });
+		this.changeJournal((open) => ({ ...open, closingAt: Date.now() }));
 		// Also before the first await, for the same reason: a recording with stretches held back is
 		// on the waiting list before anything else can go wrong (the list is written synchronously).
 		const recording = this.status === "recording" || this.status === "paused";
@@ -1803,8 +1801,21 @@ export class LectureSession {
 	/** Clears the journal entry, if it is this session's: another recording's entry is not this one's to clear. */
 	private closeJournal(): void {
 		if (!this.journalOpen) return;
+		this.changeJournal(() => null);
 		this.journalOpen = false;
-		this.plugin.vault.journal().write(null);
+	}
+
+	/**
+	 * Changes the journal's entry of this recording. After an update of the plugin, its next version can
+	 * already record when this one has just saved: the slot is the new recording's then, and stays so.
+	 */
+	private changeJournal(change: (entry: OpenRecording) => OpenRecording | null): void {
+		if (!this.journalOpen) return;
+		const journal = this.plugin.vault.journal();
+		const entry = journal.read();
+		if (!entry || entry.run !== this.journalRun) return;
+		const next = change(entry);
+		if (next !== entry) journal.write(next);
 	}
 
 	private async dropEmptyAudio(path: string): Promise<void> {
@@ -1815,7 +1826,9 @@ export class LectureSession {
 	/** The journal entry of the recording that is running (see core/recording). */
 	private writeJournal(): void {
 		if (!this.target) return;
+		this.journalRun = Math.random().toString(36).slice(2, 10);
 		this.plugin.vault.journal().write({
+			run: this.journalRun,
 			audioPath: this.audioPath ?? "",
 			notePath: this.target.path,
 			...(this.target.parentHeading ? { parentHeading: this.target.parentHeading } : {}),
@@ -1848,11 +1861,10 @@ export class LectureSession {
 		} else if (live && this.audioPath) lines.push("_Recording…_");
 		else if (transcribing) lines.push("_Transcribing…_");
 		else if (!this.priorTranscript) lines.push("_Nothing was transcribed._");
+		// Said before it is written: when the window ends in this write, the whole note comes back, and with it the end.
+		if (last) this.changeJournal((entry) => ({ ...entry, lastWrite: true }));
 		await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, lines.join("\n"), "replace");
-		if ((live || transcribing) && this.journalOpen) {
-			const entry = this.plugin.vault.journal().read();
-			if (entry) this.plugin.vault.journal().write({ ...entry, transcribedSec });
-		}
+		if (live || transcribing) this.changeJournal((entry) => ({ ...entry, transcribedSec }));
 	}
 
 	private clearTimers(): void {

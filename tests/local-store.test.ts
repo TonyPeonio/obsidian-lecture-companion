@@ -10,6 +10,7 @@ class Computer {
 	storage = new Map<string, string>();
 	time = 1000;
 	full = false;
+	mark = "old laptop";
 	constructor(readonly files = new Map<string, string>()) {}
 
 	start(): LocalStore {
@@ -27,10 +28,13 @@ class Computer {
 					files.set(path, text);
 				},
 				read: (path) => files.get(path) ?? null,
+				rename: () => undefined,
+				writtenAt: () => null,
 				remove: (path) => void files.delete(path),
 				list: () => [...files.keys()],
 			},
 			() => this.time,
+			this.mark,
 		);
 	}
 	saved(): Map<string, string> {
@@ -134,5 +138,37 @@ describe("what is remembered on this computer", () => {
 			for (const path of pc.files.keys()) pc.files.set(path, broken);
 			expect(pc.start().read(LIST)).toEqual(["two"]);
 		}
+	});
+
+	it("a new computer that was set up as a copy of the old one has a memory of its own, in one synced folder", () => {
+		const synced = new Map<string, string>();
+		const old = new Computer(synced);
+		old.start().write(LIST, [{ path: "old.md" }]);
+		const fresh = new Computer(synced);
+		fresh.mark = "new laptop";
+		fresh.storage = old.saved();
+		fresh.time += 5000;
+		// What it had when it was copied, and what it adds.
+		expect(fresh.start().read(LIST)).toEqual([{ path: "old.md" }]);
+		fresh.start().write(LIST, [{ path: "monday.md" }]);
+		old.time += 9000;
+		old.start().write(JOURNAL, { audioPath: "old.webm" });
+		expect(fresh.start().read(LIST)).toEqual([{ path: "monday.md" }]);
+		expect(fresh.start().read(JOURNAL)).toBeNull();
+		expect(old.start().read(LIST)).toEqual([{ path: "old.md" }]);
+		expect(synced.size).toBe(2);
+	});
+
+	it("after a crash, a start that remembers nothing new, and an older version of the plugin: what that one wrote counts", () => {
+		const pc = new Computer();
+		const one = pc.start();
+		one.write(LIST, ["a"]);
+		const onDisk = pc.saved();
+		pc.time += 5000;
+		one.write(LIST, null);
+		pc.storage = onDisk;
+		expect(pc.start().read(LIST)).toBeNull();
+		pc.storage.set(LIST, JSON.stringify(["written by 0.14.1"]));
+		expect(pc.start().read(LIST)).toEqual(["written by 0.14.1"]);
 	});
 });

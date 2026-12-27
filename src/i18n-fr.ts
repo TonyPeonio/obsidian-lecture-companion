@@ -485,6 +485,7 @@ export const FR: Translation = {
 	"notice.lectureWritten": "Note de cours écrite : {path}",
 	"notice.recovered": "L’enregistrement de {lecture} a été interrompu. Le son est conservé dans la note, et la partie manquante de la transcription est écrite à partir de lui.",
 	"notice.recoveredBattery": "L’enregistrement de {lecture} a été interrompu. Le son est conservé dans la note, et la partie manquante de la transcription sera écrite à partir de lui dès que la batterie le permettra.",
+	"notice.noteHeld": "Le texte de {note} est conservé, mais il est encore impossible de le remettre dans la note : {reason}. N’écrivez rien dans cette note pour l’instant. Un nouvel essai a lieu chaque minute et au prochain démarrage d’Obsidian.",
 	"notice.linkFailed": "Impossible de transcrire le lien : {reason}",
 	"notice.fileFailed": "Impossible de transcrire {name} : {reason}",
 	"notice.stopFailed": "Échec de l’arrêt : {reason}",

@@ -484,6 +484,7 @@ export const DE: Translation = {
 	"notice.lectureWritten": "Vorlesungsnotiz geschrieben: {path}",
 	"notice.recovered": "Die Aufnahme von {lecture} wurde unterbrochen. Der Ton ist in der Notiz gespeichert, und der fehlende Teil des Transkripts wird jetzt daraus geschrieben.",
 	"notice.recoveredBattery": "Die Aufnahme von {lecture} wurde unterbrochen. Der Ton ist in der Notiz gespeichert, und der fehlende Teil des Transkripts wird daraus geschrieben, sobald der Akku es erlaubt.",
+	"notice.noteHeld": "Der Text von {note} ist gesichert, konnte aber noch nicht in die Notiz zurückgeschrieben werden: {reason}. Bitte schreibe vorerst nichts in diese Notiz. Es wird jede Minute und beim nächsten Start von Obsidian erneut versucht.",
 	"notice.linkFailed": "Der Link konnte nicht transkribiert werden: {reason}",
 	"notice.fileFailed": "{name} konnte nicht transkribiert werden: {reason}",
 	"notice.stopFailed": "Beenden fehlgeschlagen: {reason}",

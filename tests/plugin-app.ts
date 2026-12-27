@@ -429,7 +429,7 @@ export async function startPlugin(options: StartOptions = {}): Promise<AppUnderT
 	if (!options.lag)
 		for (const [path, text] of machine.copies) {
 			const device = app.loadLocalStorage("lecture-companion-device") as { at?: number } | null;
-			if (path.includes("/on-this-computer-") && (JSON.parse(text) as { at: number }).at > (device?.at ?? 0)) machine.copies.delete(path);
+			if (path.includes("/this-computer/remembered-") && (JSON.parse(text) as { at: number }).at > (device?.at ?? 0)) machine.copies.delete(path);
 		}
 	const { default: Plugin } = await import("../src/main");
 	const plugin = new (Plugin as unknown as new (app: App, manifest: typeof MANIFEST) => LectureCompanionPlugin)(app, MANIFEST);

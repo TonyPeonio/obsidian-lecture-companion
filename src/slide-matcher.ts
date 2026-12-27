@@ -129,6 +129,8 @@ export class SlideMatcher {
 			req.onStatus?.(t("slides.downloading", { file: file.displayName }));
 			try {
 				const { bytes } = await this.plugin.lms().download(file);
+				// Unloaded while it was downloaded: the plugin's next version attaches the deck, and saves it then.
+				if (req.canWrite && !req.canWrite()) return result;
 				await req.makeNote?.();
 				const saved = await this.plugin.saveDeck(bytes, safeName, req.target.path);
 				if (saved.note) result.errors.push(`${file.displayName}: ${saved.note}`);
