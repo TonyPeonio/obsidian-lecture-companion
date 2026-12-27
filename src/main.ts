@@ -1,5 +1,5 @@
 import { FileSystemAdapter, loadPdfJs, Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
-import { LcNotice as Notice, logError } from "./report-modal";
+import { LcNotice as Notice, logError, noteWritten } from "./report-modal";
 import { describePull, pullSlides } from "./canvas-pull";
 import { conventionsBlock, upsertConventions } from "./core/agent-bridge";
 import { CanvasClient, resolveCourse, type CanvasCourse } from "./core/canvas";
@@ -12,7 +12,7 @@ import { buildReviewNote, buildReviewOverviewMessages, lecturesInRange, reviewNo
 import { addDeadlines, deadlineBullets, lectureLinkTarget, type DeadlineSource } from "./core/deadlines";
 import { buildVocabulary, definedTerms, extraVocabulary, requestPrompt } from "./core/vocab";
 import { stripThinkTags } from "./core/summarize";
-import { LectureIndex, createApi, type LectureCompanionApi } from "./api";
+import { LectureIndex, createApi, lectureDay, type LectureCompanionApi } from "./api";
 import { ClassReminders } from "./reminders";
 import { TimestampLinks } from "./timestamps";
 import { RecordingInbox } from "./inbox";
@@ -20,8 +20,8 @@ import type { MarkKind } from "./core/transcript";
 import type { TranscriptSegment } from "./core/audio/pipeline";
 import { recordingTimeInsert } from "./core/typed-note";
 import { addLectureLink, addTodos, courseNotePath, planCourseLinkRepairs, formatTimestamp, renamedAttachment, sectionBody, ensureTodoSection, retargetLinks, extractTodos, replaceAttachmentRefs, renameAttachmentRefs, refersToAttachment, SECTION_MY_NOTES, dateHeading, detectDate, lectureNotePath, migrateCourseIndex, oneLineSummary, renderLectureNote, safeFileName, SECTION_SLIDES, SECTION_SUMMARY, setLectureLinkSummary, SECTION_TRANSCRIPT, stripFrontmatter, toISODate, type NoteKind } from "./core/notes";
-import { ImportModal, importNotesAsLecture, listImportableNotes } from "./import";
-import { groupEntriesByDate, splitEntries } from "./core/split";
+import { ImportModal, importNotesAsLecture, listImportableNotes, type ImportResult } from "./import";
+import { dateOfNote, groupEntriesByDate, splitEntries } from "./core/split";
 import { SplitModal, type SplitChoice } from "./split-modal";
 import { SlideMatcher } from "./slide-matcher";
 import { OllamaClient, type ChatClient } from "./core/ollama";
@@ -71,6 +71,11 @@ import { LectureCompanionSettingTab } from "./settings-tab";
 import { VaultIO, type NoteTarget } from "./vault";
 import { LectureView, VIEW_TYPE } from "./view";
 import { registerRecordingStatus } from "./status-bar";
+
+/** The day a note was written. A copied or unzipped file was created just now, but last changed before that. */
+function dayOfFile(file: TFile): string {
+	return toISODate(new Date(Math.min(file.stat.ctime, file.stat.mtime)));
+}
 
 export default class LectureCompanionPlugin extends Plugin {
 	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS };
@@ -185,6 +190,8 @@ export default class LectureCompanionPlugin extends Plugin {
 			() => this.serverConfigSync(),
 			(state) => this.serverListeners.forEach((l) => l(state)),
 		);
+		// Obsidian does not unload its plugins when it quits, and macOS and Linux do not end a program with the one that started it.
+		this.registerEvent(this.app.workspace.on("quit", () => this.server.dispose()));
 		this.canvasClient = new CanvasClient(
 			() => this.settings.canvasUrl,
 			() => this.settings.canvasToken,
@@ -266,7 +273,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (s !== "recording" && s !== "paused") return false;
 				if (!checking) {
 					this.session.stop().then(
-						(target) => target && new Notice(t("notice.lectureWritten", { path: target.path })),
+						(target) => target && noteWritten(this, t("notice.lectureWritten", { path: target.path }), target.path),
 						(err: Error) => this.sayEnded(err, t("notice.stopFailed", { reason: reasonOf(err) })),
 					);
 				}
@@ -930,7 +937,41 @@ export default class LectureCompanionPlugin extends Plugin {
 	// ----------------------------------------------------------------- settings
 
 	async loadSettings(): Promise<void> {
-		this.settings = migrateSettings((await this.loadData()) as Partial<LectureCompanionSettings> | null);
+		const saved = (await this.loadData()) as Partial<LectureCompanionSettings> | null | undefined;
+		// null: there is no data.json yet. undefined: there is one, and Obsidian cannot read it.
+		if (saved === undefined) await this.keepDamagedSettings();
+		this.settings = migrateSettings(saved);
+	}
+
+	/** The defaults are about to be saved over a data.json that cannot be read: a copy stays beside it, and the student is told. */
+	private async keepDamagedSettings(): Promise<void> {
+		const dir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+		const copy = `${dir}/data damaged ${backupStamp()}.json`;
+		try {
+			await this.app.vault.adapter.write(copy, await this.app.vault.adapter.read(`${dir}/data.json`));
+			new Notice(t("notice.settingsDamaged", { path: copy }), 0);
+		} catch (err) {
+			new Notice(t("notice.settingsLost", { reason: reasonOf(err) }), 0);
+		}
+	}
+
+	/** Obsidian: data.json was changed by something else, such as a sync tool that brings the settings of another computer. */
+	async onExternalSettingsChange(): Promise<void> {
+		// A lecture in progress keeps the settings it began with: the other computer's model may not be here.
+		if (this.session.isBusy) {
+			const stop = this.session.subscribe(() => {
+				if (this.session.isBusy) return;
+				stop();
+				void this.onExternalSettingsChange();
+			});
+			return;
+		}
+		const saved = (await this.loadData()) as Partial<LectureCompanionSettings> | null | undefined;
+		// Half written: what is known here stays. (The same object, since dialogs and the settings tab hold it.)
+		if (!saved || this.unloaded) return;
+		Object.assign(this.settings, migrateSettings(saved));
+		this.applyHiddenCourses();
+		this.refreshViews();
 	}
 
 	async saveSettings(): Promise<void> {
@@ -1732,8 +1773,21 @@ export default class LectureCompanionPlugin extends Plugin {
 
 	// -------------------------------------------------------------------- notes
 
+	/**
+	 * The course as its folder has it: "biology" is "Biology" when that is the folder there is. Windows
+	 * and macOS see one folder in the two, Obsidian does not: nothing could be written into the second.
+	 */
+	courseNamed(typed: string): string {
+		const name = typed.trim();
+		const file = safeFileName(name);
+		const folders = this.vault.coursesInFolder(this.folderFor(name));
+		const folder = !name || folders.includes(file) ? undefined : folders.find((f) => f.toLowerCase() === file.toLowerCase());
+		return folder ? this.courseInFolder(folder) : name;
+	}
+
 	/** Where a lecture goes. `ofSite`: slides that the course site has for this course, which can come long before its first lecture. */
-	noteTargetFor(course: string, date: string, ofSite = false): NoteTarget {
+	noteTargetFor(typed: string, date: string, ofSite = false): NoteTarget {
+		const course = this.courseNamed(typed);
 		const s = this.settings;
 		if (s.noteMode === "per-course-section") {
 			return { path: this.noteSetFor(course, date, ofSite) ?? courseNotePath(this.folderFor(course), course), parentHeading: dateHeading(s.dateHeading, date) };
@@ -1742,7 +1796,8 @@ export default class LectureCompanionPlugin extends Plugin {
 	}
 
 	/** Creates the lecture note skeleton (and the course note link) when missing. `course` is the vault name (alias); `ofSite` as in {@link noteTargetFor}. */
-	async ensureLectureNote(course: string, date: string, ofSite = false): Promise<NoteTarget> {
+	async ensureLectureNote(typed: string, date: string, ofSite = false): Promise<NoteTarget> {
+		const course = this.courseNamed(typed);
 		const target = this.noteTargetFor(course, date, ofSite);
 		// Course notes carry no H1 either: the file name is the title.
 		if (target.parentHeading) {
@@ -1755,7 +1810,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	}
 
 	/** Makes sure the course note (`Courses/<course>.md`) lists this lecture under `## Lectures` → `### <date>` (`## Meetings` for a meeting series). Idempotent. */
-	async ensureCourseLink(course: string, date: string, lecturePath: string, summary?: string): Promise<void> {
+	async ensureCourseLink(course: string, date: string, lecturePath: string, summary?: string, before = ""): Promise<void> {
 		const meeting = this.isMeeting(course);
 		const coursePath = courseNotePath(this.folderFor(course), course);
 		const link = `[[${lecturePath.replace(/\.md$/, "")}|${date} ${meeting ? "meeting" : "lecture"}]]`;
@@ -1764,18 +1819,18 @@ export default class LectureCompanionPlugin extends Plugin {
 		const f = this.vault.file(coursePath) ?? (await this.vault.write(coursePath, ""));
 		await this.app.vault.process(f, (md) => {
 			const out = ensureTodoSection(addLectureLink(md, date, link, meeting ? "## Meetings" : "## Lectures"));
-			return sentence ? setLectureLinkSummary(out, link, sentence) : out;
+			return sentence ? setLectureLinkSummary(out, link, sentence, oneLineSummary(before)) : out;
 		});
 	}
 
 	/** Moves task lines into the course note's `## TODO` section. Returns how many were added. */
-	async addCourseTodos(course: string, todos: string[]): Promise<number> {
+	async addCourseTodos(course: string, todos: string[], again = false): Promise<number> {
 		if (todos.length === 0) return 0;
 		const coursePath = courseNotePath(this.folderFor(course), course);
 		const f = this.vault.file(coursePath) ?? (await this.vault.write(coursePath, ""));
 		let added = 0;
 		await this.app.vault.process(f, (md) => {
-			const out = addTodos(md, todos);
+			const out = addTodos(md, todos, again);
 			added = (out.match(/^- \[[ xX]\]/gm)?.length ?? 0) - (md.match(/^- \[[ xX]\]/gm)?.length ?? 0);
 			return out;
 		});
@@ -1827,7 +1882,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			return;
 		}
 		await this.vault.writeSection(target, SECTION_MY_NOTES, remaining, "replace");
-		const added = await this.addCourseTodos(course, todos);
+		const added = await this.addCourseTodos(course, todos, true);
 		new Notice(`${todos.length} task${todos.length === 1 ? "" : "s"} moved to ${courseNotePath(this.folderFor(course), course)} (${added} new).`);
 	}
 
@@ -1836,26 +1891,36 @@ export default class LectureCompanionPlugin extends Plugin {
 		const coursePath = courseNotePath(this.folderFor(course), course);
 		const existing = this.vault.file(coursePath);
 		if (existing && !this.isMeeting(course)) await this.app.vault.process(existing, (md) => migrateCourseIndex(md));
-		const paths = this.vault.lectureNotePaths(this.folderFor(course), course).filter((p) => /\/\d{4}-\d{2}-\d{2}\.md$/.test(p)).sort();
+		const paths = this.vault.lectureNotePaths(this.folderFor(course), course).filter((p) => this.dayOf(p)).sort();
 		for (const p of paths) {
-			const date = /(\d{4}-\d{2}-\d{2})\.md$/.exec(p)?.[1];
-			if (!date) continue;
+			const date = this.dayOf(p);
 			const summary = (await this.vault.readSection({ path: p }, SECTION_SUMMARY)) ?? "";
 			await this.ensureCourseLink(course, date, p, summary);
 		}
 		return paths.length;
 	}
 
+	/** The day of a lecture's own note (see `lectureDay`); "" for any other note. */
+	private dayOf(path: string): string {
+		const file = this.vault.file(path);
+		return file ? lectureDay(this.app, file) : "";
+	}
+
+	/** Where the sections of the lecture in this note are: a lecture's own note is used as it is, whatever it is called. */
 	targetForExistingNote(path: string): NoteTarget {
-		// A per-course note gets today's date section; a per-lecture note is used as-is.
-		// One that was given another name is known by its sections.
 		const file = this.vault.file(path);
 		const headings = (file && this.app.metadataCache.getFileCache(file)?.headings) ?? [];
-		const isLecture = /\/\d{4}-\d{2}-\d{2}\.md$/.test(path) || [SECTION_SUMMARY, SECTION_TRANSCRIPT].every((s) => headings.some((h) => h.level === 2 && h.heading === s));
-		if (this.settings.noteMode === "per-course-section" || !isLecture) {
-			return { path, parentHeading: dateHeading(this.settings.dateHeading, toISODate()) };
-		}
-		return { path };
+		// One whose properties are gone is known by its sections.
+		const hasSections = this.settings.noteMode === "per-lecture" && [SECTION_SUMMARY, SECTION_TRANSCRIPT].every((s) => headings.some((h) => h.level === 2 && h.heading === s));
+		if (this.dayOf(path) || hasSections) return { path };
+		// A note with a section for each lecture: the one the cursor is in, else today's, else the last.
+		const template = this.settings.dateHeading;
+		const today = dateHeading(template, toISODate());
+		const level = /^#+/.exec(today)?.[0].length ?? 2;
+		const days = headings.filter((h) => h.level === level && lectureDateOf(h.heading, template));
+		const cursor = this.app.workspace.getActiveFile()?.path === path ? (this.app.workspace.activeEditor?.editor?.getCursor().line ?? -1) : -1;
+		const day = days.filter((h) => h.position.start.line <= cursor).at(-1) ?? days.find((h) => lectureDateOf(h.heading, template) === toISODate()) ?? days.at(-1);
+		return { path, parentHeading: day ? `${"#".repeat(level)} ${day.heading}` : today };
 	}
 
 	// ------------------------------------------------------------------ 0.2.0
@@ -1872,7 +1937,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		names.push(...extraVocabulary(this.settings.vocabularyExtra, course));
 		const earlier = this.vault
 			.lectureNotePaths(this.folderFor(course), course)
-			.filter((p) => /\/\d{4}-\d{2}-\d{2}\.md$/.test(p) && p !== target.path)
+			.filter((p) => this.dayOf(p) && p !== target.path)
 			.sort()
 			.reverse();
 		let slideText = cleanTranscript((await this.vault.readSection(target, SECTION_SLIDES)) ?? "", false);
@@ -2030,8 +2095,12 @@ export default class LectureCompanionPlugin extends Plugin {
 				await this.llm().chat({ model: this.chatModel(), messages: buildReviewOverviewMessages(input, undefined, s.summaryLanguage), options: { num_ctx: s.numCtx, temperature: 0.3 }, keep_alive: "10m", think: false }),
 			).trim();
 		}
-		const path = reviewNotePath(`${normalizePath(this.folderFor(name))}/${safeFileName(name)}`, input.from, input.to);
-		await this.vault.write(path, buildReviewNote({ ...input, overview: text }));
+		const first = reviewNotePath(`${normalizePath(this.folderFor(name))}/${safeFileName(name)}`, input.from, input.to);
+		const note = buildReviewNote({ ...input, overview: text });
+		// One that is there may hold the student's answers: it stays, and the new one gets a number.
+		let path = first;
+		for (let n = 2; this.vault.file(path) && (await this.vault.read(path)) !== note; n++) path = first.replace(/\.md$/, ` ${n}.md`);
+		await this.vault.write(path, note);
 		return { path, lectures: lectures.length };
 	}
 
@@ -2185,8 +2254,8 @@ export default class LectureCompanionPlugin extends Plugin {
 	sayEnded(err: Error, failed: string): void {
 		const { onlySummaryMissing, target } = this.session;
 		if (!onlySummaryMissing || !target) new Notice(failed, 10_000);
-		else if (err.name === "AbortError") new Notice(t("notice.lectureWritten", { path: target.path }));
-		else new Notice(t("notice.writtenNoSummary", { path: target.path, reason: reasonOf(err) }), 15_000);
+		else if (err.name === "AbortError") noteWritten(this, t("notice.lectureWritten", { path: target.path }), target.path);
+		else noteWritten(this, t("notice.writtenNoSummary", { path: target.path, reason: reasonOf(err) }), target.path, 15_000);
 	}
 
 	/** Opens GitHub's new-issue page for a suggestion; the user writes and posts it, or not. */
@@ -2581,7 +2650,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			const result = await this.matcher.run({ canvasCourse, course, date, target, transcript: text, windowOnly: false, mode, replace: false, offerAutoAccept: true, ...(canWrite ? { canWrite } : {}), onStatus: (m) => notice.setMessage(m) });
 			notice.hide();
 			if (result.attached.length) new Notice(t("notice.slidesAttached", { list: result.attached.join(", ") }), 6000);
-			else if (!result.skipped && result.candidates === 0) new Notice(t("slides.noFiles", { site: this.lmsName() }), 6000);
+			else if (!result.skipped && result.candidates === 0) new Notice(t("slides.noFiles", { site: this.lmsName() }), 12_000);
 			for (const e of result.errors) new Notice(e, 8000);
 		} catch (err) {
 			notice.hide();
@@ -2601,9 +2670,14 @@ export default class LectureCompanionPlugin extends Plugin {
 			sourceName: file.basename,
 			sourcePath: selection ? undefined : file.path,
 			course: this.courseNames().find((c) => c === folderName) ?? "",
-			date: detectDate(file.basename, undefined, dayFirst()) ?? detectDate(md.slice(0, 400), undefined, dayFirst()) ?? toISODate(new Date(file.stat.ctime)),
+			date: detectDate(file.basename, undefined, dayFirst()) ?? dateOfNote(md, undefined, dayFirst()) ?? dayOfFile(file),
 			forceSplit,
 		});
+	}
+
+	/** Notes were imported and their summary was not written: said once, as after a recording. */
+	private sayNoSummary(result: ImportResult | undefined): void {
+		if (result?.noSummary) new Notice(t(result.waits ? "notice.summaryWaits" : "notice.writtenNoSummary", { path: result.target.path, reason: result.noSummary }), 15_000);
 	}
 
 	/** Shared by the open-note import and the panel's paste box. */
@@ -2629,6 +2703,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			const result = await importNotesAsLecture(this, { ...choice, text, sourcePath: opts.sourcePath });
 			notice.hide();
 			new Notice(t(result.created ? (result.summarized ? "import.createdSummary" : "import.created") : result.summarized ? "import.updatedSummary" : "import.updated", { path: result.target.path }), 8000);
+			this.sayNoSummary(result);
 			await this.vault.open(result.target.path);
 		} catch (err) {
 			notice.hide();
@@ -2639,13 +2714,15 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** Imports the entries of a split note, one lecture per date (same-day entries merged). */
 	private async importSplit(choice: SplitChoice): Promise<void> {
 		const groups = groupEntriesByDate(choice.entries);
+		let unsummarized: ImportResult | undefined;
 		const notice = new Notice(t("import.importing"), 0);
 		let done = 0;
 		const failures: string[] = [];
 		for (const g of groups) {
 			notice.setMessage(t("import.importingOne", { name: g.date, number: done + 1, total: groups.length }));
 			try {
-				await importNotesAsLecture(this, { course: choice.course, date: g.date, text: g.text, matchSlides: choice.matchSlides, summarize: choice.summarize, meeting: choice.meeting });
+				const result = await importNotesAsLecture(this, { course: choice.course, date: g.date, text: g.text, matchSlides: choice.matchSlides, summarize: choice.summarize, meeting: choice.meeting });
+				if (result.noSummary) unsummarized = result;
 				done++;
 			} catch (err) {
 				failures.push(`${g.date}: ${reasonOf(err)}`);
@@ -2654,6 +2731,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		notice.hide();
 		const imported = t(this.isMeeting(choice.course) ? "import.doneMeetings" : "import.doneLectures", { done, total: groups.length, path: `${this.folderFor(choice.course)}/${choice.course}` });
 		new Notice(failures.length ? `${imported} ${t("import.someFailed", { list: failures.join("; ") })}` : imported, 12_000);
+		this.sayNoSummary(unsummarized);
 	}
 
 	/** "Import all notes in this folder": every non-lecture note in the active note's folder, one course, dates from file names. */
@@ -2669,11 +2747,16 @@ export default class LectureCompanionPlugin extends Plugin {
 			new Notice("No importable notes here (notes that are already lectures are skipped).");
 			return;
 		}
+		let unsummarized: ImportResult | undefined;
 		const undated = notes.filter((n) => !n.date);
+		const perDay = new Map<string, number>();
+		for (const n of undated) perDay.set(dayOfFile(n.file), (perDay.get(dayOfFile(n.file)) ?? 0) + 1);
+		// Notes of one day become one lecture: said before, with the day, not found out afterwards.
+		const sameDay = [...perDay].filter(([, count]) => count > 1).map(([day, count]) => `${count} notes of ${day} become one lecture`);
 		const choice = await new ImportModal(
 			this.app,
 			this,
-			`Import ${notes.length} note${notes.length === 1 ? "" : "s"} from "${folder.name}"${undated.length ? ` (${undated.length} without a date in the name will use the file's creation date)` : ""}`,
+			`Import ${notes.length} note${notes.length === 1 ? "" : "s"} from "${folder.name}"${undated.length ? ` (${undated.length} without a date in the name will use the file's date${sameDay.length ? `: ${sameDay.join(", ")}` : ""})` : ""}`,
 			{ course: this.courseNames().find((c) => c === folder.name) ?? "", matchSlides: this.settings.slideMatching },
 			false,
 		).ask();
@@ -2682,11 +2765,12 @@ export default class LectureCompanionPlugin extends Plugin {
 		let done = 0;
 		const failures: string[] = [];
 		for (const n of notes) {
-			const date = n.date ?? toISODate(new Date(n.file.stat.ctime));
+			const date = n.date ?? dayOfFile(n.file);
 			notice.setMessage(`Importing ${n.file.basename} (${done + 1}/${notes.length})…`);
 			try {
 				const md = await this.app.vault.cachedRead(n.file);
-				await importNotesAsLecture(this, { ...choice, date, text: stripFrontmatter(md), sourcePath: n.file.path });
+				const result = await importNotesAsLecture(this, { ...choice, date, text: stripFrontmatter(md), sourcePath: n.file.path });
+				if (result.noSummary) unsummarized = result;
 				done++;
 			} catch (err) {
 				failures.push(`${n.file.basename}: ${(err as Error).message}`);
@@ -2694,6 +2778,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		}
 		notice.hide();
 		new Notice(`Imported ${done} of ${notes.length} notes into ${this.folderFor(choice.course)}/${choice.course}.${failures.length ? ` Failed: ${failures.join("; ")}` : ""}`, 12_000);
+		this.sayNoSummary(unsummarized);
 	}
 
 	/** "Choose slides for this lecture note": re-pick from the whole course and replace the Slides section. */
@@ -2726,7 +2811,9 @@ export default class LectureCompanionPlugin extends Plugin {
 			notice.hide();
 			if (result.skipped) return;
 			if (this.settings.alignSlides && result.attached.length) await this.alignSlidesInNote(target, false).catch(() => 0);
-			new Notice(result.attached.length ? t("slides.replaced", { list: result.attached.join(", "), command: t("cmd.summarize") }) : t("slides.cleared"), 8000);
+			if (result.attached.length) new Notice(t("slides.replaced", { list: result.attached.join(", "), command: t("cmd.summarize") }), 8000);
+			else if (result.candidates === 0) new Notice(t("slides.noFiles", { site: this.lmsName() }), 12_000);
+			else if (result.errors.length === 0) new Notice(t("slides.cleared"), 8000);
 			for (const e of result.errors) new Notice(e, 8000);
 		} catch (err) {
 			notice.hide();
@@ -2762,19 +2849,26 @@ export default class LectureCompanionPlugin extends Plugin {
 				notice.hide();
 				new Notice(describePull(results, t), 8000);
 			} else {
+				let refused = 0;
 				const attached: string[] = [];
 				const errors: string[] = [];
 				for (const canvasCourse of courses) {
 					const course = vaultCourseName(this.settings, canvasCourse);
 					notice.setMessage(t("slides.checking", { course }));
-					// Only create a lecture note when the window actually holds files.
-					const probe = await this.matcher.candidateCount(canvasCourse, date, true);
-					if (probe === 0) continue;
-					const target = await this.ensureLectureNote(course, date, true);
-					const transcript = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
-					const result = await this.matcher.run({ canvasCourse, course, date, target, transcript, windowOnly: true, mode: this.settings.slideMatching, replace: false, offerAutoAccept: true, onStatus: (m) => notice.setMessage(m) });
-					attached.push(...result.attached.map((n) => `${n} (${course})`));
-					errors.push(...result.errors);
+					try {
+						// Only create a lecture note when the window holds a deck that is wanted (`makeNote`).
+						const probe = await this.matcher.candidateCount(canvasCourse, date, true);
+						if (probe === 0) continue;
+						const target = this.noteTargetFor(course, date, true);
+						const transcript = (await this.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
+						const result = await this.matcher.run({ canvasCourse, course, date, target, transcript, windowOnly: true, mode: this.settings.slideMatching, replace: false, makeNote: () => this.ensureLectureNote(course, date, true), offerAutoAccept: true, onStatus: (m) => notice.setMessage(m) });
+						attached.push(...result.attached.map((n) => `${n} (${course})`));
+						errors.push(...result.errors);
+					} catch (err) {
+						// One course that refuses does not keep the others from their slides; all of them: the site does.
+						if (++refused === courses.length) throw err;
+						errors.push(`${course}: ${reasonOf(err)}`);
+					}
 				}
 				notice.hide();
 				new Notice(attached.length ? t("notice.slidesAttached", { list: attached.join(", ") }) : t("slides.noneNew"), 8000);

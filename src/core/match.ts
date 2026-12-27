@@ -41,12 +41,23 @@ const STOP = new Set(
 	),
 );
 
+/** Scripts that put no space between words: their text is read in pairs of characters. */
+const UNSPACED = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\u30fc\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}";
+const IS_UNSPACED = new RegExp(`^[${UNSPACED}]`, "u");
+const BETWEEN_WORDS = new RegExp(`([${UNSPACED}]+)|[^\\p{L}\\p{M}\\p{N}+#]+`, "u");
+
 export function tokenize(text: string): string[] {
+	// NFKC: a PDF often has accents apart from their letters, ligatures, and other forms of Arabic letters and Chinese characters.
 	return text
+		.normalize("NFKC")
 		.toLowerCase()
 		.replace(/\*\*\[[\d:]+\]\*\*/g, " ") // transcript timestamps
-		.split(/[^a-z0-9+#]+/)
-		.filter((w) => w.length >= 3 && !STOP.has(w) && !/^\d+$/.test(w));
+		.split(BETWEEN_WORDS)
+		.flatMap((w) => {
+			if (!w) return [];
+			if (IS_UNSPACED.test(w)) return Array.from({ length: Math.max(0, w.length - 1) }, (_, i) => w.slice(i, i + 2));
+			return w.length >= 3 && !STOP.has(w) && !/^\p{N}+$/u.test(w) ? [w] : [];
+		});
 }
 
 function termCounts(tokens: string[]): Map<string, number> {
@@ -125,6 +136,11 @@ export function slideLikeness(name: string, text: string, linkText = ""): number
 	return Math.max(-1, Math.min(1, score));
 }
 
+/** Below this, a deck shares no more than the course's common words with the lecture. */
+const WEAK_MATCH = 0.08;
+/** From here on a deck is about the lecture. */
+const CLEAR_MATCH = 0.2;
+
 export function rankSlides(transcript: string, candidates: SlideCandidate[], opts: RankOptions, tr: Translate = english): RankedSlide[] {
 	const sims = tfidfSimilarities(transcript, candidates.map((c) => c.text));
 	const previous = new Set(opts.previousNames.map((n) => n.toLowerCase()));
@@ -147,16 +163,18 @@ export function rankSlides(transcript: string, candidates: SlideCandidate[], opt
 
 	ranked.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
 	// A lecture almost always has exactly one deck: pre-select only the top candidate, and only
-	// when something recommends it (a text match, or deck-likeness when there is no transcript).
+	// when something recommends it (a text match, or deck-likeness when there is no transcript). A deck
+	// that hardly fits is more likely an earlier lecture's: this one's may not be on the site yet.
 	const best = ranked[0];
-	if (best && (hasTranscript ? best.similarity > 0 : best.slideLikeness > 0)) best.selected = true;
+	const enough = best && previous.has(best.name.toLowerCase()) ? CLEAR_MATCH : WEAK_MATCH;
+	if (best && (hasTranscript ? best.similarity >= enough : best.slideLikeness > 0)) best.selected = true;
 	return ranked;
 }
 
 /** True when the top candidate stands out enough to attach without asking (automatic mode). */
 export function isConfident(ranked: RankedSlide[]): boolean {
 	const [a, b] = ranked;
-	if (!a || a.similarity < 0.2 || !a.selected) return false;
+	if (!a || a.similarity < CLEAR_MATCH || !a.selected) return false;
 	if (!b) return true;
 	return a.score >= b.score * 1.5 || a.score - b.score >= 0.15;
 }

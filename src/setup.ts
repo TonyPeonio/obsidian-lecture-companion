@@ -53,7 +53,7 @@ export class SetupModal extends Modal {
 		this.modalEl.addClass("lc-setup-modal");
 		this.titleEl.setText(t("setup.title"));
 		const c = this.contentEl;
-		c.createEl("p", { cls: "setting-item-description", text: t("setup.intro") });
+		c.createEl("p", { cls: "setting-item-description", text: `${t("setup.intro")} ${t("setup.where", { folder: this.plugin.settings.courseFolder })}` });
 		this.askLanguage(c);
 		const sample = c.createDiv({ cls: "lc-setup-sample" });
 		const sampleText = sample.createDiv();

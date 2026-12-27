@@ -6,7 +6,7 @@
 import { said } from "../i18n-en";
 import { header, type HttpRequest } from "./http";
 import type { CanvasFile, ListFilesOptions } from "./canvas";
-import { isSlideFile, type CourseFilesProvider, type LmsCourse, type LmsFile } from "./lms";
+import { isSlideFile, siteAddress, type CourseFilesProvider, type LmsCourse, type LmsFile } from "./lms";
 
 export class MoodleError extends Error {
 	constructor(
@@ -34,8 +34,9 @@ export class MoodleClient implements CourseFilesProvider {
 		private http: HttpRequest,
 	) {}
 
+	/** Without the page the browser was on (`/my/`, `/my/courses.php`, `/course/view.php?id=12`); a folder (`/moodle`) is part of a site's address. */
 	get baseUrl(): string {
-		return this.getBaseUrl().trim().replace(/\/+$/, "");
+		return siteAddress(this.getBaseUrl()).replace(/([^/])\/(?:my(?:\/\w+\.php)?|(?:(?:login|course|user|mod|message|calendar|grade|admin)\/.*)?\w+\.php)$/i, "$1");
 	}
 
 	get configured(): boolean {
@@ -53,6 +54,7 @@ export class MoodleClient implements CourseFilesProvider {
 		} catch (err) {
 			throw said((m) => new MoodleError(m), "err.siteUnreachable", { site: "Moodle", url: this.baseUrl, why: (err as Error).message });
 		}
+		if (res.status === 404) throw said((m) => new MoodleError(m, res.status), "err.moodleNotJson", { answer: "HTTP 404" });
 		if (res.status >= 400) throw said((m) => new MoodleError(m, res.status), "err.siteHttp", { site: "Moodle", status: res.status, detail: "" });
 		let json: unknown;
 		try {

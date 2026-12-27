@@ -24,6 +24,8 @@ interface CacheEntry {
 	updatedAt: string;
 	name: string;
 	text: string;
+	/** It was downloaded, and there is no text to be read in it (a password, damage, not a PDF or .pptx). */
+	noText?: true;
 }
 
 interface SlideCache {
@@ -52,6 +54,8 @@ export interface MatchRequest {
 	 * For lectures finished in the background, long after the class, when a dialog would come out of nowhere.
 	 */
 	noPicker?: boolean;
+	/** Makes the note when it is not there yet; called when there is a deck to put into it. */
+	makeNote?(): Promise<unknown>;
 	/** Asked before anything is downloaded or written; false ends the run with nothing attached. */
 	canWrite?(): boolean;
 	onStatus?(message: string): void;
@@ -105,7 +109,11 @@ export class SlideMatcher {
 			}
 			chosen = picked;
 		}
-		if (chosen.length === 0) return result;
+		if (chosen.length === 0) {
+			// None ticked in the list that replaces the section: this lecture has no slides.
+			if (req.replace) await this.plugin.vault.writeSection(req.target, SECTION_SLIDES, "_No slides yet._", "replace");
+			return result;
+		}
 		if (req.canWrite && !req.canWrite()) {
 			result.skipped = true;
 			return result;
@@ -117,10 +125,11 @@ export class SlideMatcher {
 			const file = files.get(r.id);
 			if (!file) continue;
 			const safeName = safeFileName(file.displayName || file.filename);
-			if (existing.includes(`[[${safeName}`) || existing.includes(`[[${safeName.replace(/\.pptx$/i, ".pdf")}`)) continue;
+			if (existing.includes(`[[${safeName}`) || existing.includes(`[[${safeName.replace(/\.pptx$/i, ".pdf")}`) || existing.includes(`|${file.displayName}]]`)) continue;
 			req.onStatus?.(t("slides.downloading", { file: file.displayName }));
 			try {
 				const { bytes } = await this.plugin.lms().download(file);
+				await req.makeNote?.();
 				const saved = await this.plugin.saveDeck(bytes, safeName, req.target.path);
 				if (saved.note) result.errors.push(`${file.displayName}: ${saved.note}`);
 				attachments.push({
@@ -136,8 +145,9 @@ export class SlideMatcher {
 		}
 		// The decks took a while to download: the note may be gone, or the plugin unloaded, by now.
 		if (req.canWrite && !req.canWrite()) return result;
-		if (attachments.length > 0 || req.replace) {
-			await this.plugin.vault.writeSection(req.target, SECTION_SLIDES, attachments.length ? slidesToMarkdown(attachments) : "_No slides yet._", req.replace ? "replace" : "append");
+		// Nothing could be downloaded: what the section holds stays.
+		if (attachments.length > 0) {
+			await this.plugin.vault.writeSection(req.target, SECTION_SLIDES, slidesToMarkdown(attachments), req.replace ? "replace" : "append");
 		}
 		return result;
 	}
@@ -161,20 +171,34 @@ export class SlideMatcher {
 		const files = new Map<number, CanvasFile>();
 		const candidates: SlideCandidate[] = [];
 		let dirty = false;
+		// Canvas keys are bare ids (caches from before 0.3.0 stay valid); other sites get a prefix.
+		const kind = this.plugin.lms().kind;
+		const keyOf = (file: CanvasFile): string => (kind === "canvas" ? String(file.id) : `${kind}:${file.id}`);
+		// Empty without that mark: from a version that kept a deck it could not download as one without text.
+		const known = (file: CanvasFile): string | undefined => {
+			const hit = cache.entries[keyOf(file)];
+			return hit && hit.updatedAt === file.updatedAt && (hit.text || hit.noText) ? hit.text : undefined;
+		};
+		const count = list.filter((file) => known(file) === undefined).length;
+		let n = 0;
 		for (const file of list) {
 			files.set(file.id, file);
-			// Canvas keys are bare ids (caches from before 0.3.0 stay valid); other sites get a prefix.
-			const kind = this.plugin.lms().kind;
-			const key = kind === "canvas" ? String(file.id) : `${kind}:${file.id}`;
-			const hit = cache.entries[key];
-			let text: string;
-			if (hit && hit.updatedAt === file.updatedAt) {
-				text = hit.text;
-			} else {
-				req.onStatus?.(t("slides.reading", { file: file.displayName }));
-				text = await this.extract(file);
-				cache.entries[key] = { updatedAt: file.updatedAt, name: file.displayName, text };
-				dirty = true;
+			let text = known(file);
+			if (text === undefined) {
+				n++;
+				req.onStatus?.(t("slides.reading", { file: file.displayName, n, count }));
+				const read = await this.extract(file);
+				text = read ?? "";
+				// Not downloaded (no connection, or not open to students yet): tried again at the next match.
+				if (read !== null) {
+					cache.entries[keyOf(file)] = { updatedAt: file.updatedAt, name: file.displayName, text, ...(text ? {} : { noText: true as const }) };
+					dirty = true;
+				}
+				// The first reading of a course takes minutes: what was read is not lost when Obsidian is closed.
+				if (dirty && n % 10 === 0) {
+					await this.saveCache(cache);
+					dirty = false;
+				}
 			}
 			candidates.push({ id: file.id, name: file.displayName, text, moduleName: file.moduleName, linkText: file.linkText, updatedAt: file.updatedAt });
 		}
@@ -182,14 +206,18 @@ export class SlideMatcher {
 		return { candidates, files };
 	}
 
-	private async extract(file: CanvasFile): Promise<string> {
+	/** A deck's text, "" when it has none that can be read; null when it could not be downloaded. */
+	private async extract(file: CanvasFile): Promise<string | null> {
 		if (slideKind(file.displayName, file.contentType) === "other") return "";
+		let downloaded = false;
 		try {
 			const { bytes, contentType } = await this.plugin.lms().download(file);
+			downloaded = true;
 			return (await extractSlideText(file.displayName, bytes, { loadPdfJs: () => loadPdfJs() as Promise<PdfJsLike> }, contentType)) ?? "";
 		} catch (err) {
-			new Notice(t("slides.notRead", { file: file.displayName, reason: reasonOf(err) }), 6000);
-			return "";
+			// Not open to students yet: nothing they can do about it, and it is tried again at every lecture.
+			if (!file.locked) new Notice(t("slides.notRead", { file: file.displayName, reason: reasonOf(err) }), 6000);
+			return downloaded ? "" : null;
 		}
 	}
 

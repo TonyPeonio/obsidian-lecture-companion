@@ -1,7 +1,7 @@
 // One lecture: microphone → chunker → whisper pipeline → note, then an optional summary.
 // Owned by the plugin so the sidebar view can close and reopen without losing the session.
 
-import { LcNotice as Notice, logError } from "./report-modal";
+import { LcNotice as Notice, logError, noteWritten } from "./report-modal";
 import { Chunker } from "./core/audio/chunker";
 import { TranscriptionPipeline, type PipelineProgress, type TranscriptSegment } from "./core/audio/pipeline";
 import { flashcardsOfNote } from "./core/anki";
@@ -144,6 +144,8 @@ export class LectureSession {
 	private run = 0;
 	/** When the last stretch began to be transcribed (Stop, or a file), and from where. */
 	private endingSince: { at: number; sec: number } | null = null;
+	/** Ends the transcription of a file at once; set while one runs (see `stopFile`). */
+	private endFile?: () => void;
 	private stopping = false;
 	/** Given when the next recording begins while this lecture is still being finished: the rest goes on the waiting list. */
 	private leaving = new AbortController();
@@ -403,7 +405,7 @@ export class LectureSession {
 
 	async start(course: string, date = toISODate()): Promise<void> {
 		if (!this.canRecord) throw new Error(t("err.sessionRunning"));
-		const name = course.trim();
+		const name = this.plugin.courseNamed(course);
 		if (!name) throw new Error(t("err.chooseCourse"));
 		if (this.isBusy || this.working) {
 			await this.giveWay();
@@ -667,7 +669,7 @@ export class LectureSession {
 		new Notice(notice, 0);
 		try {
 			const target = await this.stop();
-			if (target) new Notice(t("notice.lectureWritten", { path: target.path }));
+			if (target) noteWritten(this.plugin, t("notice.lectureWritten", { path: target.path }), target.path);
 		} catch (err) {
 			new Notice(t("notice.autoStopFailed", { reason: reasonOf(err) }), 10_000);
 		}
@@ -981,7 +983,7 @@ export class LectureSession {
 		// Unloaded while the file was being decoded (a long phone recording from the inbox): nothing is
 		// started, Whisper is not started again, and no note is written by a plugin that is gone.
 		if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is transcribed.");
-		const name = course.trim();
+		const name = this.plugin.courseNamed(course);
 		if (!name) throw new Error(t("err.chooseCourse"));
 		const picked = original && "bytes" in original ? original : undefined;
 		const ended = this.begin();
@@ -1012,6 +1014,7 @@ export class LectureSession {
 			// The recording inbox: a run of this file that was cut off may have left part of its
 			// transcript; it says what to start from, and keeps that until this run has ended well.
 			if (original && "moveTo" in original && original.prior) this.priorTranscript = original.prior(this.priorTranscript, this.target);
+			const before = this.priorTranscript;
 			// A recording that is in this note already: what was heard in it before makes way, what the student set and typed stays.
 			if (picked?.again) {
 				const { rest, marks } = withoutRecording(this.priorTranscript, picked.again.link);
@@ -1048,8 +1051,21 @@ export class LectureSession {
 			this.plugin.waiting?.interrupt();
 			this.plugin.waiting?.nudge();
 			this.flushTimer = window.setInterval(() => void this.flushPartial(), 60_000);
-			await this.pipeline.drain();
+			const end = new Promise<boolean>((resolve) => (this.endFile = () => resolve(true)));
+			this.emit();
+			const stopped = await Promise.race([this.pipeline.drain().then(() => false), end]);
+			this.endFile = undefined;
 			this.clearTimers();
+			if (stopped) {
+				// The wrong file, course or day: the note gets back the transcript it had, and the file stays where it was.
+				await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, before || "_No transcript yet._", "replace");
+				if (picked && !picked.again && this.audioPath) await this.plugin.vault.removeFile(this.audioPath).catch(() => undefined);
+				this.closeJournal();
+				this.status = "done";
+				this.reset();
+				this.plugin.waiting?.nudge();
+				return undefined;
+			}
 			// A file that is in the vault already (the recording inbox) is moved, not copied: `moveTo`
 			// answers where the recording is now, or null when there is none to embed.
 			if (original && "moveTo" in original) this.audioPath = (await original.moveTo(await this.attachmentFor(original.name, this.target))) ?? undefined;
@@ -1080,7 +1096,7 @@ export class LectureSession {
 	 */
 	async importTranscript(course: string, date: string, segments: TranscriptSegment[], onWritten?: (target: NoteTarget) => Promise<void>): Promise<NoteTarget | undefined> {
 		if (this.isBusy) throw new Error(t("err.sessionRunning"));
-		const name = course.trim();
+		const name = this.plugin.courseNamed(course);
 		if (!name) throw new Error(t("err.chooseCourse"));
 		if (segments.length === 0) throw new Error(t("err.captionsEmpty"));
 		const ended = this.begin();
@@ -1402,6 +1418,7 @@ export class LectureSession {
 		if (deadlines && owedBefore !== undefined) summaryBefore = owedBefore;
 		await allowWrite();
 		if (background) await this.keepWordsUnderPlaceholder(target);
+		const replaced = (await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "";
 		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text, "replace");
 		// From here until the deadlines are in the course note, this summary's bullets are owed: the
 		// list's work can be stopped at each of the questions below (the user records into this note,
@@ -1411,10 +1428,10 @@ export class LectureSession {
 		if (deadlines) this.deadlinesOwed.set(owedKey, summaryBefore);
 		else this.deadlinesOwed.delete(owedKey);
 		// The course note lists each day with a one-sentence summary next to its link.
-		const noteDate = /(\d{4}-\d{2}-\d{2})\.md$/.exec(target.path)?.[1];
+		const noteDate = /(\d{4}-\d{2}-\d{2})[^/]*\.md$/.exec(target.path)?.[1];
 		if (text && !target.parentHeading && noteDate) {
 			await allowWrite();
-			await this.plugin.ensureCourseLink(series, noteDate, target.path, text).catch((err: Error) => new Notice(t("notice.courseNoteFailed", { reason: reasonOf(err) }), 6000));
+			await this.plugin.ensureCourseLink(series, noteDate, target.path, text, replaced).catch((err: Error) => new Notice(t("notice.courseNoteFailed", { reason: reasonOf(err) }), 6000));
 		}
 		// A meeting's action items also go to the series note's TODO list (already-listed ones are skipped).
 		if (kind === "meeting" && text) {
@@ -1459,6 +1476,20 @@ export class LectureSession {
 		const own = lines.filter((l) => !isSummaryPlaceholder(l));
 		const words = own.join("\n").trim();
 		if (own.length < lines.length && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
+	}
+
+	/** Whether a file is being transcribed that can be stopped. */
+	get canStopFile(): boolean {
+		return this.status === "transcribing" && this.endFile !== undefined && !this.leaving.signal.aborted;
+	}
+
+	/** The student has chosen the wrong file, course or day: its transcription ends, and nothing of it stays in the note. */
+	stopFile(): void {
+		if (!this.canStopFile) return;
+		this.endFile?.();
+		// What is waiting is not sent, and the answer to the request in flight is not used.
+		this.pipeline?.abandon();
+		this.segments.length = 0;
 	}
 
 	cancelSummary(): void {

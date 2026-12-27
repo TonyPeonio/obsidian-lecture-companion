@@ -4,10 +4,12 @@ import { parseSlideMatching, type SlideMatching } from "./settings";
 
 import { type App, Modal, TFile, TFolder } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
-import { dayComesFirst, detectDate, extractTodos, isLectureNote, renderLectureNote, SECTION_MY_NOTES, SECTION_SLIDES, stripFrontmatter, toISODate } from "./core/notes";
+import { serviceNotReady } from "./core/service-errors";
+import { dayComesFirst, detectDate, extractTodos, isLectureNote, renderLectureNote, SECTION_MY_NOTES, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, stripFrontmatter, toISODate } from "./core/notes";
 import { isAbortError } from "./core/abort";
 import type LectureCompanionPlugin from "./main";
-import { dayFirst, t } from "./i18n";
+import { dateOfNote } from "./core/split";
+import { dayFirst, reasonOf, t } from "./i18n";
 import { cleanTranscript } from "./session";
 import type { NoteTarget } from "./vault";
 
@@ -29,6 +31,10 @@ export interface ImportResult {
 	created: boolean;
 	slides: boolean;
 	summarized: boolean;
+	/** Why there is no summary although one was asked for: the note is written all the same. */
+	noSummary?: string;
+	/** The chat model was not there: the waiting list writes the summary when there is one. */
+	waits: boolean;
 	/** Tasks moved to the course TODO list. */
 	todos: number;
 }
@@ -44,8 +50,16 @@ export async function importNotesAsLecture(plugin: LectureCompanionPlugin, opts:
 	}
 }
 
+/** Adds the text under My notes, unless it stands in the note already (the same notes imported a second time). */
+async function addNotes(plugin: LectureCompanionPlugin, target: NoteTarget, notes: string): Promise<void> {
+	// The whole note for a lecture of its own: headings in the notes end the section "My notes" early.
+	const there = target.parentHeading ? ((await plugin.vault.readSection(target, SECTION_MY_NOTES)) ?? "") : await plugin.vault.read(target.path);
+	if (`\n\n${there.trim()}\n\n`.includes(`\n\n${notes}\n\n`)) return;
+	await plugin.vault.writeSection(target, SECTION_MY_NOTES, notes, "append");
+}
+
 async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions): Promise<ImportResult> {
-	const course = opts.course.trim();
+	const course = plugin.courseNamed(opts.course);
 	if (!course) throw new Error(t("err.chooseCourse"));
 	// Task lines go to the course note's TODO list instead of staying in the day's notes.
 	const { remaining, todos } = extractTodos(opts.text.trim());
@@ -65,21 +79,33 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 			const existing = await plugin.vault.read(target.path);
 			if (!isLectureNote(existing)) {
 				const split = extractTodos(stripFrontmatter(existing));
-				todos.push(...split.todos);
-				await plugin.vault.write(target.path, renderLectureNote({ course, date: opts.date, myNotes: split.remaining, kind }));
+				todos.splice(0, todos.length, ...split.todos);
+				const layout = renderLectureNote({ course, date: opts.date, myNotes: split.remaining, kind });
+				const own = /^---\n[\s\S]*?\n---\n/.exec(existing)?.[0];
+				await plugin.vault.write(target.path, own ? `${own}${stripFrontmatter(layout)}` : layout);
+				const file = own ? plugin.vault.file(target.path) : null;
+				// The note's own properties stay, and the lecture's come to them. Properties that Obsidian cannot read are left as they are.
+				if (file) {
+					await plugin.app.fileManager
+						.processFrontMatter(file, (fm: Record<string, unknown>) => {
+							const tags = Array.isArray(fm.tags) ? (fm.tags as unknown[]).map(String) : typeof fm.tags === "string" ? fm.tags.split(/[,\s]+/).filter(Boolean) : [];
+							Object.assign(fm, { course, date: opts.date, tags: [...new Set([...tags, kind])] });
+						})
+						.catch(() => undefined);
+				}
 				created = true;
 			}
 		} else {
 			created = await plugin.vault.createIfMissing(target.path, renderLectureNote({ course, date: opts.date, myNotes: notes, kind }));
-			if (!created) await plugin.vault.writeSection(target, SECTION_MY_NOTES, notes, "append");
+			if (!created) await addNotes(plugin, target, notes);
 		}
 		await plugin.ensureCourseLink(course, opts.date, target.path);
 	} else {
 		await plugin.ensureLectureNote(course, opts.date);
-		await plugin.vault.writeSection(target, SECTION_MY_NOTES, notes, "append");
+		await addNotes(plugin, target, notes);
 	}
 
-	const todosAdded = await plugin.addCourseTodos(course, todos);
+	const todosAdded = await plugin.addCourseTodos(course, todos, true);
 
 	let slides = false;
 	if (opts.matchSlides !== "off" && plugin.lms().configured && kind === "lecture") {
@@ -93,20 +119,37 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 	}
 
 	let summarized = false;
+	let noSummary: string | undefined;
+	let waits = false;
 	// A transcription or summary started while the import ran (the modal and the slide picker wait for
 	// the user): the session refuses a second summary then. The note and its slides are written; only
 	// the summary is left for later, and the import does not end as failed over it.
 	if (opts.summarize && plugin.session.isBusy) new Notice(t("notice.importNoSummary", { path: target.path }), 12_000);
-	else if (opts.summarize) {
+	// A recorded lecture is summarized from its transcript, so these notes would not be in a new summary:
+	// the one that is there, perhaps corrected by hand, stays.
+	else if (opts.summarize && (created || !(await holds(plugin, target, SECTION_TRANSCRIPT)) || !(await holds(plugin, target, SECTION_SUMMARY)))) {
 		try {
 			await plugin.session.summarize(target, { course, date: opts.date });
 			summarized = true;
 		} catch (err) {
-			// Cancelled, or it gave way to a recording: the notes are imported all the same.
-			if (!isAbortError(err)) throw err;
+			// Cancelled, or it gave way to a recording: the notes are imported all the same. And any other
+			// error is one of the summary, not of the import.
+			if (!isAbortError(err)) {
+				noSummary = reasonOf(err);
+				// No chat model yet: as after a recording, the waiting list writes the summary once there is one.
+				if (plugin.waiting && serviceNotReady(err) === "chat") {
+					plugin.waiting.add({ ...target, course, date: opts.date, owed: { transcript: false, slides: false, summary: true } });
+					waits = true;
+				}
+			}
 		}
 	}
-	return { target, created, slides, summarized, todos: todosAdded };
+	return { target, created, slides, summarized, ...(noSummary === undefined ? {} : { noSummary }), waits, todos: todosAdded };
+}
+
+/** Whether a section has more in it than a placeholder. */
+async function holds(plugin: LectureCompanionPlugin, target: NoteTarget, heading: string): Promise<boolean> {
+	return cleanTranscript((await plugin.vault.readSection(target, heading)) ?? "", false) !== "";
 }
 
 /** Notes in a folder that are not lecture notes yet, with the date each file name implies. */
@@ -121,7 +164,7 @@ export async function listImportableNotes(plugin: LectureCompanionPlugin, folder
 		const md = await plugin.app.vault.cachedRead(child);
 		if (isLectureNote(md)) continue;
 		if (!stripFrontmatter(md).trim()) continue;
-		const date = detectDate(child.basename, undefined, dayIsFirst) ?? detectDate(md.slice(0, 400), undefined, dayIsFirst) ?? null;
+		const date = detectDate(child.basename, undefined, dayIsFirst) ?? dateOfNote(md, undefined, dayIsFirst);
 		out.push({ file: child, date });
 	}
 	return out.sort((a, b) => a.file.basename.localeCompare(b.file.basename));

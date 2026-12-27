@@ -40,6 +40,18 @@ export class LcNotice extends Notice {
 	}
 }
 
+/** "Lecture note written: …", with a link that opens the note. */
+export function noteWritten(plugin: Pick<LectureCompanionPlugin, "vault">, text: string, path: string, duration = 10_000): void {
+	const notice = new LcNotice(text, duration);
+	const link = notice.messageEl.createEl("a", { text: t("panel.openNote"), cls: "lc-report-link", attr: { href: "#" } });
+	link.addEventListener("click", (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		notice.hide();
+		void plugin.vault.open(path);
+	});
+}
+
 /** Settings that help diagnose a problem; the Canvas/Moodle token and API keys are never included. */
 export function diagnosticSettings(plugin: Pick<LectureCompanionPlugin, "settings">): Record<string, unknown> {
 	const s = plugin.settings;

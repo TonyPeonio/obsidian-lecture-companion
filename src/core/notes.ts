@@ -104,7 +104,8 @@ export function detectDate(text: string, now: Date = new Date(), dayFirst = fals
 		if (valid(y, m, d)) return `${y}-${pad(m)}-${pad(d)}`;
 	}
 	const months = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
-	const named = /(?:(\d{1,2})(?:st|nd|rd|th)?\s+)?\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*(\d{1,2})?(?:st|nd|rd|th)?,?\s*(\d{4})?/i.exec(text);
+	// The month as a word of its own: "Decision", "Markov", "Separation" and "Marketing" are none.
+	const named = /(?:(\d{1,2})(?:st|nd|rd|th)?\s+)?\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\.?\s*(\d{1,2}(?!\d))?(?:st|nd|rd|th)?,?\s*(\d{4})?/i.exec(text);
 	if (named) {
 		const m = months.indexOf(named[2].toLowerCase().slice(0, 3)) + 1;
 		const d = +(named[1] ?? named[3] ?? "0");
@@ -496,15 +497,22 @@ export function oneLineSummary(summary: string): string | null {
 	return clean.length > 240 ? `${clean.slice(0, 237).replace(/\s+\S*$/, "")}…` : clean;
 }
 
-/** Puts ` — sentence` after the lecture link in the course note's list (replacing an earlier one). Unchanged when the link is not there. */
-export function setLectureLinkSummary(markdown: string, link: string, sentence: string): string {
+/**
+ * Puts ` — sentence` after the lecture link in the course note's list, in place of an earlier one.
+ * Unchanged when the link is not there. Other words in the line are the student's and stay: those
+ * after `before`, the sentence of the summary that is replaced, and those right after the link.
+ */
+export function setLectureLinkSummary(markdown: string, link: string, sentence: string, before: string | null = null): string {
 	const one = sentence.replace(/\s+/g, " ").trim();
 	return markdown
 		.split("\n")
 		.map((line) => {
 			const at = line.indexOf(link);
 			if (at < 0 || !/^\s*[-*+]\s+$/.test(line.slice(0, at))) return line;
-			return `${line.slice(0, at)}${link}${one ? ` — ${one}` : ""}`;
+			const rest = line.slice(at + link.length);
+			const known = [before, one].find((s) => s && rest.startsWith(` — ${s}`));
+			const theirs = known ? rest.slice(known.length + 3) : rest.startsWith(" — ") ? "" : rest;
+			return `${line.slice(0, at)}${link}${one ? ` — ${one}` : ""}${theirs.trimEnd()}`;
 		})
 		.join("\n");
 }
@@ -732,11 +740,17 @@ export function extractTodos(markdown: string): { remaining: string; todos: stri
 	return { remaining: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), todos };
 }
 
-/** Appends tasks to the `## TODO` section (created at the end when missing), skipping ones already there. */
-export function addTodos(markdown: string, todos: string[]): string {
+/**
+ * Appends tasks to the `## TODO` section (created at the end when missing), skipping ones already
+ * there. `again`: an open task is added also when the list has a ticked one in the same words (last
+ * week's "Do the reading"); for tasks that are taken out of a note, which would be nowhere otherwise.
+ */
+export function addTodos(markdown: string, todos: string[], again = false): string {
 	const existing = sectionBody(markdown, `## ${SECTION_TODO}`) ?? "";
-	const have = new Set(existing.split("\n").map((l) => l.replace(/^-\s*\[[ xX]\]\s*/, "").trim()).filter(Boolean));
-	const fresh = todos.filter((t) => !have.has(t.replace(/^-\s*\[[ xX]\]\s*/, "").trim()));
+	const words = (l: string): string => l.replace(/^-\s*\[[ xX]\]\s*/, "").trim();
+	const isDone = (l: string): boolean => /^-\s*\[[xX]\]/.test(l);
+	const there = existing.split("\n").filter((l) => words(l));
+	const fresh = todos.filter((t) => !there.some((l) => words(l) === words(t) && !(again && isDone(l) && !isDone(t))));
 	if (fresh.length === 0) return ensureTodoSection(markdown);
 	// Replace rather than append so the list stays one contiguous block (no blank line between items).
 	const merged = [...existing.split("\n").filter((l) => l.trim().length > 0), ...fresh];

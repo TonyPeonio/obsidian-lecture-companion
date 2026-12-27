@@ -135,9 +135,14 @@
 	accent-color: var(--color-orange);
 }
 
+/* The bar gives way first, down to 4em; a sentence longer than what is left wraps. */
+.lc-progress {
+	flex-basis: 4em;
+	min-width: 4em;
+}
+
 .lc-progress-text {
-	flex: 0 0 auto;
-	white-space: nowrap;
+	flex: 0 1 auto;
 }
 
 /* 0.5.0: the battery saver's line (audio only while recording; lectures waiting when idle) */

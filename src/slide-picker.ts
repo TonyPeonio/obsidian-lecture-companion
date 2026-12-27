@@ -32,7 +32,7 @@ export class SlidePickerModal extends Modal {
 		this.modalEl.addClass("lc-picker-modal");
 		this.contentEl.createEl("p", {
 			cls: "lc-picker-hint",
-			text: t(this.hasTranscript ? "pick.hint" : "pick.hintNoTranscript"),
+			text: !this.hasTranscript ? t("pick.hintNoTranscript") : this.ranked.some((r) => r.selected) ? t("pick.hint") : t("pick.hintNone", { command: t("cmd.chooseSlides") }),
 		});
 		if (this.onAutoAccept) {
 			this.contentEl.createEl("p", {
@@ -56,6 +56,7 @@ export class SlidePickerModal extends Modal {
 			bar.value = Math.min(1, r.similarity);
 			bar.title = t("pick.match", { percent: Math.round(r.similarity * 100) });
 		}
+		this.contentEl.createEl("p", { cls: "lc-picker-hint", text: t("pick.notHere") });
 		const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
 		const attach = buttons.createEl("button", { text: t("pick.attach"), cls: "mod-cta" });
 		attach.addEventListener("click", () => this.finish(this.selected()));

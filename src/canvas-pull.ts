@@ -40,7 +40,7 @@ export async function pullSlides(plugin: LectureCompanionPlugin, opts: PullOptio
 		try {
 			files = await canvas.listFiles(course.id, { since, until });
 		} catch (err) {
-			result.errors.push(reasonOf(err));
+			result.errors.push(`${course.name}: ${reasonOf(err)}`);
 			continue;
 		}
 		if (files.length === 0) continue;

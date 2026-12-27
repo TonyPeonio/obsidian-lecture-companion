@@ -1,5 +1,6 @@
 import { type App, ItemView, MarkdownRenderer, Menu, Modal, setIcon, type WorkspaceLeaf } from "obsidian";
-import { LcNotice as Notice } from "./report-modal";
+import { LcNotice as Notice, noteWritten } from "./report-modal";
+import { isVideoPage } from "./core/video-link";
 import type { TranscriptSegment } from "./core/audio/pipeline";
 import { formatTimestamp, SECTION_MY_NOTES, SECTION_TRANSCRIPT, toISODate } from "./core/notes";
 import { recordingParts } from "./core/play-target";
@@ -9,6 +10,7 @@ import { NoteDraft } from "./core/typed-note";
 import { HOLD_RELEASE_MARGIN } from "./core/battery";
 import { owedText, queueLine, queueLiveText, queueSignature, reconcileRows, rowKey, stateText } from "./core/waiting-view";
 import { decodeAudioFile } from "./recorder";
+import { recordingTime } from "./core/inbox";
 import { AUDIO_SOURCES, parseAudioSource } from "./core/audio/sources";
 import type LectureCompanionPlugin from "./main";
 import type { ServerState } from "./core/whisper/server";
@@ -89,6 +91,8 @@ export class LectureView extends ItemView {
 	private unsubscribe: (() => void)[] = [];
 	private renderedSegments = 0;
 	private summaryStreaming = "";
+	/** A summary is being written; when that ends it is shown with its headings and lists. */
+	private summarizing = false;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -247,9 +251,12 @@ export class LectureView extends ItemView {
 		this.unsubscribe.push(
 			session.subscribe(() => {
 				if (session.status === "starting" && this.shown !== "starting") this.rebuildTranscript();
+				// Which lecture is left out of the waiting list depends on it (see `renderQueue`).
+				if (session.status !== this.shown) this.queueDirty = true;
 				this.shown = session.status;
 				this.render();
 				this.appendMarks();
+				this.followSummary();
 			}),
 			// However the recording is stopped (Stop here, the command or its hotkey, a stop on its own,
 			// an unload), a note typed into the box and not entered yet goes into the transcript first.
@@ -276,8 +283,12 @@ export class LectureView extends ItemView {
 
 	/** The note Summarize, Open note and Ask work on: the session's own, else the one for the course and date typed. None without a course. */
 	private noteInQuestion(): NoteTarget | undefined {
+		const session = this.plugin.session;
 		const course = this.courseInput.value.trim();
-		return this.plugin.session.target ?? (course ? this.plugin.noteTargetFor(course, this.dateInput.value || toISODate()) : undefined);
+		const date = this.dateInput.value || toISODate();
+		// The session's own (it may have been renamed since), until another lecture is typed after it.
+		const own = session.isLive || !course || (date === session.date && course.toLowerCase() === session.course.toLowerCase());
+		return (own ? session.target : undefined) ?? (course ? this.plugin.noteTargetFor(course, date) : undefined);
 	}
 
 	/** Greys out Summarize, Open note and Ask while their note is not there, and shows Ask only with Local Vault Agent. */
@@ -308,6 +319,7 @@ export class LectureView extends ItemView {
 		if (this.noteCheckTimer !== undefined) return;
 		this.noteCheckTimer = window.setTimeout(() => {
 			this.noteCheckTimer = undefined;
+			this.listCourses();
 			this.syncNoteButtons();
 		}, 200);
 	}
@@ -364,9 +376,16 @@ export class LectureView extends ItemView {
 		this.syncNoteButtons();
 	}
 
-	refreshCourses(): void {
+	/** The names the course box offers. Touched only when they changed: the list may be open. */
+	private listCourses(): void {
+		const names = this.plugin.courseNames();
+		if (Array.from(this.courseList.children, (o) => o.getAttribute("value")).join("\n") === names.join("\n")) return;
 		this.courseList.empty();
-		for (const name of this.plugin.courseNames()) this.courseList.createEl("option", { attr: { value: name } });
+		for (const name of names) this.courseList.createEl("option", { attr: { value: name } });
+	}
+
+	refreshCourses(): void {
+		this.listCourses();
 		if (!this.courseInput.value && this.plugin.session.course) this.courseInput.value = this.plugin.session.course;
 		this.syncMeeting();
 		this.syncNoteButtons();
@@ -383,6 +402,8 @@ export class LectureView extends ItemView {
 	/** Records a ticked Meeting box in settings before the note is created. */
 	private async applyMeeting(course: string): Promise<void> {
 		if (this.meetingBox.checked) await this.plugin.markMeeting(course);
+		// The tick was for this name, which is on the list now: the next one starts without.
+		this.meetingTouched = false;
 	}
 
 	private async startRecording(): Promise<void> {
@@ -536,7 +557,7 @@ export class LectureView extends ItemView {
 		try {
 			await this.applyMeeting(course);
 			const target = await this.plugin.importCaptions(course, this.dateInput.value || toISODate(), choice.captions.segments, choice.video);
-			if (target) new Notice(t("notice.captionsWritten", { path: target.path }));
+			if (target) noteWritten(this.plugin, t("notice.captionsWritten", { path: target.path }), target.path);
 		} catch (err) {
 			new Notice(t("notice.captionsFailed", { reason: reasonOf(err) }), 10_000);
 		}
@@ -560,6 +581,10 @@ export class LectureView extends ItemView {
 			this.courseInput.focus();
 			return;
 		}
+		if (isVideoPage(url)) {
+			new CaptionsModal(this.app, (choice) => void this.importCaptions(choice), url).open();
+			return;
+		}
 		const notice = new Notice("…", 0);
 		try {
 			// Counted as recording for the API's activity() from the download on, not only once the session transcribes.
@@ -571,7 +596,7 @@ export class LectureView extends ItemView {
 				notice.hide();
 				this.rebuildTranscript();
 				const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, media);
-				if (target) new Notice(t("notice.noteWritten", { path: target.path }));
+				if (target) noteWritten(this.plugin, t("notice.noteWritten", { path: target.path }), target.path);
 			});
 		} catch (err) {
 			notice.hide();
@@ -615,11 +640,11 @@ export class LectureView extends ItemView {
 				const bytes = await file.arrayBuffer();
 				const pcm = await decodeAudioFile(bytes);
 				notice.hide();
-				const date = this.dateInput.value || toISODate();
+				const date = this.dateOf(file);
 				const again = await this.sameRecording(course, date, file);
 				if (again && !(await new ConfirmModal(this.app, t("again.title"), t("again.text", { name: file.name }), t("again.replace")).ask())) return;
 				const target = await this.plugin.session.transcribeAudio(course, date, pcm, { name: file.name, bytes, ...(again ? { again } : {}) });
-				if (target) new Notice(t("notice.noteWritten", { path: target.path }));
+				if (target) noteWritten(this.plugin, t("notice.noteWritten", { path: target.path }), target.path);
 			});
 		} catch (err) {
 			notice.hide();
@@ -635,6 +660,18 @@ export class LectureView extends ItemView {
 			if (link !== null && dest?.name === file.name && dest.stat.size === file.size) return { link, path: dest.path };
 		}
 		return null;
+	}
+
+	/**
+	 * The lecture date for a chosen recording: the panel's, unless that is today's and the recorder has
+	 * written another day into the file's name (then that one, as in the recording inbox). The panel
+	 * keeps its date: it is the next recording's, and the status line names the file's.
+	 */
+	private dateOf(file: File): string {
+		// The panel may have been open since yesterday.
+		const shown = (this.dateTypedOn === toISODate() && this.dateInput.value) || toISODate();
+		const time = recordingTime(file.name, file.lastModified);
+		return shown === toISODate() && time.kind !== "end" ? toISODate(time.at) : shown;
 	}
 
 	/** Paste box for notes that exist only as text (another app, an old file, a chat export). */
@@ -690,10 +727,18 @@ export class LectureView extends ItemView {
 	}
 
 	private async stopRecording(): Promise<void> {
+		if (this.plugin.session.canStopFile) {
+			// Hours of work on a slow laptop: not with a slip of the hand.
+			const sure = await new ConfirmModal(this.app, t("stopFile.title"), t("stopFile.text"), t("panel.stopShort")).ask();
+			if (!sure || !this.plugin.session.canStopFile) return;
+			this.plugin.session.stopFile();
+			this.rebuildTranscript();
+			return;
+		}
 		// A note that was typed and not yet entered is kept: `session.stop` asks for it first (`onBeforeStop`).
 		try {
 			const target = await this.plugin.session.stop();
-			if (target) new Notice(t("notice.lectureWritten", { path: target.path }));
+			if (target) noteWritten(this.plugin, t("notice.lectureWritten", { path: target.path }), target.path);
 		} catch (err) {
 			this.plugin.sayEnded(err as Error, t("notice.stopFailed", { reason: reasonOf(err) }));
 		}
@@ -720,7 +765,6 @@ export class LectureView extends ItemView {
 		this.summaryEl.empty();
 		try {
 			await session.summarize(target);
-			await this.renderSummary(session.summary);
 		} catch (err) {
 			if (!(err instanceof Error && err.name === "AbortError")) new Notice(t("notice.summaryFailed", { reason: reasonOf(err) }), 8000);
 		}
@@ -758,7 +802,8 @@ export class LectureView extends ItemView {
 			this.noteInput.value = "";
 			this.noteDraft.reset();
 		}
-		this.stopBtn.toggleClass("is-hidden", !(session.status === "recording" || session.status === "paused"));
+		this.stopBtn.toggleClass("is-hidden", !capturing && !session.canStopFile);
+		this.stopBtn.setAttribute("aria-label", session.canStopFile ? t("stopFile.title") : t("panel.stop"));
 		// For minutes or hours, and nothing that has to be watched.
 		this.backgroundBtn.toggleClass("is-hidden", !((session.status === "finishing" || session.status === "transcribing") && session.canRecord && session.lagSec > LAGGING_SEC));
 		setIcon(this.pauseBtn, session.status === "paused" ? "play" : "pause");
@@ -847,7 +892,7 @@ export class LectureView extends ItemView {
 		const snapshot = this.plugin.waiting?.snapshot() ?? { rows: [], levels: null };
 		// The one that is being finished here is on the list only in case Obsidian is closed meanwhile.
 		const session = this.plugin.session;
-		const own = session.summaryTarget ?? (session.status === "matching" ? session.target : undefined);
+		const own = session.summaryTarget ?? (["transcribing", "finishing", "matching"].includes(session.status) ? session.target : undefined);
 		if (own) snapshot.rows = snapshot.rows.filter((r) => r.path !== own.path || (r.parentHeading ?? "") !== (own.parentHeading ?? ""));
 		if (snapshot.rows.length === 0) {
 			if (this.queueEl.hasClass("is-hidden")) return;
@@ -983,6 +1028,17 @@ export class LectureView extends ItemView {
 		this.renderedMarks = marks.length;
 	}
 
+	/** Whoever asked for the summary (Stop, this panel, the command): it begins in an empty box and ends rendered. */
+	private followSummary(): void {
+		const session = this.plugin.session;
+		const now = session.status === "summarizing";
+		if (now === this.summarizing) return;
+		this.summarizing = now;
+		this.summaryStreaming = "";
+		if (now) this.summaryEl.empty();
+		else void this.renderSummary(session.summary);
+	}
+
 	private appendSummary(delta: string): void {
 		this.summaryStreaming += delta;
 		this.summaryEl.setText(this.summaryStreaming);
@@ -992,7 +1048,8 @@ export class LectureView extends ItemView {
 	private async renderSummary(markdown: string): Promise<void> {
 		this.summaryEl.empty();
 		if (!markdown.trim()) return;
-		await MarkdownRenderer.render(this.app, markdown, this.summaryEl, this.plugin.session.target?.path ?? "", this);
+		// Into a box of its own: the next summary, or an emptied panel, can come before this one is done.
+		await MarkdownRenderer.render(this.app, markdown, this.summaryEl.createDiv(), this.plugin.session.target?.path ?? "", this);
 	}
 }
 

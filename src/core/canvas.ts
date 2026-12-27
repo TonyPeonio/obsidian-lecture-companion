@@ -3,7 +3,7 @@
 
 import { said } from "../i18n-en";
 import { header, type HttpRequest } from "./http";
-import type { CourseFilesProvider } from "./lms";
+import { siteAddress, type CourseFilesProvider } from "./lms";
 
 export interface CanvasCourse {
 	id: number;
@@ -114,8 +114,9 @@ export class CanvasClient implements CourseFilesProvider {
 		private http: HttpRequest,
 	) {}
 
+	/** Canvas is never in a folder of a site, so what follows the host (`/?login_success=1`, `/courses/123`) is a page of it. */
 	get baseUrl(): string {
-		return this.getBaseUrl().trim().replace(/\/+$/, "");
+		return siteAddress(this.getBaseUrl()).replace(/^([a-z]+:\/\/[^/]+).*$/i, "$1");
 	}
 
 	get configured(): boolean {

@@ -88,6 +88,9 @@ class Rig {
 		const plugin = {
 			app: {
 				vault: {
+					// The folder of the inbox is not looked through here: nothing else waits in it.
+					getAbstractFileByPath: () => null,
+					getFiles: () => [],
 					readBinary: async () => {
 						this.reads++;
 						return new ArrayBuffer(8);
@@ -223,6 +226,7 @@ describe("an import of notes as the user's work", () => {
 		let running = 0;
 		const seen: number[] = [];
 		const plugin = {
+			courseNamed: (name: string) => name.trim(),
 			importStarted: () => {
 				running++;
 				return () => void running--;
@@ -253,6 +257,7 @@ describe("an import of notes as the user's work", () => {
 	it("writes the note and leaves out only the summary, saying so, when a transcription or summary started meanwhile", async () => {
 		let asked = 0;
 		const plugin = {
+			courseNamed: (name: string) => name.trim(),
 			importStarted: () => () => undefined,
 			settings: { ...DEFAULT_SETTINGS, noteMode: "per-lecture" },
 			learnCourseAlias: async () => undefined,

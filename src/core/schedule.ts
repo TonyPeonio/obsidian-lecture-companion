@@ -74,10 +74,14 @@ export function parseWeeklySchedule(text: string): { classes: WeeklyClass[]; err
 		const days = m ? parseDays(m[1] ?? "") : null;
 		let start = m ? parseClock(m[2] ?? "") : null;
 		let end = m?.[3] ? parseClock(m[3]) : null;
-		// "2-3:15pm": the start borrows the end's am/pm.
-		if (m && start === null && m[3]) {
-			const suffix = /([ap]\.?m\.?)$/i.exec(m[3])?.[1];
-			if (suffix) start = parseClock(`${m[2] ?? ""}${suffix}`);
+		// "2-3:15pm", "1:00-2:15pm", "11-12:15pm": am or pm stands only at the end. The start is the last such time before it.
+		const from = m?.[2]?.trim() ?? "";
+		const suffix = /([ap]\.?m\.?)$/i.exec(m?.[3] ?? "")?.[1];
+		if (suffix && !/m\.?$/i.test(from)) {
+			const until = parseClock(m?.[3] ?? "") ?? 0;
+			const before = ["am", "pm"].map((half) => parseClock(from + half)).filter((at): at is number => at !== null && at < until);
+			if (before.length > 0) start = Math.max(...before);
+			else start ??= parseClock(from + suffix);
 		}
 		if (!course || !days || start === null) {
 			errors.push(line);
@@ -87,6 +91,15 @@ export function parseWeeklySchedule(text: string): { classes: WeeklyClass[]; err
 		classes.push({ course, days, start, end });
 	}
 	return { classes, errors };
+}
+
+/** "Algorithms: Tue, Thu 2:00 PM–3:15 PM": a class as it was understood, in the reader's language. */
+export function describeClass(c: WeeklyClass, locale?: string): string {
+	const day = new Intl.DateTimeFormat(locale, { weekday: "short" });
+	const clock = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+	const at = (minutes: number): string => clock.format(new Date(2023, 0, 1, Math.floor(minutes / 60), minutes % 60));
+	// The first of January 2023 was a Sunday.
+	return `${c.course}: ${c.days.map((d) => day.format(new Date(2023, 0, 1 + d))).join(", ")} ${at(c.start)}–${at(c.end)}`;
 }
 
 /** Occurrences of the weekly classes on the local day of `day`. */

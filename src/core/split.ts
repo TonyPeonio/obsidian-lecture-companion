@@ -1,7 +1,7 @@
 // Splits a running class note ("Lecture 1 - 8.24.26 … Lecture 2 - 8.26.26 … Meeting with
 // Caleb - 8.28.26 …") into one entry per header so each day becomes its own lecture note.
 
-import { detectDate } from "./notes";
+import { detectDate, stripFrontmatter } from "./notes";
 
 export interface NoteEntry {
 	/** The header line, without markdown heading marks. */
@@ -37,6 +37,22 @@ export function isEntryHeader(line: string): boolean {
 	if (KEYWORD.test(plain)) return /\d/.test(plain) || /[:\-–—|]/.test(plain) || detectDate(plain) !== null;
 	// A short line that is mostly a date ("8/28/26", "2026-09-11 — exam review").
 	return detectDate(plain) !== null && words <= 8 && !/[.!?]$/.test(plain);
+}
+
+/**
+ * The date a note gives for itself: its `date` or `created` property, else one in its first line or
+ * in a heading near the top. Dates elsewhere in the text are deadlines and exams.
+ */
+export function dateOfNote(markdown: string, now: Date = new Date(), dayFirst = false): string | null {
+	const properties = /^---\n([\s\S]*?)\n---/.exec(markdown)?.[1] ?? "";
+	const own = detectDate(/^(?:date|created)[\w -]*:(.*)$/im.exec(properties)?.[1] ?? "", now, dayFirst);
+	if (own) return own;
+	const lines = stripFrontmatter(markdown).slice(0, 400).split("\n").filter((l) => l.trim());
+	for (const [i, line] of lines.entries()) {
+		const date = (i === 0 || /^#{1,6}\s/.test(line)) && isEntryHeader(line) ? detectDate(line, now, dayFirst) : null;
+		if (date) return date;
+	}
+	return null;
 }
 
 export function splitEntries(markdown: string, now: Date = new Date()): NoteEntry[] {

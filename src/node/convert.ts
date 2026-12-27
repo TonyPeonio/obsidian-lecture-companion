@@ -63,11 +63,16 @@ function runPowerPoint(input: string, output: string): Promise<void> {
 	const script = [
 		"$ErrorActionPreference = 'Stop'",
 		"$app = New-Object -ComObject PowerPoint.Application",
+		"$pres = $null",
 		"try {",
 		`  $pres = $app.Presentations.Open(${q(input)}, -1, 0, 0)`,
 		`  $pres.SaveAs(${q(output)}, 32)`,
-		"  $pres.Close()",
-		"} finally { $app.Quit() }",
+		"} finally {",
+		"  if ($pres) { $pres.Close() }",
+		// PowerPoint runs once: if the student has it open, this is theirs, and Quit would close their presentations
+		// (a downloaded one is in a protected view and not among the presentations).
+		"  if (($app.Presentations.Count + $app.ProtectedViewWindows.Count) -eq 0) { $app.Quit() }",
+		"}",
 	].join("; ");
 	return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], 180_000);
 }

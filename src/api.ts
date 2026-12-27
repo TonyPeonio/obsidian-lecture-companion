@@ -4,7 +4,7 @@
 // also search the transcripts by words, play a lecture's recording from a time, and say what the
 // plugin is doing with the machine right now.
 
-import { normalizePath, TFile } from "obsidian";
+import { type App, normalizePath, TFile } from "obsidian";
 import type { ActivityFeed, LcActivity } from "./core/lc-activity";
 import { oneLineSummary, safeFileName, sectionBody, SECTION_SUMMARY, SECTION_TRANSCRIPT } from "./core/notes";
 import { parseTranscript } from "./core/transcript";
@@ -52,7 +52,14 @@ export interface LectureCompanionApi {
 	onActivity?(cb: () => void): () => void;
 }
 
-const DATED = /^(\d{4}-\d{2}-\d{2})\.md$/;
+/** The day of a lecture's own note: its name, or its properties when the student gave it a title ("2026-03-02 Enzymes"). "" for any other note. */
+export function lectureDay(app: App, file: TFile): string {
+	const named = /^(\d{4}-\d{2}-\d{2})\.md$/.exec(file.name)?.[1];
+	if (named) return named;
+	const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+	const tags: unknown[] = [fm?.tags].flat();
+	return tags.includes("lecture") || tags.includes("meeting") ? (/^\d{4}-\d{2}-\d{2}/.exec(String(fm?.date))?.[0] ?? "") : "";
+}
 
 /**
  * Per-lecture notes (`<course folder>/<course>/YYYY-MM-DD.md`, and the same under the meeting
@@ -84,7 +91,7 @@ export class LectureIndex {
 	}
 
 	private isLecture(f: TFile): boolean {
-		if (!DATED.test(f.name)) return false;
+		if (!lectureDay(this.plugin.app, f)) return false;
 		const parent = f.parent;
 		return !!parent?.parent && this.roots().includes(parent.parent.path);
 	}
@@ -121,7 +128,7 @@ export class LectureIndex {
 			const meeting = tagged.includes("meeting") || this.plugin.isMeeting(name);
 			const cached = this.sentences.get(f.path);
 			if (!cached || cached.mtime !== f.stat.mtime) this.refresh(f);
-			out.push({ path: f.path, course: name, date: DATED.exec(f.name)?.[1] ?? "", kind: meeting ? "meeting" : "lecture", sentence: cached?.sentence ?? null });
+			out.push({ path: f.path, course: name, date: lectureDay(this.plugin.app, f), kind: meeting ? "meeting" : "lecture", sentence: cached?.sentence ?? null });
 		}
 		return out.sort((a, b) => a.date.localeCompare(b.date) || a.path.localeCompare(b.path));
 	}

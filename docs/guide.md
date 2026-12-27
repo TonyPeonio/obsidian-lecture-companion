@@ -298,13 +298,16 @@ works anywhere the desktop capture is not available, and the plugin names the fi
 Type or pick the course first (the panel asks for it before the file picker opens, and before
 the box for a link). Press **Import → Audio or video file** in the panel (or run **Transcribe an audio file**), pick the
 recording, and it is transcribed in chunks with the same progress bar, then matched to slides and
-summarized exactly like a live session. The file is copied into the attachment folder and embedded
+summarized exactly like a live session. With today's date in the panel, a recording whose name has
+another day (`2026-11-02 10.02.12`) goes to that day; for others, set the date first. The file is copied into the attachment folder and embedded
 in the transcript. Anything Chromium can decode works: webm, m4a, mp3, wav, ogg, flac, mp4.
 
 If Obsidian is closed or the speech service goes away in the middle, the note says from where on the
 transcript is missing, and the rest is written later from the copy in the vault. When you choose a
 recording that is in the note already (to transcribe it again with a better model or in the right
 language), the plugin asks first and then puts the new transcript in the place of the old one.
+The wrong file, course or day? **Stop** ends the transcription and takes what was written of it out of
+the note again.
 
 ## Captions and transcripts you already have
 
@@ -427,7 +430,9 @@ preview on demand.
 **Import all notes in this folder as lectures** does the same for every note in the active
 note's folder: one course, dates from the file names (`2026-11-05`, `11-05-2026`, `Nov 5 2026`
 all work; a number over 12 is always the day, and with Obsidian in a language that writes the day first
-`05.10.2026` is the 5th of October; otherwise the file's creation date), slide matching set to automatic. Notes that are
+`05.10.2026` is the 5th of October; otherwise the date the note gives itself in its `date` property, its first
+line or a heading at its top, or the day the file was created or last changed, whichever is earlier; the
+dialog says when several notes get the same day, because they become one lecture), slide matching set to automatic. Notes that are
 already lectures are skipped, so it is safe to run twice.
 
 ## Meetings (work, clubs, 1:1s)

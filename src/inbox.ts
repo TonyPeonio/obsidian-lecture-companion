@@ -6,8 +6,8 @@
 // is running.
 
 import { type App, getLinkpath, Modal, normalizePath, TFile, TFolder } from "obsidian";
-import { LcNotice as Notice, logError } from "./report-modal";
-import { describeOffer, embeddedInTranscript, inboxFolder, inboxRecordingName, InboxTracker, isInboxAudio, parseDeclined, parseInboxRun, POLL_MS, priorForRun, type InboxFile, type InboxOffer, type InboxRun } from "./core/inbox";
+import { LcNotice as Notice, logError, noteWritten } from "./report-modal";
+import { describeOffer, embeddedInTranscript, inboxFolder, inboxRecordingName, InboxTracker, isInboxAudio, parseDeclined, parseInboxRun, POLL_MS, priorForRun, STABLE_MS, type InboxFile, type InboxOffer, type InboxRun } from "./core/inbox";
 import { parseWeeklySchedule } from "./core/schedule";
 import { decodeAudioFile } from "./recorder";
 import { dateLocale, reasonOf, t } from "./i18n";
@@ -52,6 +52,20 @@ export class RecordingInbox {
 		this.plugin.activityChanged();
 	}
 	private notices = new Set<Notice>();
+	/** The folder that was looked through last (at start-up, or since it was set); null before the first look. */
+	private looked: string | null = null;
+	/** The folder in the setting, and since when: it is typed letter by letter. */
+	private typed = { folder: "", since: 0 };
+
+	/** The folder that was looked through is another one now: what is in the new one is offered as at start-up. */
+	private followSetting(): void {
+		const folder = inboxFolder(this.plugin.settings.recordingInboxFolder);
+		if (folder !== this.typed.folder) this.typed = { folder, since: Date.now() };
+		if (this.looked === null || folder === this.looked || Date.now() - this.typed.since < STABLE_MS) return;
+		this.looked = folder;
+		this.tracker.scan();
+		if (folder && this.tracker.waiting().length === 0 && !(this.plugin.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) new Notice(t("inbox.noFolder", { folder }), 12_000);
+	}
 
 	constructor(private plugin: LectureCompanionPlugin) {
 		const app = plugin.app;
@@ -81,15 +95,26 @@ export class RecordingInbox {
 	 * Transcript section, where the plugin puts a lecture's recording.
 	 */
 	private lectureRecording(path: string): boolean {
-		if (this.plugin.session.audioPath === path) return true;
+		return this.plugin.session.audioPath === path || this.noteOf(path) !== null;
+	}
+
+	/** The note that a copy of this recording (same size, same type) was transcribed into already, or "". */
+	alreadyIn(file: InboxFile): string {
+		const type = file.path.split(".").pop()?.toLowerCase();
+		const copies = this.plugin.app.vault.getFiles().filter((f) => f.stat.size === file.size && f.path !== file.path && f.extension.toLowerCase() === type);
+		return copies.map((f) => this.noteOf(f.path)).find((note) => note !== null) ?? "";
+	}
+
+	/** The note that embeds the file in its Transcript section. */
+	private noteOf(path: string): string | null {
 		const cache = this.plugin.app.metadataCache;
 		for (const [source, links] of Object.entries(cache.resolvedLinks)) {
 			if (!links[path]) continue;
 			const meta = cache.getCache(source);
 			const lines = (meta?.embeds ?? []).filter((e) => cache.getFirstLinkpathDest(getLinkpath(e.link), source)?.path === path).map((e) => e.position.start.line);
-			if (embeddedInTranscript(lines, (meta?.headings ?? []).map((h) => ({ line: h.position.start.line, heading: h.heading })))) return true;
+			if (embeddedInTranscript(lines, (meta?.headings ?? []).map((h) => ({ line: h.position.start.line, heading: h.heading })))) return source;
 		}
-		return false;
+		return null;
 	}
 
 	/** The run that was cut off, if any (see core/inbox `InboxRun`). */
@@ -134,10 +159,18 @@ export class RecordingInbox {
 					if (this.cutOffRun()?.path === file.path) this.keepRun(null);
 				}),
 			);
-			const first = window.setTimeout(() => this.tracker.scan(), STARTUP_DELAY_MS);
+			const first = window.setTimeout(() => {
+				this.looked = inboxFolder(plugin.settings.recordingInboxFolder);
+				this.tracker.scan();
+			}, STARTUP_DELAY_MS);
 			plugin.register(() => window.clearTimeout(first));
 		});
-		plugin.registerInterval(window.setInterval(() => void this.tracker.tick().catch((err: Error) => logError(`Recording inbox: ${err.message}`)), POLL_MS));
+		plugin.registerInterval(
+			window.setInterval(() => {
+				this.followSetting();
+				void this.tracker.tick().catch((err: Error) => logError(`Recording inbox: ${err.message}`));
+			}, POLL_MS),
+		);
 		plugin.register(() => {
 			for (const notice of this.notices) notice.hide();
 			this.notices.clear();
@@ -217,6 +250,9 @@ export class RecordingInbox {
 		frag.createDiv({ cls: "lc-inbox-file", text: fileName(file.path) });
 		// Offered again after Obsidian was closed (or crashed) during its transcription.
 		if (this.wasCutOff(file.path)) frag.createDiv({ cls: "lc-inbox-file", text: t("inbox.cutOff") });
+		// Copied from the phone a second time: Transcribe would add the lecture to its note once more.
+		const already = this.alreadyIn(file);
+		if (already) frag.createDiv({ cls: "lc-inbox-file", text: t("inbox.already", { note: already }) });
 		const row = frag.createDiv({ cls: "lc-inbox-buttons" });
 		if (course) {
 			button(row, t("inbox.transcribe"), true, () => {
@@ -293,6 +329,7 @@ export class RecordingInbox {
 		}
 		this.setWorking(true);
 		const reading = new Notice(t("inbox.reading", { name }), 0);
+		let ended = false;
 		try {
 			// A notice stays until it is closed, and a list is drawn once: the file may have grown since
 			// it was offered (a sync tool that went on after a pause). Then it is not read half-written.
@@ -371,13 +408,14 @@ export class RecordingInbox {
 					}
 				},
 			});
-			// Ended well: nothing of this run is left to be replaced (unless the file is to come again).
-			if (target && !changed) this.forgetRun(from);
+			// Ended well, or stopped by hand: nothing of this run is left to be replaced (unless the file is to come again).
+			if (!changed) this.forgetRun(from);
 			if (target && resumed) new Notice(t("inbox.resumed", { name }), 12_000);
 			if (target && changed) new Notice(t("inbox.doneChanged", { path: target.path, name }), 12_000);
 			else if (target && gone) new Notice(t("inbox.doneGone", { path: target.path, name }), 12_000);
 			else if (target && notMoved) new Notice(t("inbox.doneNotMoved", { path: target.path, reason: notMoved }), 12_000);
-			else if (target) new Notice(t("inbox.done", { path: target.path, recording: plugin.session.audioPath ?? file.path }), 8000);
+			else if (target) noteWritten(plugin, t("inbox.done", { path: target.path, recording: plugin.session.audioPath ?? file.path }), target.path);
+			ended = target !== undefined;
 		} catch (err) {
 			reading.hide();
 			const reason = reasonOf(err).replace(/[.!?\s]+$/, "");
@@ -385,6 +423,14 @@ export class RecordingInbox {
 		} finally {
 			this.setWorking(false);
 		}
+		if (ended && !plugin.isUnloaded) this.offerRest();
+	}
+
+	/** One of several recordings is done: the others are asked about again, unless a question about them is still there. */
+	private offerRest(): void {
+		const open = [...this.notices].some((n) => n.messageEl.isConnected);
+		const rest = open ? [] : this.tracker.unanswered();
+		if (rest.length > 0) this.offer(rest, true);
 	}
 
 	/** Whether the offered file is still arriving (or gone): then it is not read now, and a file that grows is offered again later. */
@@ -451,6 +497,8 @@ class InboxModal extends Modal {
 			text.createDiv({ text: course ? t("inbox.offer", { when: offer.when, course }) : t("inbox.offerAsk", { when: offer.when }) });
 			text.createDiv({ cls: "lc-inbox-file", text: name });
 			if (this.inbox.wasCutOff(file.path)) text.createDiv({ cls: "lc-inbox-file", text: t("inbox.cutOff") });
+			const already = this.inbox.alreadyIn(file);
+			if (already) text.createDiv({ cls: "lc-inbox-file", text: t("inbox.already", { note: already }) });
 			const buttons = el.createDiv({ cls: "lc-inbox-buttons" });
 			if (course) {
 				button(buttons, t("inbox.transcribe"), true, () => {

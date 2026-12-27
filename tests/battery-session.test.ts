@@ -399,6 +399,7 @@ class World {
 			},
 			recordSpeed: (model: string, sec: number) => void this.speeds.set(model, sec),
 			learnCourseAlias: async () => this.aliasGate,
+			courseNamed: (name: string) => name.trim(),
 			ensureLectureNote: async () => {
 				await this.noteGate;
 				if (!this.notes.has(this.sessionNote)) this.notes.set(this.sessionNote, SKELETON);

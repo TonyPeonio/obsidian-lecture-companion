@@ -16,6 +16,8 @@ export class CaptionsModal extends Modal {
 	constructor(
 		app: App,
 		private onChoose: (choice: CaptionsChoice) => void,
+		/** The page of a video that gives no audio: its captions are asked for in its place. */
+		private page = "",
 	) {
 		super(app);
 	}
@@ -25,6 +27,7 @@ export class CaptionsModal extends Modal {
 		this.titleEl.setText(t("captions.title"));
 		const c = this.contentEl;
 		c.createEl("p", { cls: "lc-picker-hint", text: t("captions.hint") });
+		if (this.page) c.createEl("p", { text: t("captions.noAudio") });
 		const accept = CAPTION_EXTENSIONS.map((e) => `.${e}`).join(",");
 		const fileInput = c.createEl("input", { type: "file", cls: "lc-file-input", attr: { accept: `${accept},.txt` } });
 		const pick = c.createEl("button", { text: t("captions.file") });
@@ -32,6 +35,7 @@ export class CaptionsModal extends Modal {
 		const area = c.createEl("textarea", { cls: "lc-paste-area", attr: { placeholder: t("captions.placeholder"), "aria-label": t("captions.placeholder"), spellcheck: "false" } });
 		const status = c.createDiv({ cls: "lc-setting-result", attr: { "aria-live": "polite" } });
 		const video = c.createEl("input", { type: "url", cls: "lc-url-input", attr: { placeholder: t("captions.video"), "aria-label": t("captions.video"), spellcheck: "false" } });
+		video.value = this.page;
 		const buttons = c.createDiv({ cls: "modal-button-container" });
 		const ok = buttons.createEl("button", { text: t("captions.go"), cls: "mod-cta" });
 		buttons.createEl("button", { text: t("paste.cancel") }).addEventListener("click", () => this.close());

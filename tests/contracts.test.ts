@@ -100,7 +100,10 @@ describe("the settings in data.json", () => {
 	});
 
 	it("of a first start are the defaults; the checklist is still to be shown", () => {
-		expect(migrateSettings(null)).toEqual(DEFAULT_SETTINGS);
+		// There are no notes of an earlier version to move: what is in the course folder is the student's own.
+		expect(migrateSettings(null)).toEqual({ ...DEFAULT_SETTINGS, courseNotesInFolders: true, courseLinksRepaired: true });
+		// Settings that could not be read say nothing about that.
+		expect(migrateSettings(undefined)).toEqual(DEFAULT_SETTINGS);
 		expect(migrateSettings(null).setupShown).toBe(false);
 	});
 

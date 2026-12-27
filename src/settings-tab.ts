@@ -10,7 +10,7 @@ import type LectureCompanionPlugin from "./main";
 import { desktopCapturer, desktopPlatform, MicRecorder } from "./recorder";
 import { AUDIO_SOURCES, parseAudioSource, systemAudioUnavailable } from "./core/audio/sources";
 import { DEFAULT_SETTINGS, setCourseAlias, vaultCourseName, parseSlideMatching, hiddenCourseIds, type LectureCompanionSettings, type SlideMatching } from "./settings";
-import { parseWeeklySchedule } from "./core/schedule";
+import { describeClass, parseWeeklySchedule } from "./core/schedule";
 import { describeBattery } from "./core/battery";
 import { lectureCount } from "./core/waiting";
 import { LMS_LABELS, parseLms } from "./core/lms";
@@ -49,7 +49,9 @@ const MATCH_NOTES: Record<SlideMatching, MessageKey> = { ask: "set.matchAskNote"
 export const modelNote = (id: string): MessageKey => `model.${id}` as MessageKey;
 
 export class LectureCompanionSettingTab extends PluginSettingTab {
-	private downloading?: AbortController;
+	/** The model download that runs, how far it is, and the row that shows it: the row is drawn anew whenever the settings are opened. */
+	private downloading?: { abort: AbortController; fraction: number; text: string };
+	private showDownload: () => void = () => undefined;
 
 	constructor(
 		app: App,
@@ -340,8 +342,9 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 							const out = this.result(st);
 							const describe = (): void => {
 								const parsed = parseWeeklySchedule(s.classSchedule);
-								const count = parsed.classes.length;
-								out.setText(parsed.errors.length ? t("set.scheduleBad", { lines: parsed.errors.join(" · ") }) : count ? t(count === 1 ? "set.classOne" : "set.classes", { count }) : "");
+								out.empty();
+								if (parsed.errors.length > 0) out.createDiv({ text: t("set.scheduleBad", { lines: parsed.errors.join(" · ") }) });
+								for (const c of parsed.classes) out.createDiv({ text: describeClass(c, dateLocale()) });
 								out.toggleClass("lc-ok", parsed.errors.length === 0 && parsed.classes.length > 0);
 							};
 							this.area("classSchedule", "Machine Learning = Mon Wed Fri 10:00-10:50", describe)(st);
@@ -556,6 +559,7 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						const entry = findModel(s.whisperModel);
 						if (!entry) return void status.setText(t("set.unknownModel"));
 						const installed = await isModelInstalled(this.plugin.modelsDir, entry, nodeDownloadDeps());
+						if (this.downloading?.text) return;
 						status.setText(`${t(modelNote(entry.id))}. ${installed ? t("set.installed") : t("set.notDownloaded", { size: formatBytes(entry.bytes) })}`);
 						status.toggleClass("lc-ok", installed);
 					};
@@ -570,25 +574,31 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						});
 					});
 					st.addButton((b) => {
-						b.setButtonText(t("set.download")).onClick(async () => {
-							if (this.downloading) return this.downloading.abort();
+						this.showDownload = () => {
+							const now = this.downloading;
+							b.setButtonText(t(now ? "setup.cancel" : "set.download"));
+							progress.toggleClass("is-hidden", !now);
+							if (!now) return void refresh();
+							progress.value = now.fraction;
+							if (now.text) status.setText(now.text);
+						};
+						b.onClick(async () => {
+							if (this.downloading) return this.downloading.abort.abort();
 							const entry = findModel(s.whisperModel);
 							if (!entry) return;
-							this.downloading = new AbortController();
-							b.setButtonText(t("setup.cancel"));
-							progress.removeClass("is-hidden");
-							await downloadWhisperModel(this.plugin, entry, (f, text) => {
-								progress.value = f;
-								status.setText(text);
-							}, this.downloading.signal);
+							const now = { abort: new AbortController(), fraction: 0, text: "" };
+							this.downloading = now;
+							this.showDownload();
+							await downloadWhisperModel(this.plugin, entry, (fraction, text) => {
+								Object.assign(now, { fraction, text });
+								this.showDownload();
+							}, now.abort.signal);
 							this.downloading = undefined;
-							progress.addClass("is-hidden");
-							b.setButtonText(t("set.download"));
-							await refresh();
+							this.showDownload();
 						});
+						this.showDownload();
 					});
 					void machineRecommendation().then(({ rec }) => recommended.setText(t("set.recommended", { model: rec.whisperModel, why: rec.whisperWhy })));
-					void refresh();
 				},
 			},
 			{ name: t("set.threads"), advanced: true, visible: local, desc: t("set.threadsDesc", { cores: defaultThreads(), cpus: cpuCount() }), render: this.number("threads", 0) },

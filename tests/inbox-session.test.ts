@@ -54,6 +54,7 @@ class World {
 			startServer: async () => "http://127.0.0.1:1",
 			learnCourseAlias: async () => undefined,
 			recoverInterruptedRecording: async () => undefined,
+			courseNamed: (name: string) => name.trim(),
 			ensureLectureNote: async () => {
 				if (!this.notes.has(NOTE)) this.notes.set(NOTE, "## Summary\n\n_No summary yet._\n\n## Transcript\n\n_No transcript yet._\n");
 				return { path: NOTE };

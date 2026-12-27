@@ -690,6 +690,7 @@ class World {
 				return "http://127.0.0.1:1";
 			},
 			learnCourseAlias: async () => undefined,
+			courseNamed: (name: string) => name.trim(),
 			ensureLectureNote: async () => {
 				if (!this.notes.has(NOTE_PATH)) this.notes.set(NOTE_PATH, "## Summary\n\n_No summary yet._\n\n## Transcript\n\n_No transcript yet._\n");
 				return { path: NOTE_PATH };

@@ -249,8 +249,14 @@ export const SUMMARY_THRESHOLD_BEFORE_0_9 = 80;
  * course site, so a saved Canvas URL and token mean "Canvas"; and an existing install has seen
  * the plugin already, so it skips the first-run checklist.
  */
-export function migrateSettings(saved: Partial<LectureCompanionSettings> | null): LectureCompanionSettings {
+export function migrateSettings(saved: Partial<LectureCompanionSettings> | null | undefined): LectureCompanionSettings {
 	const out: LectureCompanionSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+	// A new install has no notes from before 0.1.19 to move: a note beside a course's folder is the
+	// student's own. (undefined: the settings could not be read, and nothing is known.)
+	if (saved === null) {
+		out.courseNotesInFolders = true;
+		out.courseLinksRepaired = true;
+	}
 	// An install from before 0.9.0: its settings tab keeps every row, and the battery threshold for
 	// summaries stays what it was.
 	if (saved && saved.showAdvanced === undefined) {

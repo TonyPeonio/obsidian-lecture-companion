@@ -719,7 +719,13 @@ export class Plugin extends Component {
 		return `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/data.json`;
 	}
 	async loadData(): Promise<unknown> {
-		return (await this.app.vault.adapter.exists(this.dataPath())) ? (JSON.parse(await this.app.vault.adapter.read(this.dataPath())) as unknown) : null;
+		// As Obsidian 1.16.2: null when there is no file, undefined when it cannot be read (the error goes to the console).
+		if (!(await this.app.vault.adapter.exists(this.dataPath()))) return null;
+		try {
+			return JSON.parse(await this.app.vault.adapter.read(this.dataPath())) as unknown;
+		} catch {
+			return undefined;
+		}
 	}
 	async saveData(data: unknown): Promise<void> {
 		await this.app.vault.adapter.mkdir(parentOf(this.dataPath()));

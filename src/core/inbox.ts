@@ -138,7 +138,9 @@ export function recordingTime(fileName: string, mtime: number, now: Date = new D
 	}
 	const full = FULL_STAMP.exec(name);
 	if (full) {
-		const at = localDate(Number(full[1]), Number(full[2]), Number(full[3]), Number(full[4]), Number(full[5]), full[6] ? Number(full[6]) : 0);
+		const [y, mo, d, h, min, s] = full.slice(1).map((n) => Number(n ?? 0)) as [number, number, number, number, number, number];
+		// Zoom ("GMT20261103-000512_Recording.mp4"): an evening class in America is not the next day's.
+		const at = /GMT[-_ ]?$/i.test(name.slice(0, full.index)) ? new Date(Date.UTC(y, mo - 1, d, h, min, s)) : localDate(y, mo, d, h, min, s);
 		if (believable(at)) return { at, kind: "start" };
 	}
 	// A date without a time. `detectDate` also reads "Mark 12" as 12 March, so a month must stand
@@ -472,6 +474,12 @@ export class InboxTracker {
 			.files()
 			.filter((f) => isInboxAudio(f.path, folder) && !this.inUse(f.path))
 			.sort((a, b) => a.mtime - b.mtime || a.path.localeCompare(b.path));
+	}
+
+	/** The recordings that were offered and are still there, without an answer. */
+	unanswered(): InboxFile[] {
+		const declined = this.deps.declined.read();
+		return this.waiting().filter((f) => !this.arriving.has(f.path) && !this.held.has(f.path) && !isDeclined(declined, f));
 	}
 
 	/**
