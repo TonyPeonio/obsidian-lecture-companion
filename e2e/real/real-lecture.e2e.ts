@@ -4,7 +4,8 @@
 // killed while it records: Whisper must not stay behind, and the recording must still be there.
 // Needs what scripts/setup-check.ts installs, so it runs in .github/workflows/real.yml only.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "fs";
+import { execFileSync } from "child_process";
+import { copyFileSync, existsSync, mkdirSync, statSync } from "fs";
 import { createServer } from "http";
 import type { AddressInfo } from "net";
 import * as path from "path";
@@ -24,11 +25,11 @@ const COURSE = "Algorithms";
 const WHISPER = process.env.WHISPER_SERVER ?? "";
 const MODEL = process.env.WHISPER_MODEL ?? "";
 
-/** Whether a process is still there. One that ended and was not yet asked for its result keeps its number on Linux. */
+/** Whether a process is still there. One that ended and was not yet asked for its result keeps its number on Linux and macOS (state Z). */
 function runs(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
-		return process.platform !== "linux" || !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+		return process.platform === "win32" || !execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim().startsWith("Z");
 	} catch {
 		return false;
 	}
