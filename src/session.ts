@@ -859,7 +859,7 @@ export class LectureSession {
 		// Another program may hold the note for a moment, as it may the audio (see AUDIO_CLOSE_TRIES).
 		for (let tries = 1; ; tries++) {
 			try {
-				await this.writeTranscript();
+				await this.writeTranscript(true);
 				break;
 			} catch (err) {
 				if (tries >= AUDIO_CLOSE_TRIES) throw err;
@@ -895,9 +895,13 @@ export class LectureSession {
 			owed.slides = true;
 		} else if (this.segments.length > 0 && this.target) {
 			this.status = "matching";
+			// On the list meanwhile, like the summary: many close the laptop right after Stop.
+			const owedBefore = this.plugin.waiting?.owesSlides(this.target) === true;
+			this.putOnWaitingList({ transcript: false, slides: true, summary: false }, false);
 			this.emit();
 			await unlessAborted(this.finishSlides(this.target, leaving), leaving);
 			if (leaving.aborted) owed.slides = true;
+			else if (!owedBefore && !this.disposed) this.plugin.waiting?.slidesNotOwed(this.target);
 		}
 		// Not when the plugin was unloaded while the slides were being matched.
 		if (settings.summarizeOnStop && !this.disposed) {
@@ -1708,7 +1712,7 @@ export class LectureSession {
 				if (last) this.pipeline?.enqueue(last);
 				// A write of the note that a typed note began a moment ago ends before this one begins.
 				await this.typedSaved;
-				await this.writeTranscript();
+				await this.writeTranscript(true);
 				this.closeJournal();
 				// The last chunk may have been the first one that was held.
 				owedOnUnload(true);
@@ -1822,9 +1826,11 @@ export class LectureSession {
 		await this.writeTranscript().catch(() => undefined);
 	}
 
-	private async writeTranscript(): Promise<void> {
+	/** `last`: nothing comes after this write (a file that was transcribed has the status "transcribing" until then). */
+	private async writeTranscript(last = false): Promise<void> {
 		if (!this.target) return;
-		const live = this.status === "recording" || this.status === "paused";
+		const live = !last && (this.status === "recording" || this.status === "paused");
+		const transcribing = !last && this.status === "transcribing";
 		// What the note is about to hold: after a crash, everything from here on is "not transcribed".
 		const transcribedSec = this.pipeline?.progress.transcribedSec ?? 0;
 		const lines: string[] = [];
@@ -1832,12 +1838,12 @@ export class LectureSession {
 		if (this.audioPath) lines.push(`![[${this.audioPath.split("/").pop() ?? this.audioPath}]]`, "");
 		if (this.segments.length > 0 || this.marks.length > 0 || this.gaps.length > 0) {
 			lines.push(renderTranscript(this.segments, { marks: this.marks, gaps: this.gaps, markQuestions: this.plugin.settings.detectQuestions }));
-			if ((live || this.status === "transcribing") && this.journalOpen) lines.push("", untilLine(transcribedSec, live));
+			if ((live || transcribing) && this.journalOpen) lines.push("", untilLine(transcribedSec, live));
 		} else if (live && this.audioPath) lines.push("_Recording…_");
-		else if (this.status === "transcribing") lines.push("_Transcribing…_");
+		else if (transcribing) lines.push("_Transcribing…_");
 		else if (!this.priorTranscript) lines.push("_Nothing was transcribed._");
 		await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, lines.join("\n"), "replace");
-		if ((live || this.status === "transcribing") && this.journalOpen) {
+		if ((live || transcribing) && this.journalOpen) {
 			const entry = this.plugin.vault.journal().read();
 			if (entry) this.plugin.vault.journal().write({ ...entry, transcribedSec });
 		}

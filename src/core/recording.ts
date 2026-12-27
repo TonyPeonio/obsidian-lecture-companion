@@ -240,7 +240,8 @@ export interface RecoveryResult {
 	typedLost?: TypedNote[];
 }
 
-const RECORDING_PLACEHOLDER = /^_(?:Recording|Transcribing)[^_]*_$/;
+/** Also with stars: a plugin that tidies notes writes `_so_` as `*so*`. */
+const RECORDING_PLACEHOLDER = /^([_*])(?:Recording|Transcribing)[^_*]*\1$/;
 
 /**
  * The last line of a transcript that is still being written. The note is on the disk at once, but local storage, where
@@ -254,7 +255,7 @@ export function untilLine(sec: number, live: boolean): string {
 /** Up to where the note says it is written; null when no line says it. */
 function saidUntil(lines: readonly string[]): number | null {
 	for (const line of [...lines].reverse()) {
-		const time = /^_(?:Recording|Transcribing)… \(written up to ([\d:]+)\)_$/.exec(line.trim())?.[1];
+		const time = RECORDING_PLACEHOLDER.test(line.trim()) ? /written up to ([\d:]+)/.exec(line)?.[1] : undefined;
 		if (time) return parseTimestamp(time);
 	}
 	return null;
@@ -332,8 +333,9 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 			const tail = lines.slice(at);
 			const openGap = tail.some((l) => gapOfLine(l)?.end === Infinity);
 			const until = saidUntil(section.split("\n"));
+			const unfinished = section.split("\n").some((l) => RECORDING_PLACEHOLDER.test(l.trim()));
 			// Without that line the end was written too: Obsidian closed between the note and the journal.
-			const whole = entry.saysUntil === true && until === null && parseTranscript(tail.join("\n")).some((p) => p.mark === undefined);
+			const whole = entry.saysUntil === true && !unfinished && parseTranscript(tail.join("\n")).some((p) => p.mark === undefined);
 			if (!openGap && !whole) {
 				lines.push("", gapLine({ start: Math.max(entry.transcribedSec, until ?? 0), end: Infinity }));
 				result.gapAdded = true;

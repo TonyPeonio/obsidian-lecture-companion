@@ -449,6 +449,13 @@ export class WaitingRunner {
 		if (entry?.owed.summary) this.save(replaceWaiting(list, { ...entry, owed: { ...entry.owed, summary: false } }));
 	}
 
+	/** The session has matched this lecture's slides itself (it was on the list only in case that was cut off). */
+	slidesNotOwed(target: { path: string; parentHeading?: string }): void {
+		const list = this.list();
+		const entry = list.find((e) => sameLecture(e, target));
+		if (entry?.owed.slides) this.save(replaceWaiting(list, { ...entry, owed: { ...entry.owed, slides: false } }));
+	}
+
 	/**
 	 * The user wrote the summary by hand ("Summarize"): it is not written a second time later.
 	 * Not while stretches of the transcript are still to come: that summary was made from part of
@@ -517,6 +524,11 @@ export class WaitingRunner {
 	/** Whether this lecture is on the list with its summary still to come. */
 	owesSummary(target: { path: string; parentHeading?: string }): boolean {
 		return this.list().some((e) => sameLecture(e, target) && e.owed.summary);
+	}
+
+	/** Whether this lecture is on the list with its slides still to be matched. */
+	owesSlides(target: { path: string; parentHeading?: string }): boolean {
+		return this.list().some((e) => e.owed.slides && sameLecture(e, target));
 	}
 
 	/** Whether this lecture is on the list with its transcript still to come. */

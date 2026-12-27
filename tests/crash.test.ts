@@ -712,6 +712,16 @@ describe("LectureSession: a recording survives", () => {
 		expect(crashed.transcript()).toBe(`![[${name}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** Part 2.\n\n**[0:10]** ⚠ Not transcribed (0:10–end)`);
 	});
 
+	it.each(["_Recording… (written up to 0:05)_", "*Recording… (written up to 0:05)*", "_Recording…_", "*Recording…*"])("a note that ends with %s is not whole, whoever tidied it", async (line) => {
+		const world = new World();
+		const entry: OpenRecording = { audioPath: "Courses/Bio/attachments/a.webm", notePath: "Courses/Bio/2026-11-18.md", course: "Bio", date: "2026-11-18", transcribedSec: 5, saysUntil: true };
+		world.journal.write(entry);
+		world.files.set(entry.audioPath, [1, 2, 3]);
+		world.notes.set(entry.notePath, `## Transcript\n\n![[a.webm]]\n\n**[0:00]** Words.\n\n${line}\n`);
+		await recoverInterrupted(world.journal, world.recoveryIO);
+		expect(world.transcript()).toBe("![[a.webm]]\n\n**[0:00]** Words.\n\n**[0:05]** ⚠ Not transcribed (0:05–end)");
+	});
+
 	it("a window that closed after its last write of the note and before that of the journal: the note is whole", async () => {
 		const world = new World();
 		const recorder = new FakeRecorder();

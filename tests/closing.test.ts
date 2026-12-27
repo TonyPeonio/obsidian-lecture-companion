@@ -92,6 +92,33 @@ describe.each([["per-lecture", NOTE], ["per-course-section", COURSE]])("closed w
 		expect(part(two, "Summary")).not.toContain("Loops");
 	});
 
+	it("right after Stop, while the slides are matched: they are matched at the next start", async () => {
+		haveOllama("### In one sentence\nLoops repeat.");
+		haveWhisper((n) => `Sentence number ${n} ${LONG}`);
+		const app = await startPlugin({ settings });
+		const session = app.plugin.session as Any;
+		let go: () => void = () => undefined;
+		const matched: string[] = [];
+		(app.plugin as Any).matchSlidesForSession = () => new Promise<void>((r) => (go = r));
+		await session.start("Bio", "2026-03-02");
+		machine.recorder?.hear(speech(100));
+		await until("the first sentences", () => session.segments.length > 0 && session.pipeline.lagSec === 0);
+		const stopped = session.stop();
+		await until("matching", () => session.status === "matching");
+		expect(list(app)).toMatchObject([{ path, owed: { transcript: false, slides: true, summary: true } }]);
+		// What is on the disk when the window is gone now: the next start matches them, then writes the summary.
+		const kept = [...(app.app as Any).localStorage] as [string, string][];
+		const files = Object.fromEntries(app.paths().map((p) => [p, app.read(p)]));
+		go();
+		await stopped;
+		expect(list(app)).toEqual([]);
+		const two = await startPlugin({ settings, files, before: (a: Any) => kept.forEach(([k, v]) => a.localStorage.set(k, v)) });
+		(two.plugin as Any).slidesForWaiting = async (e: Any) => void matched.push(e.path);
+		await finished(two);
+		expect(matched).toEqual([path]);
+		expect(part(two, "Summary")).toContain("Loops repeat.");
+	});
+
 	it("before anything was said: nothing waits", async () => {
 		haveWhisper(() => "");
 		const app = await startPlugin({ settings });
