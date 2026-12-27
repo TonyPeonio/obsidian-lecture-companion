@@ -87,7 +87,8 @@ to set it up, [Installing](install.md).
   the times out, and larger ones now and then give a wrong one; the plugin fills in and corrects
   them (see [Where the times come from](#where-the-times-come-from)). A lecture too long for
   one call to the model is read in parts and nothing is cut without a word (see
-  [Long lectures](#long-lectures)).
+  [Long lectures](#long-lectures)). Summarized again, the new summary takes the old one's place: what you
+  typed below the old one is moved to *My notes* first, changes inside it are replaced.
 - **Deadlines go to the course TODO list.** After a lecture is summarized, each line under the
   summary's *Announcements and deadlines* is also added as an unchecked checkbox under `## TODO`
   in the course note, in the summary's own words, with its `[mm:ss]` and a link back to the
@@ -437,7 +438,7 @@ note's folder: one course, dates from the file names (`2026-11-05`, `11-05-2026`
 language that writes the day first `05.10.2026` is the 5th of October; otherwise the date the note gives itself in its `date` property, its first
 line, a heading at its top or a line there such as `Created: October 5, 2026`, or the day the file was created or last changed, whichever is earlier; the
 dialog says when several notes without a date get the same day; a day without a year, such as `Oct 14`, is the last one there was, so in January
-it is that of last autumn; notes of one day become one lecture), slide matching set to automatic. Notes that are
+it is that of last autumn, but in a note that is split a coming lecture below this semester's stays in this semester; notes of one day become one lecture), slide matching set to automatic. Notes that are
 already lectures are skipped, so it is safe to run twice.
 
 ## Meetings (work, clubs, 1:1s)

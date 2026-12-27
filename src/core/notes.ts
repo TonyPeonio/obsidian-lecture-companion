@@ -113,13 +113,14 @@ export function plainLines(text: string): string {
 	return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
 }
 
-/** First date in a file name or text: 2026-11-05, 2026_11_05, 20261105, 11-05-2026, 11/5/26, "Nov 5 2026", "5 November 2026", "5. Oktober 2026", "2026年11月5日". `dayFirst`: 5/11/26 is 5 November. */
-export function detectDate(text: string, now: Date = new Date(), dayFirst = false): string | null {
+/** First date in a file name or text: 2026-11-05, 2026_11_05, 20261105, 11-05-2026, 11/5/26, "Nov 5 2026", "5 November 2026", "5. Oktober 2026", "2026年11月5日". `dayFirst`: 5/11/26 is 5 November. `near`: see `yearOf`. */
+export function detectDate(text: string, now: Date = new Date(), dayFirst = false, near = ""): string | null {
 	const iso = /(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)/.exec(text);
 	if (iso && valid(+iso[1], +iso[2], +iso[3])) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-	// "2026-9-5", "2026.9.9"
-	const [, isoYear = "", , isoMonth = "", isoDate = ""] = /(?<!\d)(\d{4})([-_./])(\d{1,2})\2(\d{1,2})(?!\d)/.exec(text) ?? [];
-	if (valid(+isoYear, +isoMonth, +isoDate)) return isoDay(+isoYear, +isoMonth, +isoDate);
+	// "2026-9-5", "2026.9.9"; "Unity 2022.3.10f1" is a version
+	const [, isoYear = "", , isoMonth = "", isoDate = ""] = /(?<!\d)(\d{4})([-_./])(\d{1,2})\2(\d{1,2})(?!\d|[abfp]\d)/.exec(text) ?? [];
+	// Not "MATH 2040-1-3", "Room 1010-2-3".
+	if (Math.abs(+isoYear - now.getFullYear()) <= 12 && valid(+isoYear, +isoMonth, +isoDate)) return isoDay(+isoYear, +isoMonth, +isoDate);
 	const num = NUMERIC_DATE.exec(text);
 	// "Theorem 13.2.10": neither end can be the year, so it is no date.
 	if (num && !(+num[1] > 12 && num[3].length === 2 && !recentYear(num[1], now) && !recentYear(num[3], now))) {
@@ -129,9 +130,9 @@ export function detectDate(text: string, now: Date = new Date(), dayFirst = fals
 	}
 	// "2026年10月5日", "10月5日"
 	const [, cjkYear, cjkMonth = "", cjkDay = ""] = /(?:(\d{4})\s*[年년]\s*)?(\d{1,2})\s*[月월]\s*(\d{1,2})\s*[日号號일]/.exec(text) ?? [];
-	const cjk = [cjkYear ? +cjkYear : yearOf(+cjkMonth, +cjkDay, now), +cjkMonth, +cjkDay] as const;
+	const cjk = [cjkYear ? +cjkYear : yearOf(+cjkMonth, +cjkDay, now, near), +cjkMonth, +cjkDay] as const;
 	if (valid(...cjk)) return isoDay(...cjk);
-	return namedDate(text.normalize("NFC"), now, dayFirst);
+	return namedDate(text.normalize("NFC"), now, dayFirst, near);
 }
 
 /**
@@ -166,14 +167,20 @@ const NAMED_DATE = new RegExp(
 /** What a number belongs to in "Lecture 4 Nov 5" and "Week 10 Oct 12". */
 const COUNTED = /(?<!\p{L})(?:lecture|lect?|class|session|week|wk|day|seminar|lab|recitation|discussion|tutorial|workshop|chapter|ch|part|unit|module|topic|nr|no|vorlesung|vl|woche|kapitel|cours|séance|semaine|clase|semana|aula|tema)[\s#.:]*$/iu;
 
-/** The year of a day that is written without one. Notes are of days gone by: in January, "Oct 14" was last autumn. */
-function yearOf(month: number, day: number, now: Date): number {
-	const year = now.getFullYear();
-	return new Date(year, month - 1, day) > addDays(now, 30) ? year - 1 : year;
+/**
+ * The year of a day that is written without one. Notes are of days gone by: in January, "Oct 14" was last autumn.
+ * But below "Oct 13" (`near`, YYYY-MM-DD), "Dec 1" is a lecture to come: a year later where that is nearer.
+ */
+function yearOf(month: number, day: number, now: Date, near: string): number {
+	const on = (year: number): number => new Date(year, month - 1, day).getTime();
+	const away = (year: number): number => Math.abs(on(year) - new Date(`${near}T00:00`).getTime());
+	const thisYear = now.getFullYear();
+	const year = on(thisYear) > addDays(now, 30).getTime() ? thisYear - 1 : thisYear;
+	return near && away(year + 1) < away(year) ? year + 1 : year;
 }
 
 /** "Nov 5 2026", "5 November 2026", "5. Oktober", "5 de octubre de 2026", "5-Nov-2026". */
-function namedDate(text: string, now: Date, dayFirst: boolean): string | null {
+function namedDate(text: string, now: Date, dayFirst: boolean, near: string): string | null {
 	for (const found of text.matchAll(NAMED_DATE)) {
 		const [before, mark] = [found[1], found[2]];
 		const month = MONTHS.findIndex((_, i) => found[3 + i] !== undefined) + 1;
@@ -185,7 +192,7 @@ function namedDate(text: string, now: Date, dayFirst: boolean): string | null {
 			if (year || mark === "." || COUNTED.test(text.slice(0, found.index))) day = after;
 			else if (recentYear(after, now)) y = 2000 + +after;
 		} else if (mark === "." && !year && !dayFirst) continue; // "3. March on Washington" is a numbered heading
-		if (!y) y = yearOf(month, +day, now);
+		if (!y) y = yearOf(month, +day, now, near);
 		if (valid(y, month, +day)) return isoDay(y, month, +day);
 	}
 	return null;
@@ -522,13 +529,26 @@ export function headingsBelow(markdown: string, level: number, keepTitle = false
 /** The parts of a summary, as versions up to 0.13.6 wrote them into a date section: beside "### Summary", not under it. */
 const OLD_PART = /^### (?:In one sentence|Overview|Key points|Discussion|Decisions|Action items|Open questions|Terms and definitions|Worked examples and formulas|Announcements and deadlines|Questions from class|Questions to review|Left out of this summary)\s*$/i;
 
-/** A date section without such a summary: from "In one sentence" right behind "Summary" to the first heading that is no part of it. */
+/** What a list line begins with: "1.", "-", "- [ ]"; "" for any other line. */
+const listMark = (line: string): string => (/^\s*(?:\d+[.)]|[-*+](?:\s+\[[ xX]\])?)\s/.exec(line)?.[0] ?? "").replace(/\d+/, "1").replace(/x/i, " ").trim();
+
+/**
+ * A date section without such a summary: from "In one sentence" right behind "Summary" to the first heading that is no part of it.
+ * The day ended there, so what was typed below its last list (another kind of line, or anything after an empty line) goes to My notes.
+ */
 function withoutOldSummary(section: string): string {
 	const lines = section.split("\n");
 	const from = findSection(lines, `### ${SECTION_SUMMARY}`)?.bodyEnd ?? lines.length;
-	let to = from;
-	if (/^### In one sentence\s*$/i.test(lines[from] ?? "")) while (OLD_PART.test(lines[to] ?? "")) to += findSection(lines.slice(to), lines[to] ?? "")?.bodyEnd ?? 1;
-	return [...lines.slice(0, from), ...lines.slice(to)].join("\n");
+	let [to, last] = [from, from];
+	if (/^### In one sentence\s*$/i.test(lines[from] ?? "")) while (OLD_PART.test(lines[to] ?? "")) to += findSection(lines.slice((last = to)), lines[to] ?? "")?.bodyEnd ?? 1;
+	if (to === from) return section;
+	const first = lines.findIndex((l, i) => i > last && l.trim());
+	const mark = listMark(lines[first] ?? "");
+	// A model that leaves a line empty between its points does so from the first one on.
+	const loose = mark && !lines[first + 1]?.trim();
+	const own = lines.findIndex((l, i) => i > first && i < to && l.trim() && ((mark && listMark(l) !== mark) || (!loose && !lines[i - 1]?.trim())));
+	const rest = [...lines.slice(0, from), ...lines.slice(to)].join("\n");
+	return own < 0 ? rest : upsertSection(rest, `### ${SECTION_MY_NOTES}`, lines.slice(own, to).join("\n"), "append");
 }
 
 /**
@@ -567,7 +587,9 @@ export function nestedSectionBody(markdown: string, parentHeading: string, child
 	const lines = markdown.split("\n");
 	const parent = findSection(lines, parentHeading);
 	if (!parent) return null;
-	return sectionBody(lines.slice(parent.bodyStart, parent.bodyEnd).join("\n"), childHeading);
+	// The plugin's own sections are one level below the date: a "Summary" deeper down is a heading in the student's notes.
+	const heading = OWN_SECTION.test(`# ${childHeading}`) ? `${"#".repeat(Math.min(6, parent.level + 1))} ${childHeading}` : childHeading;
+	return sectionBody(lines.slice(parent.bodyStart, parent.bodyEnd).join("\n"), heading);
 }
 
 /**
@@ -588,7 +610,9 @@ export function oneLineSummary(summary: string): string | null {
 	const pick = (heading: string, firstSentence = false): string | null => {
 		const body = sectionBody(summary, heading);
 		if (!body) return null;
-		const line = body.split("\n").map((l) => l.trim()).find((l) => l.length > 0 && !/^_[^_]*_$/.test(l));
+		// Not a line that only announces the next one: "**In one sentence**", "Here is a summary:".
+		const announces = (l: string): boolean => firstSentence && /^\*\*[^*]*[^*.!?。！？]\*\*$|[:：]\**$/.test(l);
+		const line = body.split("\n").map((l) => l.trim()).find((l) => l.length > 0 && !/^_[^_]*_$/.test(l) && !announces(l));
 		if (!line) return null;
 		let text = line.replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "");
 		if (firstSentence) text = /^.*?[.!?](?=\s|$)/.exec(text)?.[0] ?? text;

@@ -82,7 +82,7 @@ export function splitEntries(markdown: string, now: Date = new Date(), dayFirst 
 		if (!inFence && isEntryHeader(line, dayFirst)) {
 			flush(i - 1);
 			const title = line.trim().replace(/^#{1,6}\s+/, "").replace(/[*_`]+/g, "").trim();
-			const own = detectDate(title, now, dayIsFirst);
+			const own = detectDate(title, now, dayIsFirst, lastDate ?? "");
 			current = { title, date: own ?? lastDate, text: "", startLine: i, endLine: i, preamble: false, inherited: own === null && lastDate !== null };
 			if (own) lastDate = own;
 			continue;

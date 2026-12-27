@@ -80,6 +80,10 @@ function dayOfFile(file: TFile): string {
 
 /** The lectures that had no summary when they were recorded (`LectureSession.noSummaryYet`); local to this device and vault. */
 const NO_SUMMARY_KEY = "lecture-companion-no-summary-yet";
+/** The questions of the flashcards that the plugin wrote (`LectureSession.cardsMade`); local to this device and vault. */
+const CARDS_MADE_KEY = "lecture-companion-cards-made";
+/** Where the summaries end that the plugin wrote (`LectureSession.summaryEnds`); local to this device and vault. */
+const SUMMARY_ENDS_KEY = "lecture-companion-summary-ends";
 
 export default class LectureCompanionPlugin extends Plugin {
 	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS };
@@ -228,10 +232,14 @@ export default class LectureCompanionPlugin extends Plugin {
 		setReporter((summary) => new ReportModal(this.app, this, summary).open());
 		this.setUpBatterySaver();
 		this.session = new LectureSession(this);
-		const { noSummaryYet } = this.session;
-		const kept = this.app.loadLocalStorage(NO_SUMMARY_KEY) as unknown;
-		for (const key of Array.isArray(kept) ? (kept as unknown[]) : []) if (typeof key === "string") noSummaryYet.add(key);
-		this.session.saveNoSummaryYet = () => this.app.saveLocalStorage(NO_SUMMARY_KEY, noSummaryYet.size > 0 ? [...noSummaryYet] : null);
+		const kept = (name: string, keys: Set<string>): (() => void) => {
+			const read = this.app.loadLocalStorage(name) as unknown;
+			for (const key of Array.isArray(read) ? (read as unknown[]) : []) if (typeof key === "string") keys.add(key);
+			return () => this.app.saveLocalStorage(name, keys.size > 0 ? [...keys] : null);
+		};
+		this.session.saveNoSummaryYet = kept(NO_SUMMARY_KEY, this.session.noSummaryYet);
+		this.session.saveCardsMade = kept(CARDS_MADE_KEY, this.session.cardsMade);
+		this.session.saveSummaryEnds = kept(SUMMARY_ENDS_KEY, this.session.summaryEnds);
 		const awake = new KeepAwake();
 		const finishing = ["transcribing", "finishing", "matching", "summarizing"];
 		this.register(this.session.subscribe(() => awake.set(finishing.includes(this.session.status))));

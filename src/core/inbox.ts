@@ -145,7 +145,8 @@ export function recordingTime(fileName: string, mtime: number, now: Date = new D
 	// A date without a time: with the name of a month, or in digits with a four-digit year.
 	const trusted = NUMERIC_DATE.test(name) || (!SHORT_YEAR_DATE.test(name) && MONTH_WORD.test(name.normalize("NFC")));
 	// "05.10.2026" may be either day: the one on which the file was written, if it is one of the two.
-	const read = trusted ? [detectDate(name, now, dayFirst), detectDate(name, now, !dayFirst)] : [];
+	// "Midterm review Nov 20", made in October, is not of last November.
+	const read = trusted ? [dayFirst, !dayFirst].map((first) => detectDate(name, now, first, toISODate(modified))) : [];
 	const iso = read.find((day) => day === toISODate(modified)) ?? read[0] ?? null;
 	if (iso) {
 		const [y, m, d] = iso.split("-").map(Number);

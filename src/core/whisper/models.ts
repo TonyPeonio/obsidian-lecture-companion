@@ -116,17 +116,25 @@ async function resumeModel(modelsDir: string, entry: ModelEntry, dest: string, d
 	const part = `${dest}.part`;
 	const begun = (await deps.exists(part)) ? await deps.size(part) : 0;
 	if (begun > entry.bytes) await deps.unlink(part);
+	/** Removes what is left of another model's download. False: there was nothing. */
+	const clearOthers = async (): Promise<boolean> => {
+		let some = false;
+		for (const other of WHISPER_MODELS.includes(entry) ? WHISPER_MODELS : []) {
+			const file = modelPath(modelsDir, other);
+			if (running.has(file) || !(await deps.exists(`${file}.part`))) continue;
+			await deps.unlink(`${file}.part`);
+			some = true;
+		}
+		return some;
+	};
 	try {
 		await fetchModel(entry, part, dest, deps, onProgress, signal);
-		// What is left of another model's download is not wanted any more.
-		if (WHISPER_MODELS.includes(entry)) {
-			for (const other of WHISPER_MODELS) {
-				const file = modelPath(modelsDir, other);
-				if (!running.has(file) && (await deps.exists(`${file}.part`))) await deps.unlink(`${file}.part`);
-			}
-		}
+		// It is not wanted any more.
+		await clearOthers();
 		return dest;
 	} catch (err) {
+		// The disk is full, and the other download takes the room that is needed here.
+		if (/ENOSPC/.test(String(err)) && !signal?.aborted && (await clearOthers())) return fetchModel(entry, part, dest, deps, onProgress, signal);
 		// The end of what a crash left can be damaged: once more, from the beginning.
 		if (begun > 0 && begun <= entry.bytes && err instanceof ModelDownloadError && !signal?.aborted) return fetchModel(entry, part, dest, deps, onProgress, signal);
 		throw err;

@@ -5,7 +5,7 @@ import { LcNotice as Notice, logError, noteWritten } from "./report-modal";
 import { Chunker, inPlace } from "./core/audio/chunker";
 import { TranscriptionPipeline, type PipelineProgress, type TranscriptSegment } from "./core/audio/pipeline";
 import { flashcardsOfNote } from "./core/anki";
-import { generateFlashcards, SECTION_FLASHCARDS, withOwnCards, type FlashcardInput } from "./core/flashcards";
+import { extractReviewQuestions, generateFlashcards, SECTION_FLASHCARDS, withOwnCards, type FlashcardInput } from "./core/flashcards";
 import { extractTodos, headingsBelow, safeFileName, sectionBody, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
 import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
@@ -187,6 +187,15 @@ export class LectureSession {
 	 */
 	readonly noSummaryYet = new Set<string>();
 	saveNoSummaryYet = (): void => undefined;
+	/**
+	 * The questions of the plugin's own cards (a key as in `deadlinesOwed`, a line end, the question): the next cards take
+	 * their place, whatever the summary asks by then. Any other card is the student's. Kept over a restart by main.ts.
+	 */
+	readonly cardsMade = new Set<string>();
+	saveCardsMade = (): void => undefined;
+	/** The last line of each lecture's summary as the plugin wrote it (a key and a line end before it): what stands below it is the student's. Kept over a restart by main.ts. */
+	readonly summaryEnds = new Set<string>();
+	saveSummaryEnds = (): void => undefined;
 	/** The writes of the note that typed notes asked for, one after the other; never rejects. */
 	private typedSaved: Promise<void> = Promise.resolve();
 	/** Resolved unless a session is starting and its note is not known yet (see `targetSettled`). */
@@ -377,10 +386,14 @@ export class LectureSession {
 			moved.set(`${movedTo(path)}${rest}`, before);
 		}
 		this.deadlinesOwed = moved;
-		const none = [...this.noSummaryYet].map((key) => key.replace(/^[^\n]*/, (path) => movedTo(path)));
-		this.noSummaryYet.clear();
-		for (const key of none) this.noSummaryYet.add(key);
+		for (const keys of [this.noSummaryYet, this.cardsMade, this.summaryEnds]) {
+			const now = [...keys].map((key) => key.replace(/^[^\n]*/, (path) => movedTo(path)));
+			keys.clear();
+			for (const key of now) keys.add(key);
+		}
 		this.saveNoSummaryYet();
+		this.saveCardsMade();
+		this.saveSummaryEnds();
 	}
 
 	/**
@@ -575,8 +588,10 @@ export class LectureSession {
 			if (this.audioPath) await this.writeTranscript().catch(() => undefined);
 		} catch (err) {
 			noAnswer?.hide();
+			// Switched off meanwhile: the plugin may be on again and record under this very name. The next start clears up what is left.
+			if (this.disposed) this.writer = undefined;
 			await this.recorder.stop().catch(() => undefined);
-			await this.discardAudioCopy();
+			if (!this.disposed) await this.discardAudioCopy();
 			this.clearTimers();
 			this.status = "error";
 			// After the status: a start that failed is not busy with any note.
@@ -1482,8 +1497,11 @@ export class LectureSession {
 		await allowWrite();
 		await this.keepWordsUnderPlaceholder(target);
 		const replaced = (await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "";
+		// The cards in the note answer the summary that goes now. (0.13.6 and earlier wrote its questions beside "Summary" in a date section.)
+		this.rememberCards(target, extractReviewQuestions(replaced || `### Questions to review\n${(await this.plugin.vault.readSection(target, "Questions to review")) ?? ""}`));
 		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text, "replace");
 		this.setNoSummary(target, false);
+		this.rememberEnd(target, text);
 		// From here until the deadlines are in the course note, this summary's bullets are owed: the
 		// list's work can be stopped at each of the questions below (the user records into this note,
 		// asks the chat model for something, the battery falls), and the summary written next would
@@ -1529,7 +1547,7 @@ export class LectureSession {
 		// Opt-in: answer the review questions from the transcript and write them as Spaced Repetition cards.
 		if (settings.flashcards && kind === "lecture" && text) {
 			await allowWrite();
-			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined, replaced, conversation: result.conversation }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
+			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined, conversation: result.conversation }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
 		}
 		return { text, tooShort: null };
 	}
@@ -1543,13 +1561,42 @@ export class LectureSession {
 		this.saveNoSummaryYet();
 	}
 
-	/** What the student wrote beside "No summary yet" or "The summary will be written …", or in its place, goes to My notes before the first summary takes it. */
+	/** The questions of cards the plugin made for a lecture, those of the last 300 lectures or so (see `cardsMade`). */
+	private rememberCards(target: NoteTarget, questions: readonly string[]): void {
+		if (questions.length === 0) return;
+		for (const question of questions) this.cardsMade.add(`${target.path}\n${target.parentHeading ?? ""}\n${question}`);
+		for (const oldest of [...this.cardsMade].slice(0, -2000)) this.cardsMade.delete(oldest);
+		this.saveCardsMade();
+	}
+
+	/** Where a lecture's summary ends (see `summaryEnds`), for the last 400 lectures. */
+	private rememberEnd(target: NoteTarget, summary: string): void {
+		const key = `${target.path}\n${target.parentHeading ?? ""}\n`;
+		for (const known of [...this.summaryEnds]) if (known.startsWith(key)) this.summaryEnds.delete(known);
+		this.summaryEnds.add(key + (summary.trim().split("\n").pop() ?? "").trim());
+		for (const oldest of [...this.summaryEnds].slice(0, -400)) this.summaryEnds.delete(oldest);
+		this.saveSummaryEnds();
+	}
+
+	/**
+	 * What the student wrote beside "No summary yet" or "The summary will be written …", or in its place, goes to My
+	 * notes before the first summary takes it, and so does what they wrote below a summary before the next one does.
+	 */
 	private async keepWordsUnderPlaceholder(target: NoteTarget): Promise<void> {
 		const lines = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").split("\n");
+		const key = `${target.path}\n${target.parentHeading ?? ""}\n`;
+		const end = [...this.summaryEnds].find((known) => known.startsWith(key))?.slice(key.length);
+		const at = end ? lines.map((l) => l.trim()).lastIndexOf(end) : -1;
+		if (at >= 0) {
+			const below = lines.slice(at + 1).join("\n").trim();
+			if (below) await this.plugin.vault.writeSection(target, "My notes", below, "append");
+			return;
+		}
 		const own = lines.filter((l) => !isSummaryPlaceholder(l) && !/^_(?:No summary yet|The model returned an empty summary)\._$/.test(l.trim()));
 		const words = own.join("\n").trim();
 		// A summary has headings or times; words with neither are not one.
-		const none = this.noSummaryYet.has(`${target.path}\n${target.parentHeading ?? ""}`);
+		// With this heading it is the plugin's own, written on another computer and brought here by a sync.
+		const none = this.noSummaryYet.has(`${target.path}\n${target.parentHeading ?? ""}`) && !/^#{3,6} In one sentence\s*$/im.test(words);
 		const typed = own.length < lines.length || none || !HEADING_OR_TIME.test(words);
 		if (typed && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
 	}
@@ -1585,7 +1632,10 @@ export class LectureSession {
 			}
 			await allowWrite();
 			const there = (await this.plugin.vault.readSection(target, SECTION_FLASHCARDS)) ?? "";
-			await this.plugin.vault.writeSection(target, SECTION_FLASHCARDS, withOwnCards(cards, there, [input.summary, input.replaced ?? ""]), "replace");
+			const key = `${target.path}\n${target.parentHeading ?? ""}\n`;
+			const made = [...this.cardsMade].filter((card) => card.startsWith(key)).map((card) => card.slice(key.length));
+			await this.plugin.vault.writeSection(target, SECTION_FLASHCARDS, withOwnCards(cards, there, [input.summary], made), "replace");
+			this.rememberCards(target, cards.map((card) => card.question));
 			new Notice(t(cards.length === 1 ? "notice.card" : "notice.cards", { count: cards.length }), 4000);
 			return cards.length;
 		} catch (err) {
