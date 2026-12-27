@@ -585,7 +585,7 @@ export const FR: Translation = {
 
 	"slides.noSite": "Aucune plateforme de cours n’est configurée (c’est facultatif) : choisissez Canvas ou Moodle dans les paramètres, sous « Plateforme de cours », pour récupérer des diapositives. Tout le reste fonctionne sans elle.",
 	"slides.noCourse": "Aucune matière de {site} ne correspond à « {course} », donc aucune diapositive n’a été récupérée. Si elle y porte un autre nom, indiquez-le dans les paramètres, sous « Noms des matières dans le coffre ».",
-	"slides.noFiles": "Aucun fichier de diapositives trouvé dans cette matière sur {site}. Si les diapositives sont ailleurs, enregistrez-les en PDF et faites glisser le fichier dans la section des diapositives de la note.",
+	"slides.noFiles": "Aucun fichier de diapositives trouvé dans cette matière sur {site}. Si les diapositives sont ailleurs, enregistrez-les en PDF et faites glisser le fichier dans la section « Slides » de la note.",
 	"slides.meeting": "« {name} » est une série de réunions et n’a donc pas de diapositives sur une plateforme de cours. Si c’est une matière, retirez-la de la liste dans les paramètres, sous « Séries de réunions ».",
 	"slides.meetingPull": "« {name} » est une série de réunions ; il n’y a pas de diapositives à récupérer. Videz le champ de la matière pour récupérer celles de toutes les matières.",
 	"slides.pulling": "Récupération des diapositives sur {site}…",
@@ -617,7 +617,7 @@ export const FR: Translation = {
 	"pick.hintNone": "Aucun de ces fichiers ne correspond bien au cours ; aucun n’est donc coché. Ses diapositives ne sont peut-être pas encore sur le site : cliquez sur « Passer » et choisissez-les plus tard avec la commande « {command} ».",
 	"pick.hintNoTranscript": "Il n’y a pas encore de transcription ; le classement dépend donc seulement de la ressemblance avec un diaporama. Cochez celui de ce cours.",
 	"pick.hintAuto": "La meilleure correspondance est-elle en général la bonne ? « Joindre et ne plus demander » la joint sans cette liste quand elle l’emporte nettement. « Toujours prendre la meilleure » ne demande plus jamais rien, même en cas de doute. Vous pouvez revenir en arrière dans les paramètres.",
-	"pick.notHere": "Pas dans la liste ? Enregistrez les diapositives en PDF et faites glisser le fichier dans la section des diapositives de la note de cours.",
+	"pick.notHere": "Pas dans la liste ? Enregistrez les diapositives en PDF et faites glisser le fichier dans la section « Slides » de la note de cours.",
 	"pick.attach": "Joindre la sélection",
 	"pick.auto": "Joindre et ne plus demander",
 	"pick.always": "Toujours prendre la meilleure",

@@ -50,12 +50,13 @@ export async function importNotesAsLecture(plugin: LectureCompanionPlugin, opts:
 	}
 }
 
-/** Adds the text under My notes, unless it stands in the note already (the same notes imported a second time). */
-async function addNotes(plugin: LectureCompanionPlugin, target: NoteTarget, notes: string): Promise<void> {
+/** Adds the text under My notes. False: it stands in the note already (the same notes imported a second time). */
+async function addNotes(plugin: LectureCompanionPlugin, target: NoteTarget, notes: string): Promise<boolean> {
 	// The whole note for a lecture of its own: headings in the notes end the section "My notes" early.
 	const there = target.parentHeading ? ((await plugin.vault.readSection(target, SECTION_MY_NOTES)) ?? "") : await plugin.vault.read(target.path);
-	if (`\n\n${there.trim()}\n\n`.includes(`\n\n${notes}\n\n`)) return;
+	if (`\n\n${there.trim()}\n\n`.includes(`\n\n${notes}\n\n`)) return false;
 	await plugin.vault.writeSection(target, SECTION_MY_NOTES, notes, "append");
+	return true;
 }
 
 async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions): Promise<ImportResult> {
@@ -73,6 +74,7 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 	const target = plugin.noteTargetFor(course, opts.date);
 	const inPlace = opts.sourcePath !== undefined && opts.sourcePath === target.path;
 	let created = false;
+	let isNew = true;
 	if (perLecture) {
 		if (inPlace) {
 			// Upgrade the existing file: keep its text, add the layout around it.
@@ -97,15 +99,16 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 			}
 		} else {
 			created = await plugin.vault.createIfMissing(target.path, renderLectureNote({ course, date: opts.date, myNotes: notes, kind }));
-			if (!created) await addNotes(plugin, target, notes);
+			if (!created) isNew = await addNotes(plugin, target, notes);
 		}
 		await plugin.ensureCourseLink(course, opts.date, target.path);
 	} else {
 		await plugin.ensureLectureNote(course, opts.date);
-		await addNotes(plugin, target, notes);
+		isNew = await addNotes(plugin, target, notes);
 	}
 
-	const todosAdded = await plugin.addCourseTodos(course, todos, true);
+	// The same notes a second time: a task that was ticked since then is done, not a new one in the same words.
+	const todosAdded = await plugin.addCourseTodos(course, todos, isNew);
 
 	let slides = false;
 	if (opts.matchSlides !== "off" && plugin.lms().configured && kind === "lecture") {

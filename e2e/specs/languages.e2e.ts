@@ -125,7 +125,9 @@ describe("Lecture Companion in Obsidian's language", function () {
 			const setup = ".lc-setup-modal .modal-content";
 			await browser.waitUntil(async () => !(await look(setup)).texts.includes(words["setup.checking"]), { timeout: 30_000, timeoutMsg: "the setup went on checking" });
 			const shown = await fits(setup, "setup");
-			for (const key of ["setup.intro", "setup.language", "setup.localDesc", "setup.hostedDesc", "setup.hereStart", "setup.hostedButton"] as const) expect(shown).toContain(words[key].trim());
+			// Where the notes go stands behind it.
+			expect(shown.filter((text) => text.startsWith(words["setup.intro"].trim()))).toHaveLength(1);
+			for (const key of ["setup.language", "setup.localDesc", "setup.hostedDesc", "setup.hereStart", "setup.hostedButton"] as const) expect(shown).toContain(words[key].trim());
 			// How to install it on this system stands after it.
 			expect(shown.filter((text) => text.startsWith(words["setup.whisperMissing"]))).toHaveLength(1);
 			expect(await browser.execute(() => document.querySelector("#lc-setup-language option[value='de']")?.textContent)).toBe(german);

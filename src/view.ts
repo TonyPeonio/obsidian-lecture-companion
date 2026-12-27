@@ -17,7 +17,7 @@ import type { ServerState } from "./core/whisper/server";
 import { locateWhisperServer } from "./core/whisper/locate";
 import { nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
 import { findModel, isModelInstalled } from "./core/whisper/models";
-import { reasonOf, t } from "./i18n";
+import { dayFirst, reasonOf, t } from "./i18n";
 import { CaptionsModal, type CaptionsChoice } from "./captions-modal";
 import { isCaptionFile, parseCaptions } from "./core/captions";
 import { speechUrl } from "./speech";
@@ -65,6 +65,8 @@ export class LectureView extends ItemView {
 	private noteDraft = new NoteDraft();
 	/** The day on which the date was typed here. Typed on another day, or never, it is not meant for a new recording. */
 	private dateTypedOn = "";
+	/** Another course or date was typed since the session began: the note buttons mean that lecture (see `noteInQuestion`). */
+	private typedSince = false;
 	/** The session's state when it was last drawn: a new lecture begins with an empty panel. */
 	private shown = "";
 	private fileInput!: HTMLInputElement;
@@ -170,8 +172,12 @@ export class LectureView extends ItemView {
 		// is there (a path lookup, the vault is not read), also when a note is created, renamed or
 		// deleted, and when the pointer or the keyboard reaches the toolbar (Local Vault Agent may
 		// have been switched on or off since).
-		this.courseInput.addEventListener("input", () => this.syncNoteButtons());
+		this.courseInput.addEventListener("input", () => {
+			this.typedSince = true;
+			this.syncNoteButtons();
+		});
 		this.dateInput.addEventListener("input", () => {
+			this.typedSince = true;
 			this.dateTypedOn = toISODate();
 			this.syncNoteButtons();
 		});
@@ -250,7 +256,10 @@ export class LectureView extends ItemView {
 		const session = this.plugin.session;
 		this.unsubscribe.push(
 			session.subscribe(() => {
-				if (session.status === "starting" && this.shown !== "starting") this.rebuildTranscript();
+				if (session.status === "starting" && this.shown !== "starting") {
+					this.typedSince = false;
+					this.rebuildTranscript();
+				}
 				// Which lecture is left out of the waiting list depends on it (see `renderQueue`).
 				if (session.status !== this.shown) this.queueDirty = true;
 				this.shown = session.status;
@@ -286,8 +295,9 @@ export class LectureView extends ItemView {
 		const session = this.plugin.session;
 		const course = this.courseInput.value.trim();
 		const date = this.dateInput.value || toISODate();
-		// The session's own (it may have been renamed since), until another lecture is typed after it.
-		const own = session.isLive || !course || (date === session.date && course.toLowerCase() === session.course.toLowerCase());
+		// The session's own (it may have been renamed since, and a recording can have a day of its own: `dateOf`),
+		// until another lecture is typed after it.
+		const own = session.isLive || !course || !this.typedSince || (date === session.date && course.toLowerCase() === session.course.toLowerCase());
 		return (own ? session.target : undefined) ?? (course ? this.plugin.noteTargetFor(course, date) : undefined);
 	}
 
@@ -416,7 +426,10 @@ export class LectureView extends ItemView {
 			return;
 		}
 		// The panel may have been open since yesterday.
-		if (this.dateTypedOn !== toISODate()) this.dateInput.value = toISODate();
+		if (this.dateTypedOn !== toISODate()) {
+			this.dateInput.value = toISODate();
+			this.dateTypedOn = "";
+		}
 		try {
 			await this.applyMeeting(course);
 			await session.start(course, this.dateInput.value || toISODate());
@@ -556,7 +569,7 @@ export class LectureView extends ItemView {
 		this.rebuildTranscript();
 		try {
 			await this.applyMeeting(course);
-			const target = await this.plugin.importCaptions(course, this.dateInput.value || toISODate(), choice.captions.segments, choice.video);
+			const target = await this.plugin.importCaptions(course, this.dateShown(), choice.captions.segments, choice.video);
 			if (target) noteWritten(this.plugin, t("notice.captionsWritten", { path: target.path }), target.path);
 		} catch (err) {
 			new Notice(t("notice.captionsFailed", { reason: reasonOf(err) }), 10_000);
@@ -595,7 +608,7 @@ export class LectureView extends ItemView {
 				const pcm = await decodeAudioFile(media.bytes);
 				notice.hide();
 				this.rebuildTranscript();
-				const target = await this.plugin.session.transcribeAudio(course, this.dateInput.value || toISODate(), pcm, media);
+				const target = await this.plugin.session.transcribeAudio(course, this.dateShown(), pcm, media);
 				if (target) noteWritten(this.plugin, t("notice.noteWritten", { path: target.path }), target.path);
 			});
 		} catch (err) {
@@ -668,10 +681,15 @@ export class LectureView extends ItemView {
 	 * keeps its date: it is the next recording's, and the status line names the file's.
 	 */
 	private dateOf(file: File): string {
-		// The panel may have been open since yesterday.
-		const shown = (this.dateTypedOn === toISODate() && this.dateInput.value) || toISODate();
-		const time = recordingTime(file.name, file.lastModified);
+		const shown = this.dateShown();
+		const time = recordingTime(file.name, file.lastModified, undefined, dayFirst());
 		return shown === toISODate() && time.kind !== "end" ? toISODate(time.at) : shown;
+	}
+
+	/** The date in the panel, for something that is imported: today where nobody typed another day (the panel may have been open since yesterday). */
+	private dateShown(): string {
+		const date = this.dateInput.value;
+		return date && this.dateTypedOn && date !== this.dateTypedOn ? date : toISODate();
 	}
 
 	/** Paste box for notes that exist only as text (another app, an old file, a chat export). */
@@ -704,6 +722,7 @@ export class LectureView extends ItemView {
 		session.reset();
 		this.courseInput.value = "";
 		this.dateInput.value = toISODate();
+		this.dateTypedOn = "";
 		this.meetingTouched = false;
 		this.syncMeeting();
 		this.rebuildTranscript();
@@ -1049,7 +1068,7 @@ export class LectureView extends ItemView {
 		this.summaryEl.empty();
 		if (!markdown.trim()) return;
 		// Into a box of its own: the next summary, or an emptied panel, can come before this one is done.
-		await MarkdownRenderer.render(this.app, markdown, this.summaryEl.createDiv(), this.plugin.session.target?.path ?? "", this);
+		await MarkdownRenderer.render(this.app, markdown, this.summaryEl.createDiv(), this.plugin.session.summarized?.path ?? "", this);
 	}
 }
 

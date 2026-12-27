@@ -330,6 +330,7 @@ export class RecordingInbox {
 		this.setWorking(true);
 		const reading = new Notice(t("inbox.reading", { name }), 0);
 		let ended = false;
+		let begun = false;
 		try {
 			// A notice stays until it is closed, and a list is drawn once: the file may have grown since
 			// it was offered (a sync tool that went on after a pause). Then it is not read half-written.
@@ -361,6 +362,7 @@ export class RecordingInbox {
 			let changed = false;
 			let gone = false;
 			let resumed = false;
+			begun = true;
 			const target = await plugin.session.transcribeAudio(course, date, pcm, {
 				name: inboxRecordingName(course, date, offer.stamp, name),
 				prior: (current, note) => {
@@ -418,8 +420,11 @@ export class RecordingInbox {
 			ended = target !== undefined;
 		} catch (err) {
 			reading.hide();
-			const reason = reasonOf(err).replace(/[.!?\s]+$/, "");
-			new Notice(t("inbox.failed", { name, reason: `${reason}.` }), 12_000);
+			const failed = t("inbox.failed", { name, reason: `${reasonOf(err).replace(/[.!?\s]+$/, "")}.` });
+			// Only its summary is missing: the note is written and the recording is in its place, as after a file from the panel.
+			ended = begun && plugin.session.onlySummaryMissing;
+			if (ended) plugin.sayEnded(err as Error, failed);
+			else new Notice(failed, 12_000);
 		} finally {
 			this.setWorking(false);
 		}
@@ -429,8 +434,8 @@ export class RecordingInbox {
 	/** One of several recordings is done: the others are asked about again, unless a question about them is still there. */
 	private offerRest(): void {
 		const open = [...this.notices].some((n) => n.messageEl.isConnected);
-		const rest = open ? [] : this.tracker.unanswered();
-		if (rest.length > 0) this.offer(rest, true);
+		// By the next tick, which asks only when nothing is running: Record may have ended this one.
+		for (const file of open ? [] : this.tracker.unanswered()) this.tracker.later(file);
 	}
 
 	/** Whether the offered file is still arriving (or gone): then it is not read now, and a file that grows is offered again later. */

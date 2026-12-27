@@ -181,13 +181,16 @@ export class SlideMatcher {
 		};
 		const count = list.filter((file) => known(file) === undefined).length;
 		let n = 0;
+		// One message for files that cannot be downloaded: they are tried again at every match.
+		let told = false;
 		for (const file of list) {
 			files.set(file.id, file);
 			let text = known(file);
 			if (text === undefined) {
 				n++;
 				req.onStatus?.(t("slides.reading", { file: file.displayName, n, count }));
-				const read = await this.extract(file);
+				const read = await this.extract(file, !told);
+				if (read === null && !file.locked) told = true;
 				text = read ?? "";
 				// Not downloaded (no connection, or not open to students yet): tried again at the next match.
 				if (read !== null) {
@@ -207,7 +210,7 @@ export class SlideMatcher {
 	}
 
 	/** A deck's text, "" when it has none that can be read; null when it could not be downloaded. */
-	private async extract(file: CanvasFile): Promise<string | null> {
+	private async extract(file: CanvasFile, tell: boolean): Promise<string | null> {
 		if (slideKind(file.displayName, file.contentType) === "other") return "";
 		let downloaded = false;
 		try {
@@ -216,7 +219,7 @@ export class SlideMatcher {
 			return (await extractSlideText(file.displayName, bytes, { loadPdfJs: () => loadPdfJs() as Promise<PdfJsLike> }, contentType)) ?? "";
 		} catch (err) {
 			// Not open to students yet: nothing they can do about it, and it is tried again at every lecture.
-			if (!file.locked) new Notice(t("slides.notRead", { file: file.displayName, reason: reasonOf(err) }), 6000);
+			if (!file.locked && (tell || downloaded)) new Notice(t("slides.notRead", { file: file.displayName, reason: reasonOf(err) }), 6000);
 			return downloaded ? "" : null;
 		}
 	}

@@ -618,7 +618,9 @@ export async function summarizeLectureDetailed(
 			onCutOff: () => (cutOff = true),
 		});
 		// The fence around the whole answer comes off first: with it, the last fence would look like a block that is left open.
-		return closeFence(stripOuterFence(tidyAnswer(text).trim()));
+		// Twice for one that was cut off in a code block inside that fence: the first pass closes the outer one, the second the inner.
+		const unwrap = (answer: string): string => closeFence(stripOuterFence(answer));
+		return unwrap(unwrap(tidyAnswer(text).trim()));
 	};
 	const endMissing = (what: string): string => `${what} was cut off by the chat server before it was complete, most often because the context window is too small (${cfg.numCtx} tokens are asked for); its end is missing.`;
 	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${headingsBelow(text, 2)}\n\n${leftOutNote(omissions)}` : text);
@@ -716,8 +718,8 @@ export async function summarizeLecture(
  */
 export function stripThinkTags(text: string): string {
 	return text
-		.replace(/<think>[\s\S]*?<\/think>\s*/g, "")
-		// Not a `</think>` between backticks: that is the lecture speaking about it.
+		// Not a tag between backticks: that is the lecture speaking about it.
+		.replace(/(?:(?<!`)<think>|<think>(?!`))[\s\S]*?(?:(?<!`)<\/think>|<\/think>(?!`))\s*/g, "")
 		.replace(/^[\s\S]*(?:(?<!`)<\/think>|<\/think>(?!`))\s*/, "")
 		.replace(/^\s*<think>[\s\S]*$/, "");
 }

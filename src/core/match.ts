@@ -140,6 +140,8 @@ export function slideLikeness(name: string, text: string, linkText = ""): number
 const WEAK_MATCH = 0.08;
 /** From here on a deck is about the lecture. */
 const CLEAR_MATCH = 0.2;
+/** Slides in another language than the lecture share only names and terms with it. Less than this is chance. */
+const TERMS_MATCH = 0.02;
 
 export function rankSlides(transcript: string, candidates: SlideCandidate[], opts: RankOptions, tr: Translate = english): RankedSlide[] {
 	const sims = tfidfSimilarities(transcript, candidates.map((c) => c.text));
@@ -166,7 +168,10 @@ export function rankSlides(transcript: string, candidates: SlideCandidate[], opt
 	// when something recommends it (a text match, or deck-likeness when there is no transcript). A deck
 	// that hardly fits is more likely an earlier lecture's: this one's may not be on the site yet.
 	const best = ranked[0];
-	const enough = best && previous.has(best.name.toLowerCase()) ? CLEAR_MATCH : WEAK_MATCH;
+	const used = best !== undefined && previous.has(best.name.toLowerCase());
+	// Far ahead of all others is a sign, too: slides in English for a lecture in German, or a deck that several lectures go through.
+	const ahead = best !== undefined && ranked.length > 1 && ranked.every((r) => r === best || best.similarity >= 2 * r.similarity);
+	const enough = used ? (ahead ? WEAK_MATCH : CLEAR_MATCH) : ahead ? TERMS_MATCH : WEAK_MATCH;
 	if (best && (hasTranscript ? best.similarity >= enough : best.slideLikeness > 0)) best.selected = true;
 	return ranked;
 }

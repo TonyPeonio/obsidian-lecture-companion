@@ -38,6 +38,7 @@ import { VIDEO_PROPERTY } from "./core/video-link";
 import { REPO_URL } from "./core/report";
 import { serviceNotReady } from "./core/service-errors";
 import { dayFirst, reasonOf, t } from "./i18n";
+import type { Said } from "./i18n-en";
 import { said } from "./i18n-en";
 import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
@@ -1823,9 +1824,12 @@ export default class LectureCompanionPlugin extends Plugin {
 		// The day's one-sentence summary goes after the link, so the course note reads as an outline.
 		const sentence = summary ? oneLineSummary(summary) : null;
 		const f = this.vault.file(coursePath) ?? (await this.vault.write(coursePath, ""));
+		// After a rename Obsidian writes the link in its shortest form ("[[2026-03-02 Enzymes|2026-03-02 lecture]]"): that line is the lecture's, too.
+		const isLecture = (to: string): boolean => this.app.metadataCache.getFirstLinkpathDest(to, coursePath)?.path === normalizePath(lecturePath);
 		await this.app.vault.process(f, (md) => {
-			const out = ensureTodoSection(addLectureLink(md, date, link, meeting ? "## Meetings" : "## Lectures"));
-			return sentence ? setLectureLinkSummary(out, link, sentence, oneLineSummary(before)) : out;
+			const there = md.includes(link) ? link : ([...md.matchAll(/^\s*[-*+]\s+(\[\[([^\]|#]+)(?:\|[^\]]*)?\]\])/gm)].find((m) => isLecture(m[2] ?? ""))?.[1] ?? link);
+			const out = ensureTodoSection(addLectureLink(md, date, there, meeting ? "## Meetings" : "## Lectures"));
+			return sentence ? setLectureLinkSummary(out, there, sentence, oneLineSummary(before)) : out;
 		});
 	}
 
@@ -1907,7 +1911,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	}
 
 	/** The day of a lecture's own note (see `lectureDay`); "" for any other note. */
-	private dayOf(path: string): string {
+	dayOf(path: string): string {
 		const file = this.vault.file(path);
 		return file ? lectureDay(this.app, file) : "";
 	}
@@ -2206,7 +2210,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			if (!file) continue;
 			const cards = flashcardsOfNote(await this.app.vault.cachedRead(file));
 			if (cards.length > 0) lectures++;
-			notes.push(...cards.map((c) => ({ ...c, date: /(\d{4}-\d{2}-\d{2})/.exec(file.name)?.[1] ?? "" })));
+			notes.push(...cards.map((c) => ({ ...c, date: this.dayOf(path) || (/(\d{4}-\d{2}-\d{2})/.exec(file.name)?.[1] ?? "") })));
 		}
 		if (notes.length === 0) {
 			new Notice(t("notice.noFlashcards", { course, command: t("cmd.makeFlashcards") }), 10_000);
@@ -2230,7 +2234,9 @@ export default class LectureCompanionPlugin extends Plugin {
 		const notice = new Notice(frag, 30_000);
 		button.addEventListener("click", () => {
 			notice.hide();
-			void this.activateView();
+			// The panel opens it the first time; it may have been opened and closed since the notice came.
+			const again = this.settings.setupShown;
+			void this.activateView().then(() => again && this.openSetup());
 		});
 	}
 
@@ -2767,7 +2773,9 @@ export default class LectureCompanionPlugin extends Plugin {
 		const perDay = new Map<string, number>();
 		for (const n of undated) perDay.set(dayOfFile(n.file), (perDay.get(dayOfFile(n.file)) ?? 0) + 1);
 		// Notes of one day become one lecture: said before, with the day, not found out afterwards.
-		const sameDay = [...perDay].filter(([, count]) => count > 1).map(([day, count]) => `${count} notes of ${day} become one lecture`);
+		const several = [...perDay].filter(([, count]) => count > 1);
+		const sameDay = several.slice(0, 3).map(([day, count]) => `${count} notes of ${day} become one lecture`);
+		if (several.length > 3) sameDay.push(`and the same for ${several.length - 3} more days`);
 		const choice = await new ImportModal(
 			this.app,
 			this,
@@ -2881,7 +2889,8 @@ export default class LectureCompanionPlugin extends Plugin {
 						errors.push(...result.errors);
 					} catch (err) {
 						// One course that refuses does not keep the others from their slides; all of them: the site does.
-						if (++refused === courses.length) throw err;
+						// So does a connection that is lost on the way: the day's pull is not done, and is tried again.
+						if (++refused === courses.length || (err as { said?: Said }).said?.key === "err.siteUnreachable") throw err;
 						errors.push(`${course}: ${reasonOf(err)}`);
 					}
 				}

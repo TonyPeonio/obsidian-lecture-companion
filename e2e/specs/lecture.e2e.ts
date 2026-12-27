@@ -20,6 +20,21 @@ async function backups(): Promise<string[]> {
 	});
 }
 
+/**
+ * The vault as an old version of the plugin left it: with settings that say nothing of the course notes' new place.
+ * Without any settings the plugin is newly installed, and then it moves none of the student's own notes.
+ */
+async function updatedFromAnOldVersion(): Promise<void> {
+	await browser.executeObsidian(async ({ app }) => {
+		const plugins = (app as unknown as { plugins: { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<boolean> } }).plugins;
+		await plugins.disablePlugin("lecture-companion");
+		await app.vault.adapter.write(`${app.vault.configDir}/plugins/lecture-companion/data.json`, JSON.stringify({ courseFolder: "Courses", setupShown: true }));
+		await plugins.enablePlugin("lecture-companion");
+	});
+	await browser.waitUntil(() => exists("Courses/Bio/Bio.md"), { timeout: 30_000, timeoutMsg: "course note was not moved" });
+	await browser.execute(() => document.querySelectorAll(".notice").forEach((n) => n.remove()));
+}
+
 describe("Lecture Companion in Obsidian", function () {
 	beforeEach(async function () {
 		await browser.reloadObsidian({ vault: "./e2e/vault" });
@@ -29,8 +44,16 @@ describe("Lecture Companion in Obsidian", function () {
 		await browser.execute(() => document.querySelectorAll(".notice").forEach((n) => n.remove()));
 	});
 
-	it("moves a course note from before 0.1.19 into its folder on first start, keeping links, after a backup", async function () {
-		await browser.waitUntil(() => exists("Courses/Bio/Bio.md"), { timeout: 30_000, timeoutMsg: "course note was not moved" });
+	it("newly installed, leaves the student's own notes where they are", async function () {
+		await browser.pause(3_000);
+		expect(await exists("Courses/Bio.md")).toBe(true);
+		expect(await exists("Courses/Bio/Bio.md")).toBe(false);
+		expect(await read("Courses/Algo/Algo.md")).toContain("Old Algo");
+		expect(await backups()).toHaveLength(0);
+	});
+
+	it("moves a course note from before 0.1.19 into its folder after an update, keeping links, after a backup", async function () {
+		await updatedFromAnOldVersion();
 		expect(await exists("Courses/Bio.md")).toBe(false);
 		// The lecture's link to the course note still works after the move. Check where it resolves,
 		// not its text: with "Automatically update internal links" on, Obsidian rewrites it in its
@@ -50,6 +73,7 @@ describe("Lecture Companion in Obsidian", function () {
 	});
 
 	it("repairs course-note links left at a course's old folder name, and nothing outside course folders", async function () {
+		await updatedFromAnOldVersion();
 		await browser.waitUntil(
 			() =>
 				browser.executeObsidian(
@@ -64,7 +88,7 @@ describe("Lecture Companion in Obsidian", function () {
 	});
 
 	it("renames a course, its course note, recording and links", async function () {
-		await browser.waitUntil(() => exists("Courses/Bio/Bio.md"), { timeout: 30_000 });
+		await updatedFromAnOldVersion();
 		await browser.executeObsidian(async ({ plugins }) => {
 			const lc = (plugins as unknown as { lectureCompanion: Lc }).lectureCompanion;
 			// Notes that are set for courses: they move with the folder, and the settings must follow.
@@ -98,7 +122,6 @@ describe("Lecture Companion in Obsidian", function () {
 
 	// What Obsidian knows of a note's blocks decides here, without a look at its text: the unit tests have a stand-in for that.
 	it("leaves last year's note when only slides of this year's course are in it, but not when words are under them", async function () {
-		await browser.waitUntil(() => exists("Courses/Bio/Bio.md"), { timeout: 30_000 });
 		const slides = slidesToMarkdown([
 			{ vaultPath: "Syllabus.pdf", title: "Syllabus.pdf", text: "Welcome\n\n# What life is", source: "Canvas · Files" },
 			{ vaultPath: "Week 1.pdf", title: "Week 1.pdf" },
@@ -599,7 +622,6 @@ describe("Lecture Companion in Obsidian", function () {
 	// No Whisper and no model: the summary and the transcript are written by the test, and the
 	// plugin's own methods are called with them. Nothing is timed but the start of Obsidian.
 	it("adds a lecture's deadlines to the course TODO list once, and lists marked moments in a review note", async function () {
-		await browser.waitUntil(() => exists("Courses/Bio/Bio.md"), { timeout: 30_000 });
 		const out = await browser.executeObsidian(async ({ app, plugins }) => {
 			type Source = { summary: string; previous?: string; label: string };
 			type Plugin = {

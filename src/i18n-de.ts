@@ -584,7 +584,7 @@ export const DE: Translation = {
 
 	"slides.noSite": "Es ist keine Kursplattform eingerichtet (optional): Wähle Canvas oder Moodle in den Einstellungen unter „Kursplattform“, um Folien zu holen. Alles andere geht auch ohne.",
 	"slides.noCourse": "Kein Kurs auf {site} passt zu „{course}“, deshalb wurden keine Folien geholt. Heißt er dort anders, trage das in den Einstellungen unter „Kursnamen im Vault“ ein.",
-	"slides.noFiles": "In diesem Kurs auf {site} wurden keine Foliendateien gefunden. Liegen die Folien woanders, speichere sie als PDF und ziehe die Datei in den Abschnitt mit den Folien in der Notiz.",
+	"slides.noFiles": "In diesem Kurs auf {site} wurden keine Foliendateien gefunden. Liegen die Folien woanders, speichere sie als PDF und ziehe die Datei in den Abschnitt „Slides“ der Notiz.",
 	"slides.meeting": "„{name}“ ist eine Besprechungsreihe und hat deshalb keine Folien auf einer Kursplattform. Ist es ein Kurs, nimm ihn in den Einstellungen unter „Besprechungsreihen“ aus der Liste.",
 	"slides.meetingPull": "„{name}“ ist eine Besprechungsreihe; dafür gibt es keine Folien zu holen. Leere das Kursfeld, um sie für alle Kurse zu holen.",
 	"slides.pulling": "Folien werden von {site} geholt…",
@@ -616,7 +616,7 @@ export const DE: Translation = {
 	"pick.hintNone": "Keine dieser Dateien passt gut zur Vorlesung, deshalb ist keine angekreuzt. Vielleicht sind die Folien noch nicht auf der Website: Klicke auf „Überspringen“ und wähle sie später mit dem Befehl „{command}“ aus.",
 	"pick.hintNoTranscript": "Es gibt noch kein Transkript. Sortiert ist deshalb nur danach, wie sehr eine Datei nach einem Foliensatz aussieht. Kreuze den für diese Vorlesung an.",
 	"pick.hintAuto": "Stimmt der beste Treffer meistens? „Anhängen und nicht mehr fragen“ hängt ihn ohne diese Liste an, wenn er klar vorn liegt. „Immer den besten Treffer nehmen“ fragt nie mehr, auch wenn es knapp ist. In den Einstellungen kannst du das wieder ändern.",
-	"pick.notHere": "Nicht in der Liste? Speichere die Folien als PDF und ziehe die Datei in den Abschnitt mit den Folien in der Vorlesungsnotiz.",
+	"pick.notHere": "Nicht in der Liste? Speichere die Folien als PDF und ziehe die Datei in den Abschnitt „Slides“ der Vorlesungsnotiz.",
 	"pick.attach": "Auswahl anhängen",
 	"pick.auto": "Anhängen und nicht mehr fragen",
 	"pick.always": "Immer den besten Treffer nehmen",

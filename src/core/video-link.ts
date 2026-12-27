@@ -28,7 +28,7 @@ export function isVideoPage(address: string): boolean {
 	if (/\.(?:mp3|mp4|m4a|m4v|wav|ogg|opus|webm|aac|flac|mov)$/i.test(path)) return false;
 	if (/(?:^|\.)(?:youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com)$/.test(host)) return true;
 	if (/(?:^|\.)panopto\.(?:com|eu)$/.test(host)) return /\/pages\//i.test(path);
-	if (/(?:^|\.)zoom\.us$/.test(host)) return path.startsWith("/rec/");
+	if (/(?:^|\.)zoom\.us$/.test(host)) return /^\/rec\/(?!download\/)/.test(path);
 	if (/(?:^|\.)echo360\.[a-z.]+$/.test(host)) return /^\/(?:lesson|media|section|public)\//.test(path);
 	return /(?:^|\.)mediaspace\./.test(host);
 }

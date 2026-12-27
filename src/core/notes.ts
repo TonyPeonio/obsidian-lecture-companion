@@ -91,6 +91,8 @@ export function dayComesFirst(names: readonly string[], otherwise: boolean, now:
 	for (const name of names) {
 		const [, a = "", b = "", c = ""] = NUMERIC_DATE.exec(name) ?? [];
 		if (+a > 12 && +b <= 12) {
+			// "Theorem 13.2.10" is no date (see `detectDate`), so it does not tell the order either.
+			if (c.length === 2 && !recent(a) && !recent(c)) continue;
 			if (c.length > 2 || !recent(a)) return true;
 			if (!recent(c)) return false;
 		} else if (+b > 12 && +a <= 12) return false;
@@ -100,7 +102,7 @@ export function dayComesFirst(names: readonly string[], otherwise: boolean, now:
 
 const NUMERIC_DATE = /(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)/;
 
-/** First date in a file name or text: 2026-11-05, 2026_11_05, 20261105, 11-05-2026, 11/5/26, "Nov 5 2026", "5 November 2026". `dayFirst`: 5/11/26 is 5 November. */
+/** First date in a file name or text: 2026-11-05, 2026_11_05, 20261105, 11-05-2026, 11/5/26, "Nov 5 2026", "5 November 2026", "5. Oktober 2026", "2026年11月5日". `dayFirst`: 5/11/26 is 5 November. */
 export function detectDate(text: string, now: Date = new Date(), dayFirst = false): string | null {
 	const iso = /(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)/.exec(text);
 	if (iso && valid(+iso[1], +iso[2], +iso[3])) return `${iso[1]}-${iso[2]}-${iso[3]}`;
@@ -111,16 +113,65 @@ export function detectDate(text: string, now: Date = new Date(), dayFirst = fals
 		const [y, m, d] = dayComesFirst([num[0]], dayFirst, now) ? [year(num[3]), +num[2], +num[1]] : +num[1] > 12 && num[3].length === 2 ? [year(num[1]), +num[2], +num[3]] : [year(num[3]), +num[1], +num[2]];
 		if (valid(y, m, d)) return `${y}-${pad(m)}-${pad(d)}`;
 	}
-	const months = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
-	// The month as a word of its own: "Decision", "Markov", "Separation" and "Marketing" are none.
-	const named = /(?:(\d{1,2})(?:st|nd|rd|th)?\s+)?\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\.?\s*(\d{1,2}(?!\d))?(?:st|nd|rd|th)?,?\s*(\d{4})?/i.exec(text);
-	if (named) {
-		const m = months.indexOf(named[2].toLowerCase().slice(0, 3)) + 1;
-		const d = +(named[1] ?? named[3] ?? "0");
-		const y = named[4] ? +named[4] : now.getFullYear();
-		if (d && valid(y, m, d)) return `${y}-${pad(m)}-${pad(d)}`;
+	// "2026年10月5日", "10月5日"
+	const [, cjkYear, cjkMonth = "", cjkDay = ""] = /(?:(\d{4})\s*[年년]\s*)?(\d{1,2})\s*[月월]\s*(\d{1,2})\s*[日号號일]/.exec(text) ?? [];
+	const cjk = [cjkYear ? +cjkYear : now.getFullYear(), +cjkMonth, +cjkDay] as const;
+	if (valid(...cjk)) return isoDay(...cjk);
+	return namedDate(text.normalize("NFC"), now, dayFirst);
+}
+
+/**
+ * The months as they are written in English, German, Spanish, French, Portuguese, Italian and Dutch. Short forms
+ * only where they are no other word; "mars" is a planet too and counts only before a year.
+ */
+const MONTHS = [
+	"jan(?:uar[yi]?|vier|eiro)?|enero|gennaio",
+	"feb(?:ruar[yi]?|rero|braio)?|fevereiro|f[ée]vr(?:ier)?",
+	"mar(?:ch|zo|ço|s(?=[\\s_-]+\\d{4}))?|märz|mrz|maart|mrt",
+	"apr(?:ile?)?|avril|abril",
+	"may|mayo|mai|maio|mei|maggio",
+	"jun[ei]?|junio|junho|juin|giugno",
+	"jul[yi]?|julio|julho|juillet|luglio",
+	"aug(?:ust(?:us)?)?|ao[ûu]t|agosto",
+	"sep(?:t(?:ember|embre|embro|iembre)?)?|setembro|settembre",
+	"o[ck]t(?:ober|obre|ubre)?|outubro|ottobre",
+	"nov(?:ember|embre|embro|iembre)?",
+	"de[cz](?:ember|embro)?|d[ée]c(?:embre)?|diciembre|dicembre",
+];
+
+/** A month as a word of its own: "Decision", "Markov", "Separation" and "Marketing" are none. */
+export const MONTH_WORD = new RegExp(`(?<!\\p{L})(?:${MONTHS.join("|")})(?!\\p{L})`, "iu");
+
+// 1 the number before the month, 2 what stands behind it, 3 to 14 the months, 15 the number after, 16 the year
+const NAMED_DATE = new RegExp(
+	`(?:(?<![\\p{L}\\d])(\\d{1,2})(st|nd|rd|th|er|[.ºª°])?(?:\\s+(?:de\\s+)?|[-_])?)?(?<!\\p{L})(?:${MONTHS.map((m) => `(${m})`).join("|")})(?!\\p{L})\\.?` +
+		"(?:[-_]|\\s*)(?:(\\d{1,2})(?!\\d)(?:st|nd|rd|th)?)?(?:[-_]|,?\\s*(?:del?\\s+)?)((?:19|20)\\d{2}(?!\\d))?",
+	"giu",
+);
+
+/** What a number belongs to in "Lecture 4 Nov 5" and "Week 10 Oct 12". */
+const COUNTED = /(?<!\p{L})(?:lecture|lect?|class|session|week|wk|day|seminar|lab|recitation|discussion|tutorial|workshop|chapter|ch|part|unit|module|topic|nr|no|vorlesung|vl|woche|kapitel|cours|séance|semaine|clase|semana|aula|tema)[\s#.:]*$/iu;
+
+/** "Nov 5 2026", "5 November 2026", "5. Oktober", "5 de octubre de 2026", "5-Nov-2026". Without a year it is this one. */
+function namedDate(text: string, now: Date, dayFirst: boolean): string | null {
+	for (const found of text.matchAll(NAMED_DATE)) {
+		const [before, mark] = [found[1], found[2]];
+		const month = MONTHS.findIndex((_, i) => found[3 + i] !== undefined) + 1;
+		const [after, year] = [found[15], found[16]];
+		let day = before ?? after ?? "";
+		let y = year ? +year : now.getFullYear();
+		if (before && after) {
+			// "Lecture 4 Nov 5", "4 Nov 5 2026", "3. Nov 5": the first number counts something. "5 Nov 25" ends with its year.
+			if (year || mark === "." || COUNTED.test(text.slice(0, found.index))) day = after;
+			else if (recentYear(after, now)) y = 2000 + +after;
+		} else if (mark === "." && !year && !dayFirst) continue; // "3. March on Washington" is a numbered heading
+		if (valid(y, month, +day)) return isoDay(y, month, +day);
 	}
 	return null;
+}
+
+function isoDay(y: number, m: number, d: number): string {
+	return `${y}-${pad(m)}-${pad(d)}`;
 }
 
 function valid(y: number, m: number, d: number): boolean {

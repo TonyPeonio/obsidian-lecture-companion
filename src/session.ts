@@ -157,6 +157,8 @@ export class LectureSession {
 	/** The plugin has been unloaded: what is running is brought to an end, and nothing new is started. */
 	private disposed = false;
 	private summaryAbort?: AbortController;
+	/** The note that `summary` is of: not always this session's own. */
+	summarized?: NoteTarget;
 	/** The note a summary the user started (or the one after Stop) is being written into; see `summaryTarget`. */
 	private summaryNote?: NoteTarget;
 	/** A microphone recording (the battery saver applies), not a file the user asked to have transcribed. */
@@ -354,7 +356,7 @@ export class LectureSession {
 		const prefix = `${oldPath}/`;
 		const movedTo = (path: string): string => (path === oldPath ? newPath : path.startsWith(prefix) ? `${newPath}/${path.slice(prefix.length)}` : path);
 		// In place: the work that is going on holds the same object.
-		for (const note of new Set([this.target, this.summaryNote])) if (note) note.path = movedTo(note.path);
+		for (const note of new Set([this.target, this.summaryNote, this.summarized])) if (note) note.path = movedTo(note.path);
 		if (this.audioPath) this.audioPath = movedTo(this.audioPath);
 		const open = this.journalOpen ? this.plugin.vault.journal().read() : null;
 		if (open) this.plugin.vault.journal().write({ ...open, notePath: movedTo(open.notePath), audioPath: movedTo(open.audioPath) });
@@ -383,6 +385,7 @@ export class LectureSession {
 		this.target = undefined;
 		this.error = undefined;
 		this.summary = "";
+		this.summarized = undefined;
 		this.audioPath = undefined;
 		this.movable = false;
 		this.leaving = new AbortController();
@@ -1224,6 +1227,7 @@ export class LectureSession {
 		// flashcards (a background summary that has it is cancelled before this one's first request
 		// goes out), and background work on this very note stops.
 		this.summaryNote = target;
+		this.summarized = target;
 		this.status = "summarizing";
 		this.summary = "";
 		this.error = undefined;
@@ -1440,7 +1444,7 @@ export class LectureSession {
 		if (deadlines) this.deadlinesOwed.set(owedKey, summaryBefore);
 		else this.deadlinesOwed.delete(owedKey);
 		// The course note lists each day with a one-sentence summary next to its link.
-		const noteDate = /(\d{4}-\d{2}-\d{2})[^/]*\.md$/.exec(target.path)?.[1];
+		const noteDate = target.parentHeading ? "" : (/(\d{4}-\d{2}-\d{2})[^/]*\.md$/.exec(target.path)?.[1] ?? this.plugin.dayOf(target.path));
 		if (text && !target.parentHeading && noteDate) {
 			await allowWrite();
 			await this.plugin.ensureCourseLink(series, noteDate, target.path, text, replaced).catch((err: Error) => new Notice(t("notice.courseNoteFailed", { reason: reasonOf(err) }), 6000));

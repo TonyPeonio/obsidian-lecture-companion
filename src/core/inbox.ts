@@ -5,7 +5,7 @@
 // stopped growing, and which files the user has said "Not now" to. The plugin only offers: nothing
 // here, and nothing in the wiring, transcribes a file by itself.
 
-import { detectDate, safeFileName, SECTION_TRANSCRIPT, toISODate } from "./notes";
+import { detectDate, MONTH_WORD, safeFileName, SECTION_TRANSCRIPT, toISODate } from "./notes";
 import { occurrencesOn, type ClassOccurrence, type WeeklyClass } from "./schedule";
 import { english, type Translate } from "../i18n-en";
 
@@ -95,7 +95,6 @@ const SHORT_STAMP = /(?<!\d)(\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})?(?!\d
 const NUMERIC_DATE = /(?<!\d)\d{4}[-_.]?\d{2}[-_.]?\d{2}(?!\d)|(?<!\d)\d{1,2}[-.]\d{1,2}[-.]\d{4}(?!\d)/;
 // 10-02-12 may be a date with a two-digit year or a time of day: not trusted as a date.
 const SHORT_YEAR_DATE = /(?<!\d)\d{1,2}[-.]\d{1,2}[-.]\d{2}(?!\d)/;
-const MONTH_WORD = /(?<![a-z])(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])/i;
 // "10-02 AM", "9.30pm"; or, without am/pm, only after "at": "at 10-02"
 const CLOCK_AMPM = /(?<!\d)(\d{1,2})[-.:h](\d{2})(?:[-.:]\d{2})?\s*([ap])\.?m(?![a-z])/i;
 const CLOCK_AT = /(?<![a-z])at\s+(\d{1,2})[-.:h](\d{2})(?!\d)/i;
@@ -125,7 +124,7 @@ function clockIn(name: string): { h: number; min: number } | null {
  * recorders use), else from the file's modified time. A time in the name that lies more than a
  * day after `now` is not believed.
  */
-export function recordingTime(fileName: string, mtime: number, now: Date = new Date()): RecordingTime {
+export function recordingTime(fileName: string, mtime: number, now: Date = new Date(), dayFirst = false): RecordingTime {
 	const name = fileName.replace(/\.[^.]+$/, "");
 	const modified = Number.isFinite(mtime) && mtime > 0 ? new Date(mtime) : now;
 	const believable = (d: Date | null): d is Date => d !== null && d.getTime() <= now.getTime() + DAY;
@@ -143,11 +142,10 @@ export function recordingTime(fileName: string, mtime: number, now: Date = new D
 		const at = /GMT[-_ ]?$/i.test(name.slice(0, full.index)) ? new Date(Date.UTC(y, mo - 1, d, h, min, s)) : localDate(y, mo, d, h, min, s);
 		if (believable(at)) return { at, kind: "start" };
 	}
-	// A date without a time. `detectDate` also reads "Mark 12" as 12 March, so a month must stand
-	// as a word of its own, and a date written in digits must have a four-digit year.
-	const trusted = NUMERIC_DATE.test(name) || (!SHORT_YEAR_DATE.test(name) && MONTH_WORD.test(name));
+	// A date without a time: with the name of a month, or in digits with a four-digit year.
+	const trusted = NUMERIC_DATE.test(name) || (!SHORT_YEAR_DATE.test(name) && MONTH_WORD.test(name.normalize("NFC")));
 	// "05.10.2026" may be either day: the one on which the file was written, if it is one of the two.
-	const read = trusted ? [detectDate(name, now), detectDate(name, now, true)] : [];
+	const read = trusted ? [detectDate(name, now, dayFirst), detectDate(name, now, !dayFirst)] : [];
 	const iso = read.find((day) => day === toISODate(modified)) ?? read[0] ?? null;
 	if (iso) {
 		const [y, m, d] = iso.split("-").map(Number);

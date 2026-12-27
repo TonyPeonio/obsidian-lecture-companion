@@ -432,11 +432,11 @@ header is skipped unless you give it a date. *Split this note into lectures* ope
 preview on demand.
 
 **Import all notes in this folder as lectures** does the same for every note in the active
-note's folder: one course, dates from the file names (`2026-11-05`, `11-05-2026`, `Nov 5 2026`
-all work; a number over 12 is the day, or in a short date such as `25-09-15` the year, and with Obsidian in a
+note's folder: one course, dates from the file names (`2026-11-05`, `11-05-2026`, `Nov 5 2026`,
+`5. Oktober 2026`, `5 de mayo`, `2026年11月5日` all work; a number over 12 is the day, or in a short date such as `25-09-15` the year, and with Obsidian in a
 language that writes the day first `05.10.2026` is the 5th of October; otherwise the date the note gives itself in its `date` property, its first
-line or a heading at its top, or the day the file was created or last changed, whichever is earlier; the
-dialog says when several notes get the same day, because they become one lecture), slide matching set to automatic. Notes that are
+line, a heading at its top or a line there such as `Created: October 5, 2026`, or the day the file was created or last changed, whichever is earlier; the
+dialog says when several notes without a date get the same day; notes of one day become one lecture), slide matching set to automatic. Notes that are
 already lectures are skipped, so it is safe to run twice.
 
 ## Meetings (work, clubs, 1:1s)
@@ -800,6 +800,7 @@ Formulas are written between `$` signs, which Obsidian shows as formulas; the fi
 in the form Anki shows (`\( … \)`). Up to 0.13.6 the file had the `$` signs too. Anki knows a card by its question,
 so after an update to 0.14.0 the cards with a formula in the question come in once more beside the old ones.
 Delete the old ones, which still show the `$` signs: search in Anki for `tag:lecture-companion $`.
+Cards with a price or with code keep their `$` and are found, too: leave those.
 
 ## Notes typed while recording
 

@@ -584,7 +584,7 @@ export const PT_BR: Translation = {
 
 	"slides.noSite": "Nenhuma plataforma de cursos está configurada (é opcional): escolha Canvas ou Moodle nas configurações, em “Plataforma de cursos”, para buscar slides. Todo o resto funciona sem ela.",
 	"slides.noCourse": "Nenhuma disciplina de {site} corresponde a “{course}”, então nenhum slide foi buscado. Se lá ela tem outro nome, informe isso nas configurações, em “Nomes das disciplinas no cofre”.",
-	"slides.noFiles": "Nenhum arquivo de slides encontrado nessa disciplina em {site}. Se os slides estiverem em outro lugar, salve-os como PDF e arraste o arquivo para a seção de slides da nota.",
+	"slides.noFiles": "Nenhum arquivo de slides encontrado nessa disciplina em {site}. Se os slides estiverem em outro lugar, salve-os como PDF e arraste o arquivo para a seção “Slides” da nota.",
 	"slides.meeting": "“{name}” é uma série de reuniões, então não tem slides em uma plataforma de cursos. Se for uma disciplina, tire-a da lista nas configurações, em “Séries de reuniões”.",
 	"slides.meetingPull": "“{name}” é uma série de reuniões; não há slides para buscar. Limpe o campo da disciplina para buscar os de todas as disciplinas.",
 	"slides.pulling": "Buscando slides em {site}…",
@@ -616,7 +616,7 @@ export const PT_BR: Translation = {
 	"pick.hintNone": "Nenhum destes arquivos combina bem com a aula, por isso nenhum está marcado. Talvez os slides ainda não estejam no site: clique em “Pular” e escolha-os depois com o comando “{command}”.",
 	"pick.hintNoTranscript": "Ainda não há transcrição, então a ordem segue apenas o quanto cada arquivo parece uma apresentação. Marque a desta aula.",
 	"pick.hintAuto": "A melhor correspondência costuma estar certa? “Anexar e não perguntar mais” anexa sem esta lista quando ela vence com clareza. “Usar sempre a melhor” nunca mais pergunta, mesmo em caso de dúvida. Você pode mudar isso de novo nas configurações.",
-	"pick.notHere": "Não está na lista? Salve os slides como PDF e arraste o arquivo para a seção de slides da nota de aula.",
+	"pick.notHere": "Não está na lista? Salve os slides como PDF e arraste o arquivo para a seção “Slides” da nota de aula.",
 	"pick.attach": "Anexar os marcados",
 	"pick.auto": "Anexar e não perguntar mais",
 	"pick.always": "Usar sempre a melhor",
