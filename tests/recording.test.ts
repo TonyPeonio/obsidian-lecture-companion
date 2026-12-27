@@ -400,6 +400,28 @@ describe("when something goes wrong", () => {
 		expect(app.read(NOTE)).not.toContain("⚠ Not transcribed");
 	});
 
+	it("in a course note the missing part of an earlier lecture is found, too: the one the cursor is in first, else the last that has one", async () => {
+		haveWhisper((n) => `Filled in ${n}.`);
+		const day = (date: string, gap: boolean): string => `## ${date}\n\n### Transcript\n\n![[${date}.webm]]\n\n**[0:00]** ${gap ? "⚠ Not transcribed (0:00–0:10)" : "All of it is here."}\n`;
+		const days = ["2026-02-02", "2026-02-09", "2026-02-16"];
+		const note = "Courses/Bio/Bio.md";
+		const audio = Object.fromEntries(days.map((d) => [`Courses/Bio/attachments/${d}.webm`, "sound"]));
+		const app = await startPlugin({ files: { [note]: `${day("2026-02-02", true)}\n${day("2026-02-09", true)}\n${day("2026-02-16", false)}`, ...audio }, settings: { noteMode: "per-course-section" } });
+		const left = (): string[] => days.filter((d) => app.read(note).split(`## ${d}`)[1]?.split("\n## ")[0]?.includes("Not transcribed"));
+		app.open(note);
+		await app.command("retranscribe-missing");
+		await until("the later one", () => left().length === 1);
+		expect(left()).toEqual(["2026-02-02"]);
+		await until("the end", () => /transcribed/i.test(app.notices()));
+		await app.command("retranscribe-missing");
+		await until("the earlier one", () => left().length === 0);
+		expect(app.read(note).match(/All of it is here\./g)).toHaveLength(1);
+		await tick(20);
+		app.clearNotices();
+		await app.command("retranscribe-missing");
+		await until("the answer", () => app.notices().includes("This transcript has no parts marked as not transcribed."));
+	});
+
 	it("a full disk: the recording goes on and the reason is said", async () => {
 		haveWhisper();
 		const app = await startPlugin({ settings: { summarizeOnStop: false } });

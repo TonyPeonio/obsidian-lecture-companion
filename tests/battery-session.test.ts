@@ -413,8 +413,9 @@ class World {
 			},
 			readOwnDecks: async () => [],
 			alignSlidesInNote: async () => 0,
+			// As the real one, which looks again later when the note cannot be written: it never fails.
 			recoverInterruptedRecording: async (force = false) => {
-				await recoverInterrupted(this.journal, { fileSize: this.vault.fileSize, readSection: this.vault.readSection, writeSection: (t, h, b) => this.vault.writeSection(t, h, b, "replace"), removeFile: this.vault.removeFile }, Date.now(), { force });
+				await recoverInterrupted(this.journal, { fileSize: this.vault.fileSize, readSection: this.vault.readSection, writeSection: (t, h, b) => this.vault.writeSection(t, h, b, "replace"), removeFile: this.vault.removeFile }, Date.now(), { force }).catch(() => undefined);
 			},
 			// As in main.ts: what the user starts takes the chat model, the list borrows it.
 			chatOwner: this.chatOwner,
@@ -1205,10 +1206,12 @@ describe("WaitingRunner: lectures are finished when the battery allows it", () =
 		await expect(session.stop()).rejects.toThrow("EBUSY");
 		expect(session.status).toBe("error");
 		expect(session.isBusy).toBe(false);
-		// The recording was never closed: its entry is still in the slot, and it is this session's own.
+		// The recording was never closed: its entry is still in the slot, for the looks that finish it as after a crash.
 		expect(world.journal.read()).not.toBeNull();
-		expect(session.ownsJournal).toBe(true);
+		expect(session.ownsJournal).toBe(false);
 		world.writeFails = () => false;
+		await world.pluginObject.recoverInterruptedRecording();
+		expect(world.journal.read()).toBeNull();
 		expect(await world.runner.run()).toBe(1);
 		expect(hasGaps(world.transcript(other))).toBe(false);
 		expect(world.summary(other)).toContain("A lecture about cells.");

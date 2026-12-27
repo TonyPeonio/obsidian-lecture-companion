@@ -41,6 +41,8 @@ interface Copy {
 	text: string;
 	at: number;
 	old?: boolean;
+	/** The note was cut already when this write was begun: the text it was cut from, without what was typed since. */
+	core?: string;
 	/** The computer that wrote the note: a synced folder brings its copies here, too. */
 	by?: string;
 }
@@ -53,6 +55,8 @@ export interface Write {
 	/** What the note holds until then. */
 	readonly before: string;
 	readonly old: boolean;
+	/** As in `Copy`. */
+	readonly core?: string;
 	name: string;
 }
 
@@ -101,15 +105,17 @@ function noRoom(err: unknown): boolean {
 /**
  * `now` was written into a note that a write had cut, before its text could be put back: the text, and
  * below it what is new in `now`. null: the end of the text is in the note, so nothing is missing (it
- * came back from Obsidian's File recovery, or from another computer).
+ * came back from Obsidian's File recovery, or from another computer). `core`: the text without lines
+ * that the student had typed into the rest of the note, and that may be all there is in it.
  */
-export function joined(now: string, text: string): string | null {
+export function joined(now: string, text: string, core = text): string | null {
 	const lines = text.split(/\r?\n/);
 	const there = now.split(/\r?\n/);
 	// As often as in the text: the same line can stand under an earlier lecture, too.
 	const times = (all: string[], line: string): number => all.filter((l) => l === line).length;
-	const end = lines.filter((l) => l.trim()).slice(-3);
-	if (end.every((l) => times(there, l) >= times(lines, l))) return null;
+	const first = core.split(/\r?\n/);
+	const end = first.filter((l) => l.trim()).slice(-3);
+	if (end.every((l) => times(there, l) >= times(first, l))) return null;
 	const known = new Set(lines.filter((l) => l.trim()));
 	// The line in which the write had stopped is not new either.
 	const added = there.filter((l) => !l.trim() || (!known.has(l) && !lines.some((whole) => whole.startsWith(withoutTorn(l)))));
@@ -125,6 +131,9 @@ interface Missing {
 	old: boolean;
 	/** The note was seen cut. Otherwise it could not be read, and may be as it should be. */
 	seen: boolean;
+	core?: string;
+	/** From a write of this window: newer than any copy that another window left behind. */
+	own?: boolean;
 	/** The copies that hold it. They go when the note is written. */
 	names: Set<string>;
 }
@@ -165,7 +174,7 @@ export class UnfinishedWrites {
 		const kept = this.missing.get(path);
 		if (!kept) return raw;
 		if (raw !== kept.text && isCutOff(raw, kept.next, kept.old)) return kept.text;
-		if (kept.seen) return raw === kept.text ? raw : (joined(raw, kept.text) ?? raw);
+		if (kept.seen) return raw === kept.text ? raw : (joined(raw, kept.text, kept.core) ?? raw);
 		// It could not be read when its write failed, and nothing is missing: what is deleted from now on, the student deletes.
 		this.written(path);
 		return raw;
@@ -179,21 +188,21 @@ export class UnfinishedWrites {
 		for (const [path, kept] of [...this.missing].filter(([p]) => inIt(p))) {
 			this.missing.delete(path);
 			this.missing.set(now(path), kept);
-			for (const name of kept.names) this.moveCopy(name, now(path));
+			for (const name of kept.names) this.changeCopy(name, { path: now(path) });
 		}
 		// Also while it is being written: when that fails, its text is looked for at the new place.
 		for (const [path, write] of [...this.going].filter(([p]) => inIt(p))) {
 			this.going.delete(path);
 			write.path = now(path);
 			this.going.set(write.path, write);
-			this.moveCopy(write.name, write.path);
+			this.changeCopy(write.name, { path: write.path });
 		}
 	}
 
-	private moveCopy(name: string, path: string): void {
+	private changeCopy(name: string, change: Partial<Copy>): void {
 		try {
 			const copy = JSON.parse(this.files.read(this.at(name)) ?? "null") as Copy | null;
-			if (copy) this.files.replace(this.at(name), JSON.stringify({ ...copy, path }));
+			if (copy) this.files.replace(this.at(name), JSON.stringify({ ...copy, ...change }));
 		} catch {
 			// No room: this window knows it all the same.
 		}
@@ -203,21 +212,24 @@ export class UnfinishedWrites {
 	private load(): void {
 		if (this.loaded) return;
 		this.loaded = true;
-		for (const { name, copy } of this.newest()) if (!this.ofAnother(copy)) this.remember(copy.path, { text: copy.text, next: copy.text, old: copy.old === true, seen: name.endsWith(CUT) }, name);
+		for (const { name, copy } of this.newest()) if (!this.ofAnother(copy)) this.remember(copy.path, { text: copy.text, next: copy.text, old: copy.old === true, seen: name.endsWith(CUT), core: copy.core }, name);
 	}
 
 	/**
 	 * `text` is about to be written into the note; `end` or `failed` follows. With no room left on
 	 * the disk this throws, and the note stays as it is: it would be emptied, and not filled.
 	 * `old`: Obsidian changes the properties of the note, and `text` is what it holds before that.
+	 * `raw`: what is in the file, when that is not `before` (see `whole`).
 	 */
-	begin(path: string, text: string, before = "", old = false): Write {
+	begin(path: string, text: string, before = "", old = false, raw = before): Write {
 		this.sweep();
 		const at = this.now();
-		const write = { path, text, before, old, name: `${PREFIX}${at}-${++this.count}-${Math.random().toString(36).slice(2, 8)}.json` };
+		const kept = this.missing.get(path);
+		const core = raw === before ? {} : { core: kept?.core ?? kept?.text ?? before };
+		const write: Write = { path, text, before, old, ...core, name: `${PREFIX}${at}-${++this.count}-${Math.random().toString(36).slice(2, 8)}${raw === before ? ".json" : CUT}` };
 		this.mine.add(write.name);
 		try {
-			const copy: Copy = { path, text, at, ...(old ? { old } : {}), ...(this.computer ? { by: this.computer } : {}) };
+			const copy: Copy = { path, text, at, ...(old ? { old } : {}), ...core, ...(this.computer ? { by: this.computer } : {}) };
 			this.files.write(this.at(write.name), JSON.stringify(copy));
 		} catch (err) {
 			this.drop(write.name);
@@ -256,22 +268,29 @@ export class UnfinishedWrites {
 
 	/** A write failed. A note that it left empty or cut gets back what stood in it, now or with the next write. */
 	async failed(write: Write, io: NotesIO): Promise<void> {
-		const { text: next, before, old } = write;
-		let seen = false;
+		const { text: next, before, old, core } = write;
+		let seen = core !== undefined;
+		let cut = false;
 		try {
-			await this.putBack(write.path, io, (now) => {
+			const done = await this.putBack(write.path, io, (now) => {
 				// The next write of the note has begun since, and it had the whole text.
 				if (this.going.get(write.path) !== write) return null;
 				if (now === before || !isCutOff(now, next, old)) return null;
-				seen = true;
+				seen = cut = true;
 				write.name = this.mark(write.name) ?? write.name;
 				return before;
 			});
+			if (done === "gone" && this.going.get(write.path) === write) {
+				// Its drive is away, perhaps: whoever finds the note next finds its text.
+				this.remember(write.path, { text: before, next, old, seen, core, own: true }, write.name);
+				this.going.delete(write.path);
+				return;
+			}
 			this.end(write);
-			if (seen) this.written(write.path);
+			if (cut) this.written(write.path);
 		} catch {
 			// The drive is away, or the disk is still full.
-			this.remember(write.path, { text: before, next, old, seen }, write.name);
+			this.remember(write.path, { text: before, next, old, seen, core, own: true }, write.name);
 			if (this.going.get(write.path) === write) this.going.delete(write.path);
 			this.onHeld();
 		}
@@ -310,12 +329,16 @@ export class UnfinishedWrites {
 		const held = (path: string, err: unknown): void => void found.held.push({ path, error: err instanceof Error ? err : new Error(String(err)) });
 		this.sweep();
 		for (const { name, copy } of this.newest()) {
-			const { path, text, old = false } = copy;
+			const { path, text, old = false, core } = copy;
+			if (this.missing.get(path)?.own) continue;
 			let file: string | null = name;
 			let seen = name.endsWith(CUT);
+			let was = "";
+			let put: string | null = null;
 			try {
 				const done = await this.putBack(path, io, async (now) => {
-					const put = file && (await this.lost(now, file, copy, io));
+					was = now;
+					put = file && (await this.lost(now, file, copy, io));
 					// Said before the note is touched: a write that fails changes when it was last written.
 					if (put !== null && file) file = this.mark(file);
 					// The window that was closing has just ended this write itself.
@@ -324,35 +347,64 @@ export class UnfinishedWrites {
 					return put;
 				});
 				// On the computer that wrote it the note may be cut all the same: that one takes the copy away.
-				if (((done === "gone" && seen) || (done === false && this.ofAnother(copy))) && this.now() - copy.at < KEEP_MS) continue;
+				if ((done === "gone" || (done === false && this.ofAnother(copy))) && this.now() - copy.at < KEEP_MS) continue;
 				if (done === true) found.restored.push(path);
 				if (done === true || this.missing.get(path)?.names.has(name)) this.written(path);
 				this.drop(file ?? name);
 			} catch (err) {
 				// Held by another program, or there is no room: the next write of the note, or the next look, does it.
-				this.remember(path, { text, next: text, old, seen }, file ?? name);
+				this.remember(path, { text, next: text, old, seen, core }, file ?? name);
 				held(path, err);
+				await this.keepTyped(path, was, put ?? was, io);
 			}
 		}
 		// And what a write of this window has taken, when it could not be put back at once.
 		for (const path of [...this.missing.keys()].filter((p) => !found.held.some((h) => h.path === p))) {
+			let was = "";
+			let put = "";
 			try {
-				const done = await this.putBack(path, io, (now) => this.whole(path, now));
-				if (done === "gone" && this.missing.get(path)?.seen) continue;
+				const done = await this.putBack(path, io, (now) => {
+					was = now;
+					put = this.whole(path, now);
+					const kept = this.missing.get(path);
+					if (kept && put !== now) {
+						// Said before the note is touched, as above.
+						kept.seen = true;
+						kept.names = new Set([...kept.names].map((name) => this.mark(name) ?? name));
+					}
+					return put;
+				});
+				if (done === "gone") continue;
 				if (done === true) found.restored.push(path);
 				this.written(path);
 			} catch (err) {
 				held(path, err);
+				await this.keepTyped(path, was, put, io);
 			}
 		}
 		return found;
 	}
 
+	/**
+	 * `put` was to be written in place of `was`, and that failed. When the note was emptied again, what the
+	 * student had typed into it is only here.
+	 */
+	private async keepTyped(path: string, was: string, put: string, io: NotesIO): Promise<void> {
+		const kept = this.missing.get(path);
+		if (!kept?.seen || put === was || put === kept.text) return;
+		const now = await io.read(path).catch(() => null);
+		if (now === null || now === was || !isCutOff(now, put)) return;
+		kept.core ??= kept.text;
+		kept.text = kept.next = put;
+		kept.old = false;
+		for (const name of kept.names) this.changeCopy(name, { text: put, old: false, core: kept.core });
+	}
+
 	/** What is to be written into the note of this copy; null when nothing of it is missing there. */
-	private async lost(now: string, name: string, { path, text, at, old }: Copy, io: NotesIO): Promise<string | null> {
+	private async lost(now: string, name: string, { path, text, at, old, core }: Copy, io: NotesIO): Promise<string | null> {
 		if (now === text) return null;
 		const seen = name.endsWith(CUT);
-		if (!isCutOff(now, text, old)) return seen ? joined(now, text) : null;
+		if (!isCutOff(now, text, old)) return seen ? joined(now, text, core) : null;
 		if (seen) return text;
 		// Emptied later than the copy was written, it was emptied by the student (or by a sync). A drive
 		// in the network has a clock of its own, and the copy is on the same one.

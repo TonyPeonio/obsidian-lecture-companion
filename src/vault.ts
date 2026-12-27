@@ -101,7 +101,7 @@ export class VaultIO {
 					const next = change(before);
 					if (next !== raw) {
 						if (going) writes.end(going);
-						going = writes.begin(file.path, next, before);
+						going = writes.begin(file.path, next, before, false, raw);
 					}
 					return next;
 				});

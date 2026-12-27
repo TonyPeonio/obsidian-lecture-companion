@@ -402,18 +402,96 @@ describe("a write fails while Obsidian goes on running", () => {
 		const { app, session } = await recording();
 		machine.recorder?.hear(speech(60));
 		await until("more", () => session.pipeline.lagSec === 0);
-		const held = hold(app.app, NOTE);
+		hold(app.app, NOTE);
 		await session.stop().catch(() => undefined);
 		expect(session.status).toBe("error");
 		expect(local(app, JOURNAL).lastWrite).toBeUndefined();
-		held.is = false;
-		await app.write(NOTE, app.read(NOTE).replace(/_Recording… \(written up to 1:40\)_\n?/, ""));
 		app.unload();
+		await app.write(NOTE, app.read(NOTE).replace(/_Recording… \(written up to 1:40\)_\n?/, ""));
 		const from = disk(app);
 		from.local = from.local.map(([k, v]) => [k, k === JOURNAL ? JSON.stringify({ ...JSON.parse(v), closingAt: Date.now() - 3_600_000 }) : v]);
 		const two = await next(from, flat);
 		await finished(two);
 		expect(text(two)).toMatch(/Again number/);
+	});
+
+	it("Stop could not write the note: the lecture is finished by itself when that works again, with what was typed and its summary", async () => {
+		const { app, session } = await recording({ ...flat, summarizeOnStop: true });
+		machine.recorder?.hear(speech(60));
+		await until("more", () => session.pipeline.lagSec === 0);
+		const held = hold(app.app, NOTE);
+		session.note("bring the lab book");
+		await tick(20);
+		await session.stop().catch(() => undefined);
+		expect(session.status).toBe("error");
+		machine.audio = 160;
+		held.is = false;
+		await until("the note", () => text(app).includes("bring the lab book"));
+		await finished(app);
+		expect(text(app)).toMatch(/\[1:40\]\*\* Sentence number/);
+		expect(text(app)).not.toMatch(/_Recording|Not transcribed/);
+		expect(section(app.read(NOTE), "Summary")).toContain("Loops repeat.");
+		expect(app.notices().match(CUT)).toHaveLength(1);
+		expect(local(app, JOURNAL)).toBeNull();
+	});
+
+	it.each(["Bio", "Chem"])("Stop could not write the note, and the microphone refuses at the next Record (%s): the first recording is finished all the same", async (course) => {
+		const { app, session } = await recording({ ...flat, summarizeOnStop: true });
+		machine.recorder?.hear(speech(60));
+		await until("more", () => session.pipeline.lagSec === 0);
+		const held = hold(app.app, NOTE);
+		await session.stop().catch(() => undefined);
+		machine.captureError = Object.assign(new Error("Could not start audio source"), { name: "NotReadableError" });
+		await session.start(course, "2026-03-02").catch(() => undefined);
+		expect(session.status).toBe("error");
+		expect(local(app, JOURNAL)).toMatchObject({ notePath: NOTE });
+		machine.audio = 160;
+		held.is = false;
+		await until("the journal", () => local(app, JOURNAL) === null);
+		await finished(app);
+		expect(text(app)).toMatch(/\[1:40\]\*\* Sentence number/);
+		expect(section(app.read(NOTE), "Summary")).toContain("Loops repeat.");
+	});
+
+	it("a recording from the phone goes into the lecture whose note was held at Stop, and the note is free in the middle of it: both are in it, with what was typed", async () => {
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-02T12:00:00") });
+		const { app, session } = await recording({ ...flat, recordingInboxFolder: "Inbox" }, { "Inbox/Recording 20260302 100200.m4a": "phone" });
+		const held = hold(app.app, NOTE);
+		machine.recorder?.hear(speech(60));
+		await until("more", () => session.pipeline.lagSec === 0);
+		session.note("bring the lab book");
+		await tick(20);
+		await session.stop().catch(() => undefined);
+		const plugin = app.plugin as Any;
+		await until("a look", () => plugin.failedLooks > 0);
+		plugin.failedLooks = 10; // Twenty seconds have passed: other work goes on.
+		plugin.lookAgain(10);
+		await until("the eleventh look", () => plugin.failedLooks > 10);
+		let go!: () => void;
+		const slow = new Promise<void>((r) => (go = r));
+		answer(/\/inference$/, async () => (await slow, { json: { text: `The phone heard this ${LONG}`, segments: [{ start: 0, end: 5, text: `The phone heard this ${LONG}`, no_speech_prob: 0.01 }] } }));
+		machine.audio = 30;
+		vi.setSystemTime(new Date("2026-03-02T12:10:00"));
+		await app.command("look-at-recording-inbox");
+		await until("the list", () => app.modals.length > 0 && app.modal.contentEl.querySelectorAll(".lc-inbox-buttons").length === 1);
+		await app.press(app.buttons().some((b) => b.textContent === t("inbox.choose")) ? t("inbox.choose") : t("inbox.other"));
+		await app.type("input[list]", "Bio");
+		await app.type("input[type=date]", "2026-03-02");
+		await app.press(t("inbox.transcribe"));
+		await until("the phone's file", () => session.status === "transcribing");
+		held.is = false;
+		plugin.lookAgain(20); // The next look comes while Whisper works.
+		await tick(200);
+		expect(local(app, JOURNAL)).not.toBeNull();
+		go();
+		await until("the end", () => session.status === "done");
+		machine.audio = 160;
+		await until("the look after it", () => local(app, JOURNAL) === null);
+		await finished(app);
+		expect(text(app)).toContain("bring the lab book");
+		expect(text(app)).toMatch(/!\[\[Bio 2026-03-02 [\d-]+\.webm\]\]/);
+		expect(text(app)).toContain("The phone heard this");
+		expect(text(app)).not.toMatch(/_Recording|_Transcribing|Not transcribed/);
 	});
 
 	it("the disk is full at Stop and at the next Record: the first lecture stays remembered, and is finished when there is room", async () => {
@@ -426,6 +504,7 @@ describe("a write fails while Obsidian goes on running", () => {
 		await session.stop().catch(() => undefined);
 		await session.start("Chem", "2026-03-02").catch(() => undefined);
 		expect(session.status).toBe("error");
+		await tick(20);
 		expect(local(app, JOURNAL)).toMatchObject({ notePath: NOTE });
 		expect(app.paths().some((p) => /Bio .*\.webm$/.test(p))).toBe(true);
 		machine.copyError = "";
@@ -561,7 +640,34 @@ describe("no audio is kept, and an earlier recording of the day has some", () =>
 		});
 		await tick(50);
 		if (isHeld) await (two.plugin.session as Any).start("Bio", "2026-03-02");
-		expect(isHeld ? (two.plugin.session as Any).priorTranscript : text(two)).toContain("Sentence number 0");
-		expect(isHeld ? (two.plugin.session as Any).priorTranscript : text(two)).not.toMatch(/_Recording|Not transcribed/);
+		const written = (): string => (isHeld ? (two.plugin.session as Any).priorTranscript : text(two));
+		expect(written()).toContain("Sentence number 0");
+		expect(written()).not.toMatch(/_Recording/);
+		// The end is lost, and the line says so.
+		expect(written()).toMatch(/Not transcribed \(1:40–end\)/);
+		if (isHeld) return expect(local(two, LIST) ?? []).toEqual([]);
+		two.open(NOTE);
+		await two.command("retranscribe-missing");
+		await until("the answer", () => /could not be|no saved|not kept|no audio|stay/i.test(two.notices()));
+		expect(written()).not.toContain("Again number");
+	});
+});
+
+describe("a note that another computer was recording into", () => {
+	it("its line for the missing end stays, and the summary of the recording made here does not wait for that computer's audio", async () => {
+		haveOllama("### In one sentence\nLoops repeat.");
+		haveWhisper((n) => `Sentence number ${n} ${LONG}`);
+		const there = "---\ncourse: Bio\ndate: 2026-03-02\n---\n\n# Bio\n\n## Summary\n\n_No summary yet._\n\n## Transcript\n\n![[Bio 2026-03-02 0900.webm]]\n\n**[0:00]** Said there.\n\n_Recording… (written up to 1:00)_\n";
+		const app = await startPlugin({ files: { [NOTE]: there }, settings: { ...flat, summarizeOnStop: true } });
+		const session = app.plugin.session as Any;
+		await session.start("Bio", "2026-03-02");
+		machine.recorder?.hear(speech(160));
+		await until("words", () => session.segments.length > 0 && session.pipeline.lagSec === 0);
+		await session.stop();
+		await until("done", () => session.status === "done");
+		expect(text(app)).toContain("Said there.");
+		expect(text(app)).toMatch(/Not transcribed \(1:00–end\)/);
+		expect(section(app.read(NOTE), "Summary")).toContain("Loops repeat.");
+		expect(local(app, LIST) ?? []).toEqual([]);
 	});
 });

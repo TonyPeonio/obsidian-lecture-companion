@@ -1,4 +1,4 @@
-import { FileSystemAdapter, loadPdfJs, Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, loadPdfJs, Modal, normalizePath, Platform, Plugin, requestUrl, TFile, TFolder, type App, type Editor, type HeadingCache, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 import { LcNotice as Notice, logError, noteWritten } from "./report-modal";
 import { describePull, pullSlides } from "./canvas-pull";
 import { conventionsBlock, upsertConventions } from "./core/agent-bridge";
@@ -622,7 +622,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				if (!(file instanceof TFile) || file.extension !== "md" || this.session.isBusy) return false;
 				if (!checking) {
 					const notice = new Notice("Looking for parts that were not transcribed…", 0);
-					this.retranscribeMissing(this.targetForExistingNote(file.path), (m) => notice.setMessage(m)).then(
+					this.targetWithGaps(file.path).then((target) => this.retranscribeMissing(target, (m) => notice.setMessage(m))).then(
 						(result) => {
 							notice.hide();
 							new Notice(gapFillSummary(result), 10_000);
@@ -2002,12 +2002,32 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (this.dayOf(path) || hasSections) return { path };
 		// A note with a section for each lecture: the one the cursor is in, else today's, else the last.
 		const template = this.settings.dateHeading;
-		const today = dateHeading(template, toISODate());
-		const level = /^#+/.exec(today)?.[0].length ?? 2;
-		const days = headings.filter((h) => h.level === level && lectureDateOf(h.heading, template));
+		const { today, level, days } = this.lectureHeadings(headings);
 		const cursor = this.app.workspace.getActiveFile()?.path === path ? (this.app.workspace.activeEditor?.editor?.getCursor().line ?? -1) : -1;
 		const day = days.filter((h) => h.position.start.line <= cursor).at(-1) ?? days.find((h) => lectureDateOf(h.heading, template) === toISODate()) ?? days.at(-1);
 		return { path, parentHeading: day ? `${"#".repeat(level)} ${day.heading}` : today };
+	}
+
+	/** The headings of the lectures in a course note, and today's as it would be. */
+	private lectureHeadings(headings: readonly HeadingCache[]): { today: string; level: number; days: HeadingCache[] } {
+		const template = this.settings.dateHeading;
+		const today = dateHeading(template, toISODate());
+		const level = /^#+/.exec(today)?.[0].length ?? 2;
+		return { today, level, days: headings.filter((h) => h.level === level && lectureDateOf(h.heading, template)) };
+	}
+
+	/** The lecture whose missing parts are to be transcribed by hand. In a course note the cursor is seldom in it: then the last one that has any. */
+	private async targetWithGaps(path: string): Promise<NoteTarget> {
+		const target = this.targetForExistingNote(path);
+		const missing = async (of: NoteTarget): Promise<boolean> => hasGaps((await this.vault.readSection(of, SECTION_TRANSCRIPT)) ?? "");
+		if (!target.parentHeading || (await missing(target))) return target;
+		const file = this.vault.file(path);
+		const { level, days } = this.lectureHeadings((file && this.app.metadataCache.getFileCache(file)?.headings) ?? []);
+		for (const day of days.reverse()) {
+			const other = { path, parentHeading: `${"#".repeat(level)} ${day.heading}` };
+			if (await missing(other)) return other;
+		}
+		return target;
 	}
 
 	// ------------------------------------------------------------------ 0.2.0
@@ -2459,13 +2479,14 @@ export default class LectureCompanionPlugin extends Plugin {
 	private lookAgain(ms: number): void {
 		if (this.unloaded) return;
 		window.clearTimeout(this.nextLook);
-		this.nextLook = window.setTimeout(
-			() =>
-				void this.recoverInterruptedRecording().then(() => {
-					if (this.waitingStarted && this.vault.journal().read() === null) void this.waiting?.run();
-				}),
-			ms,
-		);
+		this.nextLook = window.setTimeout(() => {
+			// A file is being transcribed into the very note: its next write would take out again what is written now.
+			const { target, isLive, ownsJournal } = this.session;
+			if (isLive && !ownsJournal && target && this.vault.journal().read()?.notePath === target.path) return this.lookAgain(ms);
+			void this.recoverInterruptedRecording().then(() => {
+				if (this.waitingStarted && this.vault.journal().read() === null) void this.waiting?.run();
+			});
+		}, ms);
 	}
 
 	/** Finishes the recording that is in the journal, if it is not one that runs. */

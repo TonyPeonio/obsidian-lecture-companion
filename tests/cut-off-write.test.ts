@@ -261,6 +261,9 @@ describe("the copies", () => {
 			files.write(join(folder, "unfinished-note-1-1-x.json"), '{"path":"a.md","te');
 			expect(await new UnfinishedWrites(() => folder, files).restore(io)).toEqual({ restored: ["a.md"], held: [] });
 			expect(Object.fromEntries(notes)).toEqual({ "a.md": "Zellkern — 细胞核 🧬", "b.md": "whole", "c.md": "changed since" });
+			// The drive of a note that is not there may be away: its copy stays for a month.
+			expect(readdirSync(folder).map((name) => JSON.parse(files.read(join(folder, name)) ?? "").path)).toEqual(["gone.md"]);
+			expect(await new UnfinishedWrites(() => folder, files, () => Date.now() + 31 * 86_400_000).restore(io)).toEqual({ restored: [], held: [] });
 			expect(readdirSync(folder)).toEqual([]);
 			expect(await new UnfinishedWrites(() => join(folder, "none"), files).restore(io)).toEqual({ restored: [], held: [] });
 		} finally {
@@ -655,6 +658,44 @@ describe("the text of a note is never thrown away while the note does not hold i
 		expect(later.copies.size).toBe(0);
 	});
 
+	it.each(["", "the exam is on 14 March\n"])("it could be read again and not written (the student has typed %j meanwhile), and Obsidian is started again later: the text is there", async (typed) => {
+		const d = disk();
+		const w = d.window();
+		d.writes = [d.cut("")];
+		d.unreadable = true;
+		await d.write(w, "a.md", more);
+		d.unreadable = false;
+		// The looks empty the file again, minutes after the copy was made.
+		for (let i = 0; i < 3; i++) {
+			d.time += 60_000;
+			d.writes = [d.cut("")];
+			expect((await w.restore(d.io)).held).toHaveLength(1);
+			if (i === 1) d.notes.set("a.md", { text: typed, at: d.time });
+		}
+		expect(d.text("a.md")).toBe("");
+		d.time += 600_000;
+		expect((await d.window().restore(d.io)).restored).toEqual(["a.md"]);
+		expect(d.text("a.md")).toContain(OLD.trimEnd());
+		expect(d.text("a.md")).toContain(typed.trim());
+		expect(d.copies.size).toBe(0);
+	});
+
+	it.each([true, false])("the drive is away, and the note with it (already when the write fails: %s): its text is kept until the note is there again", async (atOnce) => {
+		const d = disk();
+		const w = d.window();
+		const going = w.begin("a.md", more(OLD), OLD);
+		d.unreadable = !atOnce;
+		d.notes.delete("a.md");
+		await w.failed(going, d.io);
+		d.unreadable = false;
+		expect((await w.restore(d.io)).restored).toEqual([]);
+		d.notes.set("a.md", { text: "", at: d.time });
+		expect(w.whole("a.md", "")).toBe(OLD);
+		expect((await w.restore(d.io)).restored).toEqual(["a.md"]);
+		expect(d.text("a.md")).toBe(OLD);
+		expect(d.copies.size).toBe(0);
+	});
+
 	it("a note whose last lines stand in it more than once is not taken for whole", () => {
 		const day = (n: number): string => `## Day ${n}\n\n### Summary\n\nSaid on day ${n}.\n\n### Deadlines\n\n_None._\n\n### My notes\n\n_None._\n`;
 		const text = [1, 2, 3, 4].map(day).join("\n");
@@ -676,6 +717,11 @@ describe("the text of a note is never thrown away while the note does not hold i
 		await desktop.write(w, "a.md", (text) => `${text}Written on the desktop.\n`);
 		await desktop.window("desktop").restore(desktop.io);
 		expect([...desktop.copies.keys()]).toEqual([...laptop.copies.keys()]);
+		// Also when the note is not there yet.
+		const third = new Disk();
+		third.copies = new Map(laptop.copies);
+		await third.window("third").restore(third.io);
+		expect(third.copies.size).toBe(1);
 		// What the student deletes there stays deleted.
 		expect(desktop.window("desktop").whole("a.md", "")).toBe("");
 		laptop.notes.set("a.md", { text: "", at: laptop.time });

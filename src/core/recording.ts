@@ -306,12 +306,11 @@ function withoutPlaceholder(lines: readonly string[]): string[] {
 
 /**
  * Of recordings that will not be written on: their ends are on their own files, and marked as missing.
- * `noAudio`: of the last one no audio is kept. A line for its end would be filled from the recording above it.
+ * (Also when no audio of one is kept: `findGaps` does not take the recording above it for its own.)
  */
-function placeholdersAsGaps(lines: readonly string[], noAudio = false): string[] {
-	const bare = noAudio ? lines.map(isPlaceholder).lastIndexOf(true) : -1;
-	return lines.flatMap((l, i) => {
-		if (!isPlaceholder(l) || i === bare) return withoutPlaceholder([l]);
+function placeholdersAsGaps(lines: readonly string[]): string[] {
+	return lines.flatMap((l) => {
+		if (!isPlaceholder(l)) return [l];
 		return [...withoutPlaceholder([l]).flatMap((own) => [own, ""]), gapLine({ start: saidUntil([l]) ?? 0, end: Infinity })];
 	});
 }
@@ -319,12 +318,11 @@ function placeholdersAsGaps(lines: readonly string[], noAudio = false): string[]
 /**
  * The transcript that the next recording is put below. When a recording in it was cut off, and its note
  * could not be written until now, the line that says how far it goes is all that is known of its end.
- * `noAudio`: no audio of it was kept.
  */
-export function endsMarked(section: string, noAudio = false): string {
+export function endsMarked(section: string): string {
 	const lines = section.split("\n");
 	const first = lines.findIndex(isRecordingLine);
-	return first < 0 ? section : [...lines.slice(0, first), ...placeholdersAsGaps(lines.slice(first), noAudio)].join("\n");
+	return first < 0 ? section : [...lines.slice(0, first), ...placeholdersAsGaps(lines.slice(first))].join("\n");
 }
 
 /**
@@ -378,7 +376,7 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 	// remembered; or a version of the note came back from when the first one was running.
 	const above = written.slice(0, embedAt < 0 ? end : embedAt);
 	const afterAnother = above.some(isRecordingLine);
-	const head = afterAnother ? placeholdersAsGaps(above, !entry.audioPath) : withoutPlaceholder(above);
+	const head = afterAnother ? placeholdersAsGaps(above) : withoutPlaceholder(above);
 	const part = embedAt < 0 ? [] : withoutPlaceholder(written.slice(embedAt, end));
 	const later = placeholdersAsGaps(written.slice(end));
 	const placeholders = written.slice(Math.max(0, embedAt), end);

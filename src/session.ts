@@ -14,7 +14,7 @@ import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, isSummaryPlaceholder, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
 import { lectureLabel, owesAnything, type Owed, type WaitingEntry } from "./core/waiting";
 import { waitingNotice } from "./core/waiting-runner";
-import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
+import { cleanTypedNote, findGaps, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
 import { withoutRecording } from "./core/play-target";
 import { applyGapFills, type GapFill } from "./core/retranscribe";
@@ -493,6 +493,8 @@ export class LectureSession {
 		this.awaitTarget();
 		this.plugin.waiting?.interrupt();
 		let noAnswer: Notice | undefined;
+		/** A recording whose note could not be written until now: this one takes its place in the journal. */
+		let waits: OpenRecording | null = null;
 		try {
 			const policy = batteryPolicy(this.plugin.settings);
 			const reading = this.batteryReading();
@@ -552,6 +554,7 @@ export class LectureSession {
 			this.live = true;
 			if (whisperError) this.whisperFailed(whisperError);
 			this.refreshHold();
+			waits = this.plugin.vault.journal().read();
 			this.writeJournal();
 			await this.recorder.start({ source: parseAudioSource(settings.audioSource), deviceId: settings.inputDeviceId, keepAudio: format !== null, platform: desktopPlatform() }, {
 				onAudio: (slice) => this.writer?.push(slice.arrayBuffer()),
@@ -621,6 +624,9 @@ export class LectureSession {
 			this.settle();
 			this.error = explainCaptureError(err, parseAudioSource(this.plugin.settings.audioSource), desktopPlatform(), t);
 			this.emit();
+			// The recording whose place this one was to take is still to be finished.
+			if (waits && !this.disposed) this.plugin.vault.journal().write(waits);
+			this.leaveToRecovery();
 			throw new Error(this.error);
 		}
 	}
@@ -777,12 +783,20 @@ export class LectureSession {
 			this.status = "error";
 			this.error = reasonOf(err);
 			this.emit();
+			this.leaveToRecovery();
 			throw err;
 		} finally {
 			this.stopping = false;
 			ended();
 		}
 		return this.target;
+	}
+
+	/** The note could not be written: the recording is finished from its audio and the journal as soon as it can be, as after a crash. */
+	private leaveToRecovery(): void {
+		if (this.disposed) return;
+		this.journalOpen = false;
+		if (this.plugin.vault.journal().read()) void this.plugin.recoverInterruptedRecording();
 	}
 
 	/**
@@ -1794,13 +1808,14 @@ export class LectureSession {
 
 	/**
 	 * The transcript that is in the note already. The end of a recording in it whose note could not be
-	 * written until now is marked as missing, and the waiting list writes it.
+	 * written until now is marked as missing, and the waiting list writes it when its audio is here (on
+	 * another computer it need not be, and this recording's summary must not wait for it).
 	 */
 	private async readPrior(target: NoteTarget): Promise<string> {
 		const section = (await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
-		const open = this.plugin.vault.journal().read();
-		const marked = endsMarked(section, open?.notePath === target.path && !open.audioPath);
-		if (marked !== section) {
+		const marked = endsMarked(section);
+		const isHere = (audio: string | null): boolean => audio !== null && this.plugin.app.metadataCache.getFirstLinkpathDest(audio, target.path) !== null;
+		if (marked !== section && findGaps(marked).some((gap) => gap.end === Infinity && !section.includes(gap.text) && isHere(gap.audio))) {
 			const owed = { transcript: true, slides: true, summary: this.plugin.settings.summarizeOnStop };
 			this.plugin.waiting?.add({ path: target.path, ...(target.parentHeading ? { parentHeading: target.parentHeading } : {}), course: this.course, date: this.date, owed });
 		}

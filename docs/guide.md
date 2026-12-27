@@ -479,7 +479,7 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Mark this moment as important / as confusing | While recording: adds `**[m:ss]** ⭐ Important` or `❓ Confusing` to the transcript (give them hotkeys in Settings → Hotkeys) |
 | Insert the current recording time | While recording (or paused), in a note you are editing: writes `**[23:10]** ` at the cursor, a timestamp you can click later to play the recording from there. Give it a hotkey in Settings → Hotkeys. Without a recording it says so and writes nothing |
 | Catch me up | While recording: summarizes the last few minutes in the panel |
-| Transcribe the missing parts of this note's transcript again | Replaces each `⚠ Not transcribed (…)` line with the transcript of that stretch of the recording embedded above it (see [If something goes wrong while recording](#if-something-goes-wrong-while-recording)) |
+| Transcribe the missing parts of this note's transcript again | Replaces each `⚠ Not transcribed (…)` line with the transcript of that stretch of the recording embedded above it; in a note with a section for each lecture, of the lecture the cursor is in, else of the last one that has such a line (see [If something goes wrong while recording](#if-something-goes-wrong-while-recording)) |
 | Link transcript paragraphs to slides in this note | Adds `[[deck.pdf#page=N\|slide N]]` links to the open note's transcript where the slide changes (replaces earlier links) |
 | Make a review note | Pick a course and a date range; writes `Review <from>–<to>.md` in the course folder, with the moments you marked confusing or important at the end |
 | Ask about this lecture (Local Vault Agent) | Opens Local Vault Agent's chat about the open lecture note (needs that plugin) |
