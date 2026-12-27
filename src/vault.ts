@@ -127,12 +127,16 @@ export class VaultIO {
 			const raw = await vault.read(file);
 			const before = writes.whole(file.path, raw);
 			if (before !== raw) await this.rewrite(file, () => before);
-			const going = writes.begin(file.path, before, before, true);
+			let going: Write | undefined;
 			try {
-				await fileManager.processFrontMatter(file, change);
-				writes.end(going);
+				await fileManager.processFrontMatter(file, (properties) => {
+					change(properties as Record<string, unknown>);
+					if (going) writes.end(going);
+					going = writes.begin(file.path, before, before, true);
+				});
+				if (going) writes.end(going);
 			} catch (err) {
-				await writes.failed(going, this.plainNotes());
+				if (going) await writes.failed(going, this.plainNotes());
 				throw err;
 			}
 		});

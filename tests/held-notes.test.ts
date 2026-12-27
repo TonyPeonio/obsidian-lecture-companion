@@ -1,10 +1,11 @@
 // The next start finds a lecture that was cut off, and its note cannot be written: OneDrive or a virus scanner has it
 // open, the disk is still full, the drive is away. Nothing may be forgotten then, and nothing thrown away.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANIFEST, startPlugin, tick, until, AppUnderTest } from "./plugin-app";
 import { answer, haveOllama, haveWhisper, machine, speech } from "./fake-machine";
 import { advance, clock, hear, record } from "./lecture-clock";
 import { section } from "./notes-on-disk";
+import { t } from "../src/i18n";
 type Any = any;
 
 const NOTE = "Courses/Bio/2026-03-02.md", COURSE = "Courses/Bio/Bio.md";
@@ -88,6 +89,8 @@ async function emptied(): Promise<ReturnType<typeof disk>> {
 	app.clearNotices();
 	return disk(app);
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe("the note is held when a lecture that was cut off is to be finished", () => {
 	it("for a moment: it is finished a little later, and said once", async () => {
@@ -228,6 +231,7 @@ describe("properties of a note", () => {
 		manager.processFrontMatter = async (file: Any, change: Any) => {
 			if (!app.read(file.path).includes("ask about mitosis")) return real(file, change);
 			cut = file.path;
+			change({ course: "Bio" }); // Obsidian asks for the change, and then empties the file.
 			(app.app.vault as Any).adapter.put(file.path, "");
 			return new Promise(() => undefined);
 		};
@@ -356,5 +360,208 @@ describe("two that know the same memory", () => {
 		expect(other.notices()).not.toContain("cut off");
 		expect(other.read(NOTE)).toBe(f[NOTE]);
 		for (const [path, value] of remembered) expect(machine.copies.get(path)).toBe(value);
+	});
+});
+
+/** Every write that `which` picks out empties the note and fails, `failures` times. */
+function emptying(app: AppUnderTest, failures: number, which: (path: string, after: string) => boolean): { left: number; whole: string } {
+	const vault = app.app.vault as Any;
+	const real = vault.process.bind(vault);
+	const state = { left: failures, whole: "" };
+	vault.process = async (file: Any, change: Any) => {
+		const before = app.read(file.path);
+		const after = change(before);
+		if (state.left <= 0 || after === before || (state.left === failures ? !which(file.path, after) : before !== "")) return real(file, change);
+		if (state.left-- === failures) state.whole = before;
+		vault.adapter.put(file.path, "");
+		throw new Error("ENOSPC: no space left on device, write");
+	};
+	return state;
+}
+
+describe("a write fails while Obsidian goes on running", () => {
+	it.each([[4], [90]])("and leaves the course note empty for %i tries: its text comes back by itself, and the student is told when that takes long", async (failures) => {
+		clock();
+		haveOllama("### In one sentence\nLoops repeat.\n\n### Announcements and deadlines\n- Sheet 4 is due on Friday. [0:10]\n");
+		haveWhisper((n) => `Sentence number ${n} ${LONG}`);
+		const app = await startPlugin({ files: { [COURSE]: "## TODO\n\n- [ ] hand in sheet 3\n- [x] read chapter 1\n" }, settings: { slideMatching: "off" } as Any });
+		await record(app, await app.panel());
+		await hear(120);
+		const state = emptying(app, failures, (path, after) => path === COURSE && after.includes("Sheet 4"));
+		void (app.plugin.session as Any).stop();
+		for (let i = 0; i < 30; i++) await advance(1);
+		expect(app.read(COURSE) === "").toBe(failures > 4);
+		for (let i = 0; i < 200; i++) await advance(60);
+		expect(state.whole).toContain("hand in sheet 3");
+		expect(app.read(COURSE)).toContain(state.whole.trimEnd());
+		expect(app.notices().match(/The text of Courses\/Bio\/Bio\.md is safe, but/g) ?? []).toHaveLength(failures > 4 ? 1 : 0);
+		expect(copies()).toEqual([]);
+	});
+
+	it("Stop could not write the note: the end of the lecture is missing with a line that says so, whatever the student did to the note", async () => {
+		const { app, session } = await recording();
+		machine.recorder?.hear(speech(60));
+		await until("more", () => session.pipeline.lagSec === 0);
+		const held = hold(app.app, NOTE);
+		await session.stop().catch(() => undefined);
+		expect(session.status).toBe("error");
+		expect(local(app, JOURNAL).lastWrite).toBeUndefined();
+		held.is = false;
+		await app.write(NOTE, app.read(NOTE).replace(/_Recording… \(written up to 1:40\)_\n?/, ""));
+		app.unload();
+		const from = disk(app);
+		from.local = from.local.map(([k, v]) => [k, k === JOURNAL ? JSON.stringify({ ...JSON.parse(v), closingAt: Date.now() - 3_600_000 }) : v]);
+		const two = await next(from, flat);
+		await finished(two);
+		expect(text(two)).toMatch(/Again number/);
+	});
+
+	it("the disk is full at Stop and at the next Record: the first lecture stays remembered, and is finished when there is room", async () => {
+		const { app, session } = await recording();
+		machine.recorder?.hear(speech(60));
+		await until("more", () => session.pipeline.lagSec === 0);
+		machine.copyError = "ENOSPC: no space left on device, write";
+		session.note("bring the lab book");
+		await tick(20);
+		await session.stop().catch(() => undefined);
+		await session.start("Chem", "2026-03-02").catch(() => undefined);
+		expect(session.status).toBe("error");
+		expect(local(app, JOURNAL)).toMatchObject({ notePath: NOTE });
+		expect(app.paths().some((p) => /Bio .*\.webm$/.test(p))).toBe(true);
+		machine.copyError = "";
+		machine.audio = 160;
+		await session.start("Chem", "2026-03-02");
+		expect(session.status).toBe("recording");
+		expect(local(app, JOURNAL)).toMatchObject({ course: "Chem" });
+		expect(text(app)).toContain("bring the lab book");
+		expect(text(app)).toMatch(/Not transcribed/);
+	});
+
+	it("Stop could not write the note, then a recording from the phone: the lectures that wait go on", async () => {
+		const other = "Courses/Chem/2026-03-01.md";
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-03T12:00:00") });
+		const { app, session } = await recording({ ...flat, recordingInboxFolder: "Inbox" }, {
+			[other]: "---\ncourse: Chem\ndate: 2026-03-01\n---\n\n## Transcript\n\n![[c.webm]]\n\n**[0:00]** ⚠ Not transcribed (0:00–end)\n",
+			"Courses/Chem/attachments/c.webm": "sound",
+			"Inbox/Recording 20260303 100200.m4a": "phone",
+		});
+		const held = hold(app.app, NOTE);
+		await session.stop().catch(() => undefined);
+		expect(session.status).toBe("error");
+		held.is = false;
+		machine.audio = 30;
+		vi.setSystemTime(new Date("2026-03-03T12:10:00"));
+		await app.command("look-at-recording-inbox");
+		await until("the list", () => app.modals.length > 0 && app.modal.contentEl.querySelectorAll(".lc-inbox-buttons").length === 1);
+		await app.press(t("inbox.choose"));
+		await app.type("input[list]", "Phys");
+		await app.type("input[type=date]", "2026-03-03");
+		await app.press(t("inbox.transcribe"));
+		await until("the phone's note", () => app.has("Courses/Phys/2026-03-03.md") && session.status === "done");
+		await tick(50);
+		(app.plugin as Any).waiting.add({ path: other, course: "Chem", date: "2026-03-01", owed: { transcript: true, slides: false, summary: false } });
+		(app.plugin as Any).waitingStarted = true;
+		await (app.plugin as Any).waiting.run();
+		await tick(100);
+		expect(section(app.read(other), "Transcript")).toContain("Sentence number");
+		expect(local(app, JOURNAL)).toBeNull();
+	});
+});
+
+describe("what the student does while a note is held", () => {
+	it.each(["the note", "the course folder", "the audio"])("%s is renamed: the lecture is finished there", async (what) => {
+		const from = await crash();
+		now();
+		machine.copyError = "ENOSPC: no space left on device, write";
+		const two = await next(from, flat);
+		for (let i = 0; i < 10; i++) await advance(5);
+		const vault = two.app.vault as Any;
+		const rename = (path: string, to: string): Promise<void> => vault.rename(vault.getAbstractFileByPath(path), to);
+		let path = NOTE;
+		if (what === "the note") await rename(NOTE, (path = "Courses/Bio/2026-03-02 Loops.md"));
+		else if (what === "the course folder") {
+			await rename("Courses/Bio", "Courses/Biology");
+			path = "Courses/Biology/2026-03-02.md";
+		} else {
+			const audio = two.paths().find((p) => p.endsWith(".webm")) as string;
+			await rename(audio, audio.replace(/[^/]+$/, "loops.webm"));
+			// Obsidian changes the link in the note.
+			vault.adapter.put(NOTE, two.read(NOTE).replace(/!\[\[[^\]]*\.webm\]\]/, "![[loops.webm]]"));
+		}
+		machine.copyError = "";
+		for (let i = 0; i < 40; i++) await advance(5);
+		const written = section(two.read(path), "Transcript");
+		expect(written).toContain("this proof is on the exam");
+		expect(written).toContain("Again number 0");
+		expect(written).not.toMatch(/_Recording|Not transcribed/);
+	});
+
+	it("the course folder is renamed while the course note waits for its text", async () => {
+		const from = await emptied();
+		now();
+		let held = { is: true, refused: 0 };
+		const two = await next(from, perCourse, (a) => (held = hold(a, COURSE)));
+		for (let i = 0; i < 10; i++) await advance(5);
+		const vault = two.app.vault as Any;
+		await vault.rename(vault.getAbstractFileByPath("Courses/Bio"), "Courses/Biology");
+		held.is = false;
+		for (let i = 0; i < 40; i++) await advance(5);
+		for (const words of ["ask about mitosis", "- [ ] essay", "Again number"]) expect(two.read("Courses/Biology/Bio.md")).toContain(words);
+		expect(copies()).toEqual([]);
+	});
+
+	it("Record is pressed for the rest of the same lecture: the end of the first part is missing with a line, and is filled", async () => {
+		const { app, session } = await recording();
+		machine.recorder?.hear(speech(60));
+		await until("more", () => session.pipeline.lagSec === 0);
+		let held = { is: true, refused: 0 };
+		const two = await next(disk(app), flat, (a) => (held = hold(a, NOTE)));
+		const s2 = two.plugin.session as Any;
+		await s2.start("Bio", "2026-03-02");
+		held.is = false;
+		machine.recorder?.hear(speech(60));
+		await until("words", () => s2.segments.length > 0 && s2.pipeline.lagSec === 0);
+		await s2.flushPartial();
+		const first = (): string => text(two).split(/!\[\[Bio [^\]]*\.webm\]\]/)[1] as string;
+		expect(first()).toMatch(/Not transcribed \(1:40–end\)/);
+		await s2.stop();
+		await until("done", () => s2.status === "done");
+		await finished(two);
+		expect(first()).toMatch(/\[1:40\]/);
+		expect(text(two)).not.toMatch(/_Recording|Not transcribed/);
+	});
+
+	it.each([5, 19])("Record is pressed %i s after the start, while the emptied note is held: the student is told once of each", async (sec) => {
+		const from = await emptied();
+		now();
+		const two = await next(from, perCourse, (a) => hold(a, COURSE));
+		for (let i = 0; i < sec; i++) await advance(1);
+		void (two.plugin.session as Any).start("Chem", "2026-03-02");
+		for (let i = 0; i < 60; i++) await advance(5);
+		expect(two.plugin.session.status).toBe("recording");
+		expect(two.notices().match(/The text of Courses\/Bio\/Bio\.md is safe, but/g)).toHaveLength(1);
+		expect(two.notices().match(/the note Courses\/Bio\/Bio\.md could not be written/g)).toHaveLength(1);
+		two.unload();
+	});
+});
+
+describe("no audio is kept, and an earlier recording of the day has some", () => {
+	it.each([false, true])("a crash (the note is held at the next Record: %s): the end is not filled from the earlier one", async (isHeld) => {
+		const { app, session } = await recording();
+		await session.stop();
+		await until("done", () => session.status === "done");
+		app.plugin.settings.keepAudio = false;
+		await session.start("Bio", "2026-03-02");
+		machine.recorder?.hear(speech(100));
+		await until("words", () => session.segments.length > 0 && session.pipeline.lagSec === 0);
+		await session.flushPartial();
+		expect(text(app)).toMatch(/_Recording… \(written up to 1:40\)_$/m);
+		const two = await next(disk(app), { ...flat, keepAudio: false }, (a) => {
+			if (isHeld) hold(a, NOTE);
+		});
+		await tick(50);
+		if (isHeld) await (two.plugin.session as Any).start("Bio", "2026-03-02");
+		expect(isHeld ? (two.plugin.session as Any).priorTranscript : text(two)).toContain("Sentence number 0");
+		expect(isHeld ? (two.plugin.session as Any).priorTranscript : text(two)).not.toMatch(/_Recording|Not transcribed/);
 	});
 });

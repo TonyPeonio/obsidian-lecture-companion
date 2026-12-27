@@ -41,11 +41,14 @@ interface Copy {
 	text: string;
 	at: number;
 	old?: boolean;
+	/** The computer that wrote the note: a synced folder brings its copies here, too. */
+	by?: string;
 }
 
 /** One write of a note that is going on, and the name of its copy. */
 export interface Write {
-	readonly path: string;
+	/** Another one when the note is renamed meanwhile. */
+	path: string;
 	readonly text: string;
 	/** What the note holds until then. */
 	readonly before: string;
@@ -56,6 +59,8 @@ export interface Write {
 const PREFIX = "unfinished-note-";
 /** In the name of a copy whose note was found cut: whatever stands there now was written into the rest of it. */
 const CUT = ".cut.json";
+/** A note that is not there may have been renamed, or its drive is away: its text is kept for some time. */
+const KEEP_MS = 30 * 86_400_000;
 /** A write that was cut off left the note's file as it is at the time of the copy: a note changed later was changed by someone. */
 const SAME_WRITE_MS = 60_000;
 
@@ -67,13 +72,20 @@ function below(text: string): string | null {
 	return text.startsWith("---") ? null : text;
 }
 
+/** Without what a cut leaves at the end: a part of a letter, or zeros. */
+function withoutTorn(text: string): string {
+	let end = text.length;
+	while (end > 0 && (text[end - 1] === "\0" || text[end - 1] === "\uFFFD")) end--;
+	return text.slice(0, end);
+}
+
 /**
  * Whether `now` is what an unfinished write leaves of `text`: nothing, or its beginning (cut in the
  * middle of a letter, perhaps). After a power cut the file can have its length and hold only zeros.
  * `old`: `text` is from before the write, which changed the properties and nothing below them.
  */
 export function isCutOff(now: string, text: string, old = false): boolean {
-	const left = now.replace(/^\uFEFF/, "").replace(/[\0\uFFFD]+$/, "");
+	const left = withoutTorn(now.replace(/^\uFEFF/, ""));
 	const whole = text.replace(/^\uFEFF/, "");
 	if (left.length < whole.length && whole.startsWith(left)) return true;
 	if (!old) return false;
@@ -93,12 +105,14 @@ function noRoom(err: unknown): boolean {
  */
 export function joined(now: string, text: string): string | null {
 	const lines = text.split(/\r?\n/);
-	const there = new Set(now.split(/\r?\n/));
+	const there = now.split(/\r?\n/);
+	// As often as in the text: the same line can stand under an earlier lecture, too.
+	const times = (all: string[], line: string): number => all.filter((l) => l === line).length;
 	const end = lines.filter((l) => l.trim()).slice(-3);
-	if (end.every((l) => there.has(l))) return null;
+	if (end.every((l) => times(there, l) >= times(lines, l))) return null;
 	const known = new Set(lines.filter((l) => l.trim()));
 	// The line in which the write had stopped is not new either.
-	const added = now.split(/\r?\n/).filter((l) => !l.trim() || (!known.has(l) && !lines.some((whole) => whole.startsWith(l.replace(/[\0\uFFFD]+$/, "")))));
+	const added = there.filter((l) => !l.trim() || (!known.has(l) && !lines.some((whole) => whole.startsWith(withoutTorn(l)))));
 	const rest = added.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 	return rest ? `${text.trimEnd()}\n\n${rest}\n` : text;
 }
@@ -128,12 +142,20 @@ export class UnfinishedWrites {
 	private readonly missing = new Map<string, Missing>();
 	/** The last write that was begun of each note: when it fails, the next one may come before `failed`. */
 	private readonly going = new Map<string, Write>();
+	/** Called when the text of a note could not be put back at once: somebody has to look again (`restore`). */
+	onHeld: () => void = () => undefined;
 
 	constructor(
 		private folder: () => string,
 		private files: TextFiles,
 		private now: () => number = Date.now,
+		/** A mark of this computer. */
+		private computer = "",
 	) {}
+
+	private ofAnother(copy: Copy): boolean {
+		return (copy.by ?? this.computer) !== this.computer;
+	}
 
 	/** What the note holds, as far as is known: `raw`, with what a write that was cut off took from it. */
 	whole(path: string, raw: string): string {
@@ -141,16 +163,47 @@ export class UnfinishedWrites {
 		const last = this.going.get(path);
 		if (last && raw !== last.before && isCutOff(raw, last.text, last.old)) return last.before;
 		const kept = this.missing.get(path);
-		if (!kept || raw === kept.text) return raw;
-		if (isCutOff(raw, kept.next, kept.old)) return kept.text;
-		return (kept.seen ? joined(raw, kept.text) : null) ?? raw;
+		if (!kept) return raw;
+		if (raw !== kept.text && isCutOff(raw, kept.next, kept.old)) return kept.text;
+		if (kept.seen) return raw === kept.text ? raw : (joined(raw, kept.text) ?? raw);
+		// It could not be read when its write failed, and nothing is missing: what is deleted from now on, the student deletes.
+		this.written(path);
+		return raw;
+	}
+
+	/** A note, or a folder of notes, was renamed: the text of a note that was cut goes with it. */
+	renamed(from: string, to: string): void {
+		this.load();
+		const inIt = (path: string): boolean => path === from || path.startsWith(`${from}/`);
+		const now = (path: string): string => `${to}${path.slice(from.length)}`;
+		for (const [path, kept] of [...this.missing].filter(([p]) => inIt(p))) {
+			this.missing.delete(path);
+			this.missing.set(now(path), kept);
+			for (const name of kept.names) this.moveCopy(name, now(path));
+		}
+		// Also while it is being written: when that fails, its text is looked for at the new place.
+		for (const [path, write] of [...this.going].filter(([p]) => inIt(p))) {
+			this.going.delete(path);
+			write.path = now(path);
+			this.going.set(write.path, write);
+			this.moveCopy(write.name, write.path);
+		}
+	}
+
+	private moveCopy(name: string, path: string): void {
+		try {
+			const copy = JSON.parse(this.files.read(this.at(name)) ?? "null") as Copy | null;
+			if (copy) this.files.replace(this.at(name), JSON.stringify({ ...copy, path }));
+		} catch {
+			// No room: this window knows it all the same.
+		}
 	}
 
 	/** What a window left behind is known before the first note is read or written, whoever does that. */
 	private load(): void {
 		if (this.loaded) return;
 		this.loaded = true;
-		for (const { name, copy } of this.newest()) this.remember(copy.path, { text: copy.text, next: copy.text, old: copy.old === true, seen: name.endsWith(CUT) }, name);
+		for (const { name, copy } of this.newest()) if (!this.ofAnother(copy)) this.remember(copy.path, { text: copy.text, next: copy.text, old: copy.old === true, seen: name.endsWith(CUT) }, name);
 	}
 
 	/**
@@ -164,7 +217,7 @@ export class UnfinishedWrites {
 		const write = { path, text, before, old, name: `${PREFIX}${at}-${++this.count}-${Math.random().toString(36).slice(2, 8)}.json` };
 		this.mine.add(write.name);
 		try {
-			const copy: Copy = { path, text, at, ...(old ? { old } : {}) };
+			const copy: Copy = { path, text, at, ...(old ? { old } : {}), ...(this.computer ? { by: this.computer } : {}) };
 			this.files.write(this.at(write.name), JSON.stringify(copy));
 		} catch (err) {
 			this.drop(write.name);
@@ -203,30 +256,34 @@ export class UnfinishedWrites {
 
 	/** A write failed. A note that it left empty or cut gets back what stood in it, now or with the next write. */
 	async failed(write: Write, io: NotesIO): Promise<void> {
-		const { path, text: next, before, old } = write;
+		const { text: next, before, old } = write;
 		let seen = false;
 		try {
-			await this.putBack(path, io, (now) => {
+			await this.putBack(write.path, io, (now) => {
+				// The next write of the note has begun since, and it had the whole text.
+				if (this.going.get(write.path) !== write) return null;
 				if (now === before || !isCutOff(now, next, old)) return null;
 				seen = true;
 				write.name = this.mark(write.name) ?? write.name;
 				return before;
 			});
 			this.end(write);
-			if (seen) this.written(path);
+			if (seen) this.written(write.path);
 		} catch {
 			// The drive is away, or the disk is still full.
-			this.remember(path, { text: before, next, old, seen }, write.name);
-			if (this.going.get(path) === write) this.going.delete(path);
+			this.remember(write.path, { text: before, next, old, seen }, write.name);
+			if (this.going.get(write.path) === write) this.going.delete(write.path);
+			this.onHeld();
 		}
 	}
 
-	/** Writes into the note what `missing` says of it as it is now. false: nothing was missing. */
-	private async putBack(path: string, io: NotesIO, missing: (now: string) => string | null | Promise<string | null>): Promise<boolean> {
+	/** Writes into the note what `missing` says of it as it is now. false: nothing was missing; "gone": there is no such note. */
+	private async putBack(path: string, io: NotesIO, missing: (now: string) => string | null | Promise<string | null>): Promise<boolean | "gone"> {
 		for (let tries = 0; tries < 5; tries++) {
 			const now = await io.read(path);
-			const put = now === null ? null : await missing(now);
-			if (now === null || put === null || put === now) return false;
+			if (now === null) return "gone";
+			const put = await missing(now);
+			if (put === null || put === now) return false;
 			if (await io.write(path, put, now)) return true;
 			// Something was written into it in the meantime.
 		}
@@ -266,8 +323,10 @@ export class UnfinishedWrites {
 					seen ||= put !== null;
 					return put;
 				});
-				if (done) found.restored.push(path);
-				if (done || this.missing.get(path)?.names.has(name)) this.written(path);
+				// On the computer that wrote it the note may be cut all the same: that one takes the copy away.
+				if (((done === "gone" && seen) || (done === false && this.ofAnother(copy))) && this.now() - copy.at < KEEP_MS) continue;
+				if (done === true) found.restored.push(path);
+				if (done === true || this.missing.get(path)?.names.has(name)) this.written(path);
 				this.drop(file ?? name);
 			} catch (err) {
 				// Held by another program, or there is no room: the next write of the note, or the next look, does it.
@@ -278,7 +337,9 @@ export class UnfinishedWrites {
 		// And what a write of this window has taken, when it could not be put back at once.
 		for (const path of [...this.missing.keys()].filter((p) => !found.held.some((h) => h.path === p))) {
 			try {
-				if (await this.putBack(path, io, (now) => this.whole(path, now))) found.restored.push(path);
+				const done = await this.putBack(path, io, (now) => this.whole(path, now));
+				if (done === "gone" && this.missing.get(path)?.seen) continue;
+				if (done === true) found.restored.push(path);
 				this.written(path);
 			} catch (err) {
 				held(path, err);
@@ -321,7 +382,7 @@ export class UnfinishedWrites {
 		return marked;
 	}
 
-	/** The copies that a window left behind, the newest of each note: an older one is of a write that was done. */
+	/** The copies that a window left behind, the newest of each note and computer: an older one is of a write that was done. */
 	private newest(): { name: string; copy: Copy }[] {
 		let names: string[] = [];
 		try {
@@ -343,10 +404,11 @@ export class UnfinishedWrites {
 				this.drop(name);
 				continue;
 			}
-			const other = byNote.get(copy.path);
+			const key = `${copy.by ?? this.computer}\n${copy.path}`;
+			const other = byNote.get(key);
 			const older = other !== undefined && other.copy.at > copy.at;
 			if (other) this.drop(older ? name : other.name);
-			if (!older) byNote.set(copy.path, { name, copy: copy as Copy });
+			if (!older) byNote.set(key, { name, copy: copy as Copy });
 		}
 		return [...byNote.values()];
 	}

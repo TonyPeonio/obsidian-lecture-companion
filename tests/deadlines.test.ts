@@ -299,6 +299,7 @@ class World {
 			offerFlashcards: () => undefined,
 			settings: this.settings,
 			vault: {
+				journal: () => ({ read: () => null, write: () => undefined }),
 				// As src/vault.ts: a date section of a course note is read and written under its heading.
 				readSection: async (target: { path: string; parentHeading?: string }, heading: string) => {
 					const md = this.notes.get(target.path);

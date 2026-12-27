@@ -896,7 +896,9 @@ export class World {
 				if (/will be written|_Summary pending|_No transcript/.test(part)) this.soft.push(`${path}: a placeholder is left: ${/.*(?:will be written|pending|No transcript).*/.exec(part)?.[0]}`);
 				const ids = [...part.matchAll(/\bx(\d+)x\b/g)].map((m) => Number(m[1]));
 				const uncovered = ids.filter((id) => !part.includes(`c${id}c`));
-				if (this.settings.summarizeOnStop !== false && ids.length >= 9 * WORDS_IN && !tooShortToSummarize(cleanTranscript(part.split(/^#{2,3} Transcript$/m)[1]?.split(/^#{2,3} /m)[0] ?? "", false)) && uncovered.length && !this.recordings.some((rec) => rec.noSummary && rec.said.some((id) => ids.includes(id)))) (uncovered.length === ids.length && (this.options.strict || !sectioned) ? wrong : this.soft).push(`${path}: the summary misses ${short(uncovered)} of ${short(ids)}`);
+				// Without what the student has typed there since: at Stop the lecture was as long as what was said.
+				const heard = cleanTranscript(part.split(/^#{2,3} Transcript$/m)[1]?.split(/^#{2,3} /m)[0] ?? "", false).replace(/\s*\btok\d+y\b/g, "");
+				if (this.settings.summarizeOnStop !== false && ids.length >= 9 * WORDS_IN && !tooShortToSummarize(heard) && uncovered.length && !this.recordings.some((rec) => rec.noSummary && rec.said.some((id) => ids.includes(id)))) (uncovered.length === ids.length && (this.options.strict || !sectioned) ? wrong : this.soft).push(`${path}: the summary misses ${short(uncovered)} of ${short(ids)}`);
 			}
 		}
 		for (const { path, text } of notes) {

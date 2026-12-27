@@ -9,7 +9,7 @@ import { extractReviewQuestions, generateFlashcards, SECTION_FLASHCARDS, withOwn
 import { extractTodos, headingsBelow, safeFileName, sectionBody, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
 import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
-import { AudioCopyWriter, untilLine, type OpenRecording } from "./core/recording";
+import { AudioCopyWriter, endsMarked, untilLine, type OpenRecording } from "./core/recording";
 import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, isSummaryPlaceholder, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
 import { lectureLabel, owesAnything, type Owed, type WaitingEntry } from "./core/waiting";
@@ -397,7 +397,10 @@ export class LectureSession {
 		// In place: the work that is going on holds the same object.
 		for (const note of new Set([this.target, this.summaryNote, this.summarized])) if (note) note.path = movedTo(note.path);
 		if (this.audioPath) this.audioPath = movedTo(this.audioPath);
-		this.changeJournal((open) => ({ ...open, notePath: movedTo(open.notePath), audioPath: movedTo(open.audioPath) }));
+		// Also that of a recording that was cut off and waits for its note (it is not this session's).
+		const open = this.plugin.vault.journal().read();
+		const there = open && { ...open, notePath: movedTo(open.notePath), audioPath: movedTo(open.audioPath) };
+		if (there && (there.notePath !== open.notePath || there.audioPath !== open.audioPath)) this.plugin.vault.journal().write(there);
 		const moved = new Map<string, string>();
 		for (const [key, before] of this.deadlinesOwed) {
 			const cut = key.indexOf("\n");
@@ -534,7 +537,7 @@ export class LectureSession {
 			await this.plugin.recoverInterruptedRecording(true);
 			if (!cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_SUMMARY)) ?? "", false)) this.setNoSummary(this.target, true);
 			// A second recording of the same lecture appends instead of wiping the first.
-			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
+			this.priorTranscript = await this.readPrior(this.target);
 			const settings = this.plugin.settings;
 			this.vocab = await this.plugin.courseVocabulary(name, this.target).catch(() => []);
 			this.pipeline = this.makePipeline();
@@ -1102,8 +1105,9 @@ export class LectureSession {
 			this.journalOpen = false;
 			// The note is known: background work on this very note stops now.
 			this.plugin.waiting?.interrupt();
-			if (picked) await this.plugin.recoverInterruptedRecording(true);
-			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
+			// (A file of the inbox does not take the slot.)
+			await this.plugin.recoverInterruptedRecording(Boolean(picked));
+			this.priorTranscript = await this.readPrior(this.target);
 			// The recording inbox: a run of this file that was cut off may have left part of its
 			// transcript; it says what to start from, and keeps that until this run has ended well.
 			if (original && "moveTo" in original && original.prior) this.priorTranscript = original.prior(this.priorTranscript, this.target);
@@ -1209,7 +1213,7 @@ export class LectureSession {
 			this.journalOpen = false;
 			this.plugin.waiting?.interrupt();
 			await this.plugin.recoverInterruptedRecording(true);
-			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
+			this.priorTranscript = await this.readPrior(this.target);
 			this.status = "transcribing";
 			this.segments.push(...segments);
 			for (const l of this.segmentListeners) l(segments);
@@ -1788,6 +1792,21 @@ export class LectureSession {
 		new Notice(t("notice.audioEndMissing", { size: Math.ceil(missing / 1024), reason: result.error?.message ?? t("notice.fileUnreachable") }), 10_000);
 	}
 
+	/**
+	 * The transcript that is in the note already. The end of a recording in it whose note could not be
+	 * written until now is marked as missing, and the waiting list writes it.
+	 */
+	private async readPrior(target: NoteTarget): Promise<string> {
+		const section = (await this.plugin.vault.readSection(target, SECTION_TRANSCRIPT)) ?? "";
+		const open = this.plugin.vault.journal().read();
+		const marked = endsMarked(section, open?.notePath === target.path && !open.audioPath);
+		if (marked !== section) {
+			const owed = { transcript: true, slides: true, summary: this.plugin.settings.summarizeOnStop };
+			this.plugin.waiting?.add({ path: target.path, ...(target.parentHeading ? { parentHeading: target.parentHeading } : {}), course: this.course, date: this.date, owed });
+		}
+		return cleanTranscript(marked, true);
+	}
+
 	/** A recording that never started leaves no file, no embed and no journal entry. */
 	private async discardAudioCopy(): Promise<void> {
 		const writer = this.writer;
@@ -1795,7 +1814,8 @@ export class LectureSession {
 		this.writer = undefined;
 		const written = writer ? (await writer.close(1)).written : 0;
 		if (path && written === 0) await this.dropEmptyAudio(path);
-		this.closeJournal();
+		// Not begun yet: what is in the journal is the recording before, whose Stop could not write its note.
+		if (this.live) this.closeJournal();
 	}
 
 	/** Clears the journal entry, if it is this session's: another recording's entry is not this one's to clear. */
@@ -1863,7 +1883,13 @@ export class LectureSession {
 		else if (!this.priorTranscript) lines.push("_Nothing was transcribed._");
 		// Said before it is written: when the window ends in this write, the whole note comes back, and with it the end.
 		if (last) this.changeJournal((entry) => ({ ...entry, lastWrite: true }));
-		await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, lines.join("\n"), "replace");
+		try {
+			await this.plugin.vault.writeSection(this.target, SECTION_TRANSCRIPT, lines.join("\n"), "replace");
+		} catch (err) {
+			// The note holds what was written before, and the journal says again how far that goes.
+			if (last) this.changeJournal((entry) => ({ ...entry, lastWrite: undefined }));
+			throw err;
+		}
 		if (live || transcribing) this.changeJournal((entry) => ({ ...entry, transcribedSec }));
 	}
 

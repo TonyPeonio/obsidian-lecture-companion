@@ -136,6 +136,8 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** The next look for a recording that was cut off, and how many have failed since one did what it had to. */
 	private nextLook: number | undefined;
 	private failedLooks = 0;
+	/** What the student was told of since then: the notes and the recordings that wait. */
+	private readonly told = new Set<string>();
 	private looking: Promise<void> = Promise.resolve();
 	/**
 	 * Who may ask the chat model: everything the user starts takes it (`llm()`), the waiting list
@@ -199,7 +201,8 @@ export default class LectureCompanionPlugin extends Plugin {
 		const pluginDir = (): string => this.vault.pluginDir(this.manifest.id, this.manifest.dir);
 		const files = nodeTextFiles();
 		const ofThisComputer = (): string => `${pluginDir()}/this-computer`;
-		this.vault = new VaultIO(this.app, () => this.settings.attachmentFolder, new UnfinishedWrites(ofThisComputer, files), new LocalStore(localStorageOf(this.app), ofThisComputer, files, Date.now, machineMark()));
+		this.vault = new VaultIO(this.app, () => this.settings.attachmentFolder, new UnfinishedWrites(ofThisComputer, files, Date.now, machineMark()), new LocalStore(localStorageOf(this.app), ofThisComputer, files, Date.now, machineMark()));
+		if (this.vault.writes) this.vault.writes.onHeld = () => this.lookAgain(CLOSING_LOOK_MS);
 		this.modelsDir = `${pluginDir()}/models`;
 		this.localSetup = makeLocalSetup(this);
 
@@ -774,6 +777,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				// the record of the deadlines that were offered.
 				this.session.notesRenamed(oldPath, file.path);
 				this.vault.deadlineRecord().renamed(oldPath, file.path);
+				this.vault.writes?.renamed(oldPath, file.path);
 			}),
 		);
 		monitor.start();
@@ -2398,14 +2402,15 @@ export default class LectureCompanionPlugin extends Plugin {
 	private async lookForInterrupted(force: boolean): Promise<void> {
 		for (let tries = 1; ; tries++) {
 			try {
-				const held = await this.putBackCutNotes(!force && this.failedLooks === HELD_LOOKS);
+				const held = await this.putBackCutNotes(this.failedLooks >= HELD_LOOKS);
 				await this.finishInterrupted(force);
 				// Its text goes into it with the next write of the plugin; until then the student sees an empty note.
 				if (held) throw held;
 				this.failedLooks = 0;
+				this.told.clear();
 				return;
 			} catch (err) {
-				if (this.failedLooks === 0 && tries === 1) logError(`Obsidian ended in the middle of something, and it cannot be finished yet: ${(err as Error).message}`);
+				if (this.failedLooks === 0 && tries === 1) logError(`A note or a recording that was cut off cannot be finished yet: ${(err as Error).message}`);
 				if (this.unloaded) return;
 				if (!force) return this.lookFailed();
 				if (tries < HELD_LOOKS) {
@@ -2423,15 +2428,15 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** Notes that a write which was cut off has emptied get their text back. Answers why one of them could not, and tells (`tell`) the student. */
 	private async putBackCutNotes(tell: boolean): Promise<Error | null> {
 		const { restored, held } = await this.vault.restoreUnfinished();
-		for (const path of restored) logError(`Obsidian ended while ${path} was written; the note has its text again.`);
-		if (tell) for (const { path, error } of held) new Notice(t("notice.noteHeld", { note: path, reason: error.message }), 0);
+		for (const path of restored) logError(`A write of ${path} was cut off; the note has its text again.`);
+		if (tell) for (const { path, error } of held) this.tellOnce(path, t("notice.noteHeld", { note: path, reason: error.message }));
 		return held.length > 0 ? new Error(held.map(({ path, error }) => `${path}: ${error.message}`).join("; ")) : null;
 	}
 
 	/** Looks again soon, and after a while less often. */
 	private lookFailed(): void {
 		this.failedLooks++;
-		if (this.failedLooks === HELD_LOOKS + 1) {
+		if (this.failedLooks > HELD_LOOKS) {
 			const entry = this.session.ownsJournal ? null : this.vault.journal().read();
 			if (entry) this.tellUnfinished(entry);
 		}
@@ -2441,7 +2446,13 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** The recording is in the vault, and its note cannot be written: the student is told where it is, and what they typed. */
 	private tellUnfinished(entry: OpenRecording): void {
 		const message = recoveryNotice({ entry, audioKept: entry.audioPath !== "", audioBytes: 0, noteFound: false, noteHeld: true, hasTranscript: false, embedAdded: false, gapAdded: false, ...(entry.typed ? { typedLost: entry.typed } : {}) }, "");
-		if (message) new Notice(message, 0);
+		if (message) this.tellOnce(entry.run ?? entry.audioPath, message);
+	}
+
+	private tellOnce(what: string, message: string): void {
+		if (this.told.has(what)) return;
+		this.told.add(what);
+		new Notice(message, 0);
 	}
 
 	/** The waiting list stays away until then (the journal's slot is taken) and is looked at right after. */

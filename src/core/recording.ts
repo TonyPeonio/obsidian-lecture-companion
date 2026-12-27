@@ -297,6 +297,36 @@ function writtenUpTo(part: readonly string[], journalSec: number): number {
 	return Math.max(journalSec, ...heard.map((p) => (p.gap && Number.isFinite(p.gap.end) ? p.gap.end : p.start)));
 }
 
+const isPlaceholder = (line: string): boolean => RECORDING_PLACEHOLDER.test(line.trim());
+
+/** Without the line that says that it is being written; what the student typed behind it stays. */
+function withoutPlaceholder(lines: readonly string[]): string[] {
+	return lines.flatMap((l) => (isPlaceholder(l) ? [l.trim().replace(RECORDING_PLACEHOLDER, "")].filter(Boolean) : [l]));
+}
+
+/**
+ * Of recordings that will not be written on: their ends are on their own files, and marked as missing.
+ * `noAudio`: of the last one no audio is kept. A line for its end would be filled from the recording above it.
+ */
+function placeholdersAsGaps(lines: readonly string[], noAudio = false): string[] {
+	const bare = noAudio ? lines.map(isPlaceholder).lastIndexOf(true) : -1;
+	return lines.flatMap((l, i) => {
+		if (!isPlaceholder(l) || i === bare) return withoutPlaceholder([l]);
+		return [...withoutPlaceholder([l]).flatMap((own) => [own, ""]), gapLine({ start: saidUntil([l]) ?? 0, end: Infinity })];
+	});
+}
+
+/**
+ * The transcript that the next recording is put below. When a recording in it was cut off, and its note
+ * could not be written until now, the line that says how far it goes is all that is known of its end.
+ * `noAudio`: no audio of it was kept.
+ */
+export function endsMarked(section: string, noAudio = false): string {
+	const lines = section.split("\n");
+	const first = lines.findIndex(isRecordingLine);
+	return first < 0 ? section : [...lines.slice(0, first), ...placeholdersAsGaps(lines.slice(first), noAudio)].join("\n");
+}
+
 /**
  * Finishes a recording that was cut off (Obsidian quit or crashed, the power went): the audio file
  * was written as it was recorded, so it is simply there; the note gets its embed if it does not
@@ -344,23 +374,16 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 	// lost the embed lost what stood below it: an older version of the note came back.
 	const next = embedAt < 0 ? -1 : written.findIndex((l, i) => i > embedAt && isRecordingLine(l));
 	const end = next < 0 ? written.length : next;
-	// Without the line that says that it is being written; what the student typed behind it stays.
-	const withoutPlaceholder = (from: string[]): string[] => from.flatMap((l) => (RECORDING_PLACEHOLDER.test(l.trim()) ? [l.trim().replace(RECORDING_PLACEHOLDER, "")].filter(Boolean) : [l]));
-	// Another recording that was cut off, too: a second one was begun right after this one, and only this one was
-	// remembered; or a version of the note came back from when the first one was running. Its end is on its own file.
-	const ofAnother = (from: string[]): string[] =>
-		from.flatMap((l) => {
-			if (!RECORDING_PLACEHOLDER.test(l.trim())) return [l];
-			return [...withoutPlaceholder([l]).flatMap((own) => [own, ""]), gapLine({ start: saidUntil([l]) ?? 0, end: Infinity })];
-		});
+	// Another recording can be cut off, too: a second one was begun right after this one, and only this one was
+	// remembered; or a version of the note came back from when the first one was running.
 	const above = written.slice(0, embedAt < 0 ? end : embedAt);
 	const afterAnother = above.some(isRecordingLine);
-	const head = afterAnother ? ofAnother(above) : withoutPlaceholder(above);
+	const head = afterAnother ? placeholdersAsGaps(above, !entry.audioPath) : withoutPlaceholder(above);
 	const part = embedAt < 0 ? [] : withoutPlaceholder(written.slice(embedAt, end));
-	const later = ofAnother(written.slice(end));
+	const later = placeholdersAsGaps(written.slice(end));
 	const placeholders = written.slice(Math.max(0, embedAt), end);
 	// The last write was made, so what the journal knows of the one before it does not count.
-	const complete = entry.lastWrite === true && embedAt >= 0 && !placeholders.some((l) => RECORDING_PLACEHOLDER.test(l.trim())) && part.slice(1).some((l) => l.trim());
+	const complete = entry.lastWrite === true && embedAt >= 0 && !placeholders.some(isPlaceholder) && part.slice(1).some((l) => l.trim());
 	// A note the student typed is not transcript: "with the transcript written so far" is said of what was heard.
 	result.hasTranscript = parseTranscript([...head, ...part, ...later].join("\n")).some((p) => !p.gap && p.mark !== "note");
 	/**

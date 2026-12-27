@@ -547,6 +547,8 @@ a **remote whisper-server URL**, no process is started and that server is used i
 - **The computer goes off, or Obsidian is ended by force, while a note is being written.** Obsidian empties
   a note's file before it fills it again, so the note can be left empty. The plugin keeps a copy of the
   text for that moment, and the next start puts it back. A note that you changed since is left alone.
+  When the power is cut within seconds of a write, the copy can be lost too; Obsidian's core plugin
+  *File recovery* then has an earlier version of the note.
 - **The note cannot be written**: another program (OneDrive, a virus scanner) has it open, or the disk is
   full. The plugin tries again every two seconds, and after a while every minute and at each start, and
   tells you once. What it could not write is kept until then. If the next recording begins before that,

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { startPlugin, tick, until, type AppUnderTest } from "./plugin-app";
 import { haveOllama, haveWhisper, machine, speech } from "./fake-machine";
 import { nestedSectionBody } from "../src/core/notes";
-import { isCutOff, UnfinishedWrites, type NotesIO, type TextFiles } from "../src/core/unfinished";
+import { isCutOff, joined, UnfinishedWrites, type NotesIO, type TextFiles } from "../src/core/unfinished";
 type Any = any;
 
 const NOTE = "Courses/Bio/2026-03-02.md";
@@ -328,8 +328,8 @@ class Disk {
 			return true;
 		},
 	};
-	window(): UnfinishedWrites {
-		return new UnfinishedWrites(() => "f", this.files, () => this.time);
+	window(computer = ""): UnfinishedWrites {
+		return new UnfinishedWrites(() => "f", this.files, () => this.time, computer);
 	}
 	text(path: string): string {
 		return this.notes.get(path)?.text ?? "";
@@ -560,6 +560,142 @@ describe("the text of a note is never thrown away while the note does not hold i
 		d.notes.set("a.md", { text: whole, at: d.time });
 		await d.window().restore(d.io);
 		expect(d.text("a.md")).toBe(whole);
+		expect(d.copies.size).toBe(0);
+	});
+
+	it("the drive was away for a moment and the note is as it was: what the student deletes later stays deleted", async () => {
+		const d = disk();
+		const w = d.window();
+		let held = 0;
+		w.onHeld = () => void held++;
+		d.writes = [d.cut(OLD)];
+		d.unreadable = true;
+		await d.write(w, "a.md", more);
+		expect([held, d.copies.size]).toEqual([1, 1]);
+		d.unreadable = false;
+		// The look that follows (`onHeld`) finds nothing missing.
+		expect(await w.restore(d.io)).toEqual({ restored: [], held: [] });
+		expect(d.copies.size).toBe(0);
+		const mine = OLD.slice(0, 40);
+		expect(w.whole("a.md", mine)).toBe(mine);
+	});
+
+	it("the same when the plugin reads the note before that look", async () => {
+		const d = disk();
+		const w = d.window();
+		d.writes = [d.cut(OLD)];
+		d.unreadable = true;
+		await d.write(w, "a.md", more);
+		d.unreadable = false;
+		expect(w.whole("a.md", OLD)).toBe(OLD);
+		expect(w.whole("a.md", "")).toBe("");
+		expect(d.copies.size).toBe(0);
+	});
+
+	it("a write that failed after the next one was begun takes nothing back from it", async () => {
+		const d = disk();
+		const w = d.window();
+		const one = w.begin("a.md", more(OLD), OLD);
+		// The next one is done, and what it wrote is a beginning of what the first one was to write.
+		await d.write(w, "a.md", () => OLD.slice(0, 40));
+		await w.failed(one, d.io);
+		expect(d.text("a.md")).toBe(OLD.slice(0, 40));
+		expect(d.copies.size).toBe(0);
+	});
+
+	it.each([
+		["the note is renamed", "a.md", "b.md", "a.md", "b.md"],
+		["its folder is renamed", "Bio", "Biology", "Bio/a.md", "Biology/a.md"],
+	])("%s while its text waits: it is put back there, in this window or the next", async (_, from, to, path, now) => {
+		for (const again of [false, true]) {
+			const d = new Disk();
+			d.notes.set(path, { text: OLD, at: d.time });
+			const w = d.window();
+			d.writes = [d.cut(""), d.cut("")];
+			await d.write(w, path, more);
+			d.notes.set(now, { text: "", at: d.time });
+			d.notes.delete(path);
+			w.renamed(from, to);
+			d.time += 86_400_000;
+			expect(await (again ? d.window() : w).restore(d.io)).toEqual({ restored: [now], held: [] });
+			expect(d.text(now)).toContain(OLD.trimEnd());
+			expect(d.copies.size).toBe(0);
+		}
+	});
+
+	it("it is renamed while the write that fails is going on", async () => {
+		const d = disk();
+		const w = d.window();
+		const going = w.begin("a.md", more(OLD), OLD);
+		d.notes.delete("a.md");
+		d.notes.set("b.md", { text: "", at: d.time });
+		w.renamed("a.md", "b.md");
+		await w.failed(going, d.io);
+		expect(d.text("b.md")).toBe(OLD);
+		expect(d.copies.size).toBe(0);
+	});
+
+	it("a note that is not where it was: its text is kept for some weeks, and is there when the note is", async () => {
+		const d = disk();
+		const w = d.window();
+		d.writes = [d.cut(""), d.cut("")];
+		await d.write(w, "a.md", more);
+		d.notes.delete("a.md");
+		await w.restore(d.io);
+		await d.window().restore(d.io);
+		expect(d.copies.size).toBe(1);
+		const later = new Disk();
+		later.copies = new Map(d.copies);
+		d.notes.set("a.md", { text: "", at: d.time });
+		await d.window().restore(d.io);
+		expect(d.text("a.md")).toBe(more(OLD));
+		expect(d.copies.size).toBe(0);
+		later.time = d.time + 40 * 86_400_000;
+		await later.window().restore(later.io);
+		expect(later.copies.size).toBe(0);
+	});
+
+	it("a note whose last lines stand in it more than once is not taken for whole", () => {
+		const day = (n: number): string => `## Day ${n}\n\n### Summary\n\nSaid on day ${n}.\n\n### Deadlines\n\n_None._\n\n### My notes\n\n_None._\n`;
+		const text = [1, 2, 3, 4].map(day).join("\n");
+		const now = `${[1, 2].map(day).join("\n")}\nbring the lab book\n`;
+		expect(joined(now, text)).toBe(`${text.trimEnd()}\n\nbring the lab book\n`);
+		// All of it is there, and more.
+		expect(joined(`${text}\nbring the lab book\n`, text)).toBeNull();
+	});
+
+	it("two computers in one synced folder: neither takes away the other one's copy, and each puts back its own", async () => {
+		const laptop = disk();
+		const next = `The plugin's first line.\n${OLD}`;
+		laptop.window("laptop").begin("a.md", next, OLD);
+		// The copy came to the other computer, where the note is whole.
+		const desktop = disk();
+		desktop.copies = new Map(laptop.copies);
+		const w = desktop.window("desktop");
+		expect(await w.restore(desktop.io)).toEqual({ restored: [], held: [] });
+		await desktop.write(w, "a.md", (text) => `${text}Written on the desktop.\n`);
+		await desktop.window("desktop").restore(desktop.io);
+		expect([...desktop.copies.keys()]).toEqual([...laptop.copies.keys()]);
+		// What the student deletes there stays deleted.
+		expect(desktop.window("desktop").whole("a.md", "")).toBe("");
+		laptop.notes.set("a.md", { text: "", at: laptop.time });
+		laptop.time += 600_000;
+		await laptop.window("laptop").restore(laptop.io);
+		expect(laptop.text("a.md")).toBe(next);
+		expect(laptop.copies.size).toBe(0);
+		// The laptop never comes back: the copy does not stay for ever.
+		desktop.time += 40 * 86_400_000;
+		await desktop.window("desktop").restore(desktop.io);
+		expect(desktop.copies.size).toBe(0);
+	});
+
+	it("the note came to the other computer empty: it is whole again there", async () => {
+		const d = disk();
+		d.window("laptop").begin("a.md", more(OLD), OLD);
+		d.notes.set("a.md", { text: "", at: d.time });
+		d.time += 600_000;
+		expect((await d.window("desktop").restore(d.io)).restored).toEqual(["a.md"]);
+		expect(d.text("a.md")).toBe(more(OLD));
 		expect(d.copies.size).toBe(0);
 	});
 
