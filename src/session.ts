@@ -433,6 +433,7 @@ export class LectureSession {
 		// nothing of theirs is written and nothing new is sent to Whisper.
 		this.awaitTarget();
 		this.plugin.waiting?.interrupt();
+		let noAnswer: Notice | undefined;
 		try {
 			const policy = batteryPolicy(this.plugin.settings);
 			const reading = this.batteryReading();
@@ -515,12 +516,18 @@ export class LectureSession {
 					this.levelDirty = true;
 					if (level >= 0.01 && this.status === "recording") this.lastSpeechAt = Date.now();
 				},
+				onNoAnswer: () => {
+					if (!this.disposed) noAnswer = new Notice(t("notice.microphoneNoAnswer"), 0);
+				},
 				onOtherMicrophone: (name) => new Notice(t("notice.otherMicrophone", { name: name || t("set.systemDefault") }), 12_000),
 				onLost: (source) =>
 					void (source === "microphone"
 						? this.autoStop("the microphone stopped (device removed or access revoked)", t("notice.autoStopMicrophone"))
 						: this.autoStop("the computer's audio capture stopped (screen capture ended or access revoked)", t("notice.autoStopSystem"))),
 			});
+			noAnswer?.hide();
+			// The microphone answered after the plugin was switched off: it is let go of again.
+			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is recorded.");
 			this.status = "recording";
 			// The hold follows the battery for as long as the recording runs, in both directions.
 			this.unwatchBattery = this.plugin.battery?.subscribe(() => this.refreshHold());
@@ -543,6 +550,7 @@ export class LectureSession {
 			// The recording is embedded in the note from the first second, not from the first transcript.
 			if (this.audioPath) await this.writeTranscript().catch(() => undefined);
 		} catch (err) {
+			noAnswer?.hide();
 			await this.recorder.stop().catch(() => undefined);
 			await this.discardAudioCopy();
 			this.clearTimers();

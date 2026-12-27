@@ -67,6 +67,8 @@ function fresh() {
 		recorder: null as FakeRecorder | null,
 		inputs: [{ id: "mic-1", label: "Built-in microphone" }] as AudioInput[],
 		captureError: null as Error | null,
+		/** The microphone leaves the question open until this is settled (the system asks the student, or a driver hangs). */
+		microphoneAnswers: null as Promise<void> | null,
 		/** What an audio file decodes to: seconds of speech, or an error. */
 		audio: 10 as number | Error,
 	};
@@ -273,6 +275,10 @@ export class FakeRecorder implements LectureRecorder {
 	}
 	async start(options: RecorderOptions, cb: RecorderCallbacks): Promise<void> {
 		if (machine.captureError) throw machine.captureError;
+		if (machine.microphoneAnswers) {
+			cb.onNoAnswer?.();
+			await machine.microphoneAnswers;
+		}
 		this.options = options;
 		this.cb = cb;
 		this.active = true;

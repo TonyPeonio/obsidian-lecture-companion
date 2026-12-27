@@ -248,6 +248,58 @@ describe("when something goes wrong", () => {
 		await record(app);
 	});
 
+	it("a microphone that does not answer: the student is told, and it records once it does", async () => {
+		haveWhisper();
+		let allow: () => void = () => undefined;
+		machine.microphoneAnswers = new Promise((resolve) => (allow = resolve));
+		const app = await startPlugin();
+		const panel = await app.panel();
+		await panel.type("Bio", "2026-03-02");
+		await panel.press(t("panel.record"));
+		const said = () => environment.notices.filter((n) => n.text === t("notice.microphoneNoAnswer"));
+		await until("the notice", () => said().length > 0);
+		expect(said()[0]).toMatchObject({ duration: 0, hidden: false });
+		allow();
+		await until("the recording", () => app.plugin.session.status === "recording");
+		expect(said().map((n) => n.hidden)).toEqual([true]);
+	});
+
+	it("a microphone that never answers: Record comes back, with what to do", async () => {
+		haveWhisper();
+		machine.microphoneAnswers = Promise.reject(Object.assign(new Error("The microphone did not answer."), { name: "NoAnswerError" }));
+		machine.microphoneAnswers.catch(() => undefined);
+		const app = await startPlugin();
+		const panel = await app.panel();
+		await panel.type("Bio", "2026-03-02");
+		await panel.press(t("panel.record"));
+		await until("the reason", () => app.notices().includes(t("err.microphoneNoAnswer")));
+		expect(app.plugin.session.status).toBe("error");
+		expect(environment.notices.filter((n) => n.text === t("notice.microphoneNoAnswer")).map((n) => n.hidden)).toEqual([true]);
+		// No empty recording stays behind.
+		expect(app.paths().filter((p) => p.endsWith(".webm"))).toEqual([]);
+		machine.microphoneAnswers = null;
+		await record(app);
+	});
+
+	it("a microphone that answers after the plugin was switched off is let go of again", async () => {
+		haveWhisper();
+		let allow: () => void = () => undefined;
+		machine.microphoneAnswers = new Promise((resolve) => (allow = resolve));
+		const app = await startPlugin();
+		const panel = await app.panel();
+		await panel.type("Bio", "2026-03-02");
+		await panel.press(t("panel.record"));
+		await until("the question", () => app.notices().includes(t("notice.microphoneNoAnswer")));
+		const recorder = mic();
+		const { session } = app.plugin;
+		await app.unload();
+		allow();
+		await until("the end", () => !recorder.active && session.status !== "starting");
+		await tick();
+		expect(recorder.active).toBe(false);
+		expect(session.status).toBe("error");
+	});
+
 	it("no Whisper: the lecture is recorded, waits, and is transcribed once Whisper is there", async () => {
 		haveOllama("Sorted.");
 		const app = await startPlugin();

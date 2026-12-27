@@ -89,6 +89,7 @@ export function systemAudioUnavailable(platform: DesktopPlatform, hasDesktopCapt
 export function explainCaptureError(err: unknown, source: AudioSource, platform: DesktopPlatform, tr: Translate = english): string {
 	const msg = err instanceof Error ? err.message : String(err);
 	const name = err instanceof Error ? err.name : "";
+	if (name === "NoAnswerError") return tr("err.microphoneNoAnswer");
 	if (/NotAllowed|Permission denied|permission/i.test(name + " " + msg)) {
 		return tr(source === "system" ? "err.screenRefused" : "err.microphoneRefused", { why: msg });
 	}

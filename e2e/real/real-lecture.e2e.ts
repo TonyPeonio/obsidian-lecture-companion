@@ -217,18 +217,34 @@ describe("a real lecture", function () {
 		}, note.path);
 		const stamp = browser.$(".markdown-preview-view .lc-timestamp");
 		await stamp.waitForExist({ timeout: 15_000 });
-		await browser.execute(() => {
+		const clicked = await browser.execute(() => {
 			const all = Array.from(document.querySelectorAll<HTMLElement>(".markdown-preview-view .lc-timestamp"));
 			all[all.length - 1]?.click();
+			return all[all.length - 1]?.textContent ?? "";
 		});
-		await browser.waitUntil(
-			() =>
-				browser.execute(() => {
-					const el = document.querySelector<HTMLAudioElement>(".markdown-preview-view audio, .markdown-preview-view video");
-					return el !== null && el.readyState >= 2 && el.error === null && el.currentTime > 0;
-				}),
-			{ timeout: 20_000, timeoutMsg: "the recording did not play" },
-		);
+		const [, min, sec] = /\[(\d+):(\d\d)\]/.exec(clicked) ?? [];
+		const from = Number(min) * 60 + Number(sec);
+		expect(from).toBeGreaterThan(5);
+		/** The players of the page: the one in the note, or the plugin's own beside it. */
+		const players = (): Promise<{ in: string; at: number; long: number; paused: boolean; error: string }[]> =>
+			browser.execute(() =>
+				Array.from(document.querySelectorAll<HTMLMediaElement>("audio, video")).map((el) => ({
+					in: el.closest(".lc-player") ? "the plugin's player" : `the note's ${el.tagName}`,
+					at: el.currentTime,
+					long: Number.isFinite(el.duration) ? el.duration : -1,
+					paused: el.paused,
+					error: el.error?.message ?? "",
+				})),
+			);
+		await browser
+			.waitUntil(async () => (await players()).some((p) => !p.paused && p.at > from + 0.5 && p.at < from + 20), { timeout: 20_000, timeoutMsg: `the recording did not play from ${clicked}` })
+			.catch(async (err: Error) => {
+				throw new Error(`${err.message}: ${JSON.stringify(await players())} ${await said()}`);
+			});
+		const playing = (await players()).find((p) => !p.paused);
+		console.debug(`played from ${clicked}: ${JSON.stringify(playing)}`);
+		// Nothing of the lecture is missing in the file.
+		expect(playing?.long).toBeGreaterThan(70);
 	});
 
 	it("leaves no Whisper behind when Obsidian is closed, and says what became of the recording", async function () {

@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Platform } from "./obsidian-mock";
-import { AUDIO_SLICE_MS, decodeAudioFile, desktopPlatform, MicRecorder, TARGET_RATE, type RecorderOptions } from "../src/recorder";
+import { AUDIO_SLICE_MS, decodeAudioFile, desktopPlatform, MicRecorder, NO_ANSWER_END_MS, NO_ANSWER_SAY_MS, TARGET_RATE, type RecorderOptions } from "../src/recorder";
 
 class Track {
 	stopped = false;
@@ -125,7 +125,7 @@ beforeEach(() => {
 			enumerateDevices: async () => [{ kind: "audioinput", deviceId: "a", label: "Headset" }, { kind: "videoinput", deviceId: "v", label: "Camera" }, { kind: "audioinput", deviceId: "b", label: "" }],
 		},
 	});
-	vi.stubGlobal("window", { require: () => (sources ? { remote: { desktopCapturer: { getSources: async () => sources } } } : {}) });
+	vi.stubGlobal("window", { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (id: number) => clearTimeout(id), require: () => (sources ? { remote: { desktopCapturer: { getSources: async () => sources } } } : {}) });
 	vi.stubGlobal("AudioContext", Context);
 	vi.stubGlobal("AudioWorkletNode", Worklet);
 	vi.stubGlobal("MediaRecorder", Recorder);
@@ -303,6 +303,61 @@ describe("the microphone that was chosen", () => {
 			await expect(new MicRecorder().start(options({ deviceId: "headset" }), heard().cb)).rejects.toThrow("no");
 			expect(asked).toHaveLength(1);
 		}
+		letGo();
+	});
+});
+
+// The system asks behind another window whether Obsidian may use it, or a driver hangs.
+describe("a microphone that does not answer", () => {
+	let answer: (s: Stream) => void;
+	beforeEach(() => {
+		vi.useFakeTimers();
+		navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => (answer = resolve as unknown as typeof answer));
+	});
+	afterEach(() => void vi.useRealTimers());
+
+	it("is told of once, and records as soon as it answers", async () => {
+		const onNoAnswer = vi.fn();
+		const r = new MicRecorder();
+		const started = r.start(options(), { ...heard().cb, onNoAnswer });
+		await vi.advanceTimersByTimeAsync(NO_ANSWER_SAY_MS - 1);
+		expect(onNoAnswer).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(onNoAnswer).toHaveBeenCalledOnce();
+		answer(new Stream([new Track("audio")]));
+		await started;
+		expect(r.active).toBe(true);
+		await vi.advanceTimersByTimeAsync(NO_ANSWER_END_MS * 2);
+		expect(r.active).toBe(true);
+		expect(onNoAnswer).toHaveBeenCalledOnce();
+		vi.useRealTimers();
+		await r.stop();
+		letGo();
+	});
+
+	it("is given up after a minute, and closed again if it answers after all", async () => {
+		const r = new MicRecorder();
+		const failed = expect(r.start(options(), heard().cb)).rejects.toMatchObject({ name: "NoAnswerError" });
+		await vi.advanceTimersByTimeAsync(NO_ANSWER_END_MS);
+		await failed;
+		expect(r.active).toBe(false);
+		const late = new Stream([new Track("audio")]);
+		answer(late);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(late.tracks.every((track) => track.stopped)).toBe(true);
+		expect(r.active).toBe(false);
+	});
+
+	it("says nothing when it answers at once", async () => {
+		const onNoAnswer = vi.fn();
+		const r = new MicRecorder();
+		const started = r.start(options(), { ...heard().cb, onNoAnswer });
+		answer(new Stream([new Track("audio")]));
+		await started;
+		await vi.advanceTimersByTimeAsync(NO_ANSWER_END_MS * 2);
+		expect(onNoAnswer).not.toHaveBeenCalled();
+		vi.useRealTimers();
+		await r.stop();
 		letGo();
 	});
 });

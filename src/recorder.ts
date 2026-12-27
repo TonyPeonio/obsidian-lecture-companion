@@ -24,12 +24,19 @@ export interface RecorderCallbacks {
 	onLost?(source: "microphone" | "system"): void;
 	/** The chosen microphone is not connected; the system's default one, of this name, is used. */
 	onOtherMicrophone?(name: string): void;
+	/** The microphone has not answered for some seconds: the system may be asking the student for it, behind another window. */
+	onNoAnswer?(): void;
 	/**
 	 * The next slice of the Opus copy (every `AUDIO_SLICE_MS`, and once more when capture stops).
 	 * The slices, appended in the order they arrive, are one playable file.
 	 */
 	onAudio?(slice: Blob): void;
 }
+
+/** After this long without an answer from the microphone the student is told. */
+export const NO_ANSWER_SAY_MS = 6_000;
+/** After this long the recording is given up: a driver that hangs never answers, and Record must come back. */
+export const NO_ANSWER_END_MS = 60_000;
 
 /** How often the audio copy is handed out: what a crash can cost at most. */
 export const AUDIO_SLICE_MS = 5000;
@@ -145,11 +152,11 @@ export class MicRecorder implements LectureRecorder {
 			if (wantMic) {
 				let mic: MediaStream;
 				try {
-					mic = await navigator.mediaDevices.getUserMedia(microphoneConstraints(options.deviceId));
+					mic = await openMicrophone(options.deviceId, cb);
 				} catch (err) {
 					// The headset stayed at home: the class is recorded with what is there.
 					if (!options.deviceId || !isDeviceMissing(err)) throw err;
-					mic = await navigator.mediaDevices.getUserMedia(microphoneConstraints(""));
+					mic = await openMicrophone("", cb);
 					cb.onOtherMicrophone?.(mic.getAudioTracks()[0]?.label ?? "");
 				}
 				this.streams.push(mic);
@@ -263,6 +270,29 @@ export class MicRecorder implements LectureRecorder {
 	private releaseStreams(): void {
 		for (const stream of this.streams) for (const track of stream.getTracks()) track.stop();
 		this.streams = [];
+	}
+}
+
+/** The microphone. One that answers only after it was given up is closed again: nobody records with it. */
+async function openMicrophone(deviceId: string, cb: RecorderCallbacks): Promise<MediaStream> {
+	let givenUp = false;
+	const asked = navigator.mediaDevices.getUserMedia(microphoneConstraints(deviceId)).then((stream) => {
+		if (givenUp) for (const track of stream.getTracks()) track.stop();
+		return stream;
+	});
+	const say = window.setTimeout(() => cb.onNoAnswer?.(), NO_ANSWER_SAY_MS);
+	let end: number | undefined;
+	const silence = new Promise<never>((_, reject) => {
+		end = window.setTimeout(() => {
+			givenUp = true;
+			reject(Object.assign(new Error("The microphone did not answer."), { name: "NoAnswerError" }));
+		}, NO_ANSWER_END_MS);
+	});
+	try {
+		return await Promise.race([asked, silence]);
+	} finally {
+		window.clearTimeout(say);
+		window.clearTimeout(end);
 	}
 }
 
