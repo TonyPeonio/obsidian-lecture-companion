@@ -112,9 +112,9 @@ const microphone = async (): Promise<string> =>
 async function microphoneForMac(): Promise<void> {
 	if (process.platform !== "darwin") return;
 	await browser.execute(async (file) => {
-		const { readFileSync: read } = (window as unknown as { require(name: string): { readFileSync(file: string): Uint8Array } }).require("fs");
+		const fs = (window as unknown as { require(name: string): { readFileSync(file: string): Uint8Array } }).require("fs");
 		const ctx = new AudioContext();
-		const lecture = await ctx.decodeAudioData(new Uint8Array(read(file)).buffer);
+		const lecture = await ctx.decodeAudioData(new Uint8Array(fs.readFileSync(file)).buffer);
 		navigator.mediaDevices.getUserMedia = () => {
 			const source = ctx.createBufferSource();
 			const out = ctx.createMediaStreamDestination();
