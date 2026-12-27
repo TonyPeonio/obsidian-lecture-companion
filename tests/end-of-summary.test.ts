@@ -41,6 +41,8 @@ async function twice(answer: string, edit: (md: string) => string): Promise<stri
 describe("last line changed, words below", () => {
 	it("control", async () => expect(section(await twice(Q, (m) => m.replace(LASTQ, (l) => `${l}\n\nMY WORDS`)), "My notes")).toBe("MY WORDS"));
 	it("the last question answered on its line", async () => expect(await twice(Q, (m) => m.replace(LASTQ, (l) => `${l} n log n comparisons.\n\nMY WORDS`))).toContain("MY WORDS"));
+	it("a word of it corrected", async () => expect(section(await twice(Q, (m) => m.replace(LASTQ, (l) => `${l.replace("merge sort", "quick sort")}\n\nMY WORDS`)), "My notes")).toBe("MY WORDS"));
+	it("a word put into it", async () => expect(await twice(M, (m) => m.replace("Sam books a room", "Sam (or Eve) books a room").replace(/^- \[ \] Sam.*$/m, (l) => `${l}\n\nMY WORDS`))).toContain("MY WORDS"));
 	it("a block link to it", async () => expect(await twice(Q, (m) => m.replace(LASTQ, (l) => `${l} ^a1b2c3\n\nMY WORDS`))).toContain("MY WORDS"));
 	it("Tasks ticks the last action item with a date", async () => expect(await twice(M, (m) => m.replace(/^- \[ \] (Sam books.*)$/m, "- [x] $1 ✅ 2026-03-05\n\nMY WORDS"))).toContain("MY WORDS"));
 	it("a question put between them, Obsidian counts on", async () => expect(await twice(Q, (m) => m.replace(LASTQ, (l) => `2. MINE?\n${l.replace("2.", "3.")}\n\nMY WORDS`))).toContain("MY WORDS"));

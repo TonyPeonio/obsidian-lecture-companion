@@ -81,6 +81,18 @@ const AUDIO_CLOSE_TRIES = 10;
 const HEADING_OR_TIME = /^#{1,6} |\[\d{1,2}:\d{2}(?::\d{2})?\]/m;
 /** A line of a summary, whether or not its action item is ticked and its list is counted anew by now. */
 const asWritten = (line: string): string => line.trim().replace(/\[[xX]\]/, "[ ]").replace(/^\d+/, "1");
+/** Which of the lines is `line` after the student put a word into it or corrected one: the one that begins and ends most like it. */
+function correctedLine(lines: readonly string[], line: string): number {
+	const kept = lines.map((l) => {
+		const most = Math.min(l.length, line.length);
+		let [begin, end] = [0, 0];
+		while (begin < most && l[begin] === line[begin]) begin++;
+		while (end < most - begin && l[l.length - 1 - end] === line[line.length - 1 - end]) end++;
+		return begin + end;
+	});
+	const best = Math.max(0, ...kept);
+	return best >= 0.7 * line.length ? kept.lastIndexOf(best) : -1;
+}
 const AUDIO_CLOSE_PAUSE_MS = 250;
 
 /** A file the user picked. `again`: the note has this recording already, at `path`; its transcript is written anew. */
@@ -1594,7 +1606,7 @@ export class LectureSession {
 		const [above, last] = [...this.summaryEnds].find((known) => known.startsWith(key))?.slice(key.length).split("\n") ?? [];
 		// The line can be longer by now (an answer behind the question, "✅ 2026-03-05"), and a copy of it can stand below.
 		const alike = last ? lines.flatMap((l, i) => (asWritten(l).startsWith(last) ? [i] : [])) : [];
-		const at = alike[Number(above)] ?? alike[alike.length - 1] ?? -1;
+		const at = alike[Number(above)] ?? alike[alike.length - 1] ?? (last ? correctedLine(lines.map(asWritten), last) : -1);
 		if (at >= 0) {
 			const below = lines.slice(at + 1).join("\n").trim();
 			// With its marks: words of the student's below the summary can have a heading "### My notes" of their own.
@@ -1602,13 +1614,13 @@ export class LectureSession {
 			return lines.slice(0, at + 1).join("\n");
 		}
 		const own = lines.filter((l) => !isSummaryPlaceholder(l) && !/^_(?:No summary yet|The model returned an empty summary)\._$/.test(l.trim()));
-		const words = own.join("\n").trim();
+		const left = own.join("\n").trim();
 		// A summary has headings or times; words with neither are not one.
 		// With this heading it is the plugin's own, written on another computer and brought here by a sync.
-		const none = this.noSummaryYet.has(`${target.path}\n${target.parentHeading ?? ""}`) && !/^#{3,6} In one sentence\s*$/im.test(words);
-		const typed = own.length < lines.length || none || !HEADING_OR_TIME.test(words);
-		if (typed && words) await this.plugin.vault.writeSection(target, "## My notes", words, "append");
-		return typed ? "" : words;
+		const none = this.noSummaryYet.has(`${target.path}\n${target.parentHeading ?? ""}`) && !/^#{3,6} In one sentence\s*$/im.test(left);
+		const typed = own.length < lines.length || none || !HEADING_OR_TIME.test(left);
+		if (typed && left) await this.plugin.vault.writeSection(target, "## My notes", left, "append");
+		return typed ? "" : left;
 	}
 
 	/** Whether a file is being transcribed that can be stopped. */
