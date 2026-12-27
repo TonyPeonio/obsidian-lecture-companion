@@ -16,6 +16,13 @@ on:
       - "src/**"
       - "wdio.conf.mts"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Only the tests of the lecture with these words in their name"
+        default: ""
+      times:
+        description: "How many times, to find what fails now and then"
+        default: "1"
 
 permissions:
   contents: read
@@ -49,6 +56,9 @@ jobs:
           node .e2e/setup-check.cjs install
           node .e2e/setup-check.cjs model base
       - name: Record a lecture; close, reload and kill Obsidian
+        env:
+          ONLY: ${{ inputs.only }}
+          TIMES: ${{ inputs.times || '1' }}
         run: |
           wav="$PWD/tests/fixtures/lecture.wav"
           if [ "$RUNNER_OS" = Windows ]; then wav="$(cygpath -w "$wav")"; fi
@@ -56,9 +66,15 @@ jobs:
           --use-fake-device-for-media-stream
           --use-file-for-fake-audio-capture=$wav"
           run=(npx wdio run ./wdio.conf.mts --spec ./e2e/real/real-lecture.e2e.ts --mochaOpts.timeout 420000)
-          if [ "$RUNNER_OS" = Linux ]; then xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" "${run[@]}"; else "${run[@]}"; fi
+          if [ -n "$ONLY" ]; then run+=(--mochaOpts.grep "$ONLY"); fi
+          if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" "${run[@]}"); fi
+          failed=0
+          for ((i = 1; i <= TIMES; i++)); do "${run[@]}" || failed=$((failed + 1)); done
+          echo "$failed of $TIMES failed"
+          [ "$failed" = 0 ]
 
   slides:
+    if: ${{ !inputs.only }}
     strategy:
       fail-fast: false
       matrix:

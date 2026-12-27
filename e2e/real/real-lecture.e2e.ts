@@ -164,12 +164,22 @@ async function openAgain(): Promise<void> {
 	await browser.waitUntil(() => browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] !== undefined), { timeout: 30_000 });
 }
 
+/** What the plugin knows of the recording after a start: the journal, the waiting list, the notices, and how long the window is there. */
+const known = async (): Promise<string> => {
+	const stored = await browser.executeObsidian(({ app }) => ({
+		"age of the window": Math.round(performance.now() / 1000),
+		journal: app.loadLocalStorage("lecture-companion-open-recording") as unknown,
+		waiting: app.loadLocalStorage("lecture-companion-waiting-lectures") as unknown,
+	}));
+	return `${JSON.stringify({ ...stored, session: await session(), notices: await said() })}\n${JSON.stringify(await notes())}`;
+};
+
 /** The transcript of a recording that was cut off is written from its audio, by itself. */
 async function finishedFromAudio(what: string): Promise<void> {
 	await browser
 		.waitUntil(async () => /\*\*\[0:\d\d\]\*\* .*sort/i.test((await lectureNote().catch(() => ({ text: "" }))).text), { timeout: 240_000, interval: 2000, timeoutMsg: `the lecture was not finished after the ${what}` })
 		.catch(async (err: Error) => {
-			throw new Error(`${err.message}: ${await said()}\n${JSON.stringify(await session())}\n${JSON.stringify(await notes())}`);
+			throw new Error(`${err.message}: ${await known()}`);
 		});
 	console.debug(`after the ${what}: ${await said()}\n${(await lectureNote()).text}`);
 }
@@ -282,7 +292,10 @@ describe("a real lecture", function () {
 		});
 		expect(await gone(pid, 30)).toBe(true);
 		await openAgain();
-		await browser.waitUntil(async () => (await lectureNote()).text.length > 0 && (await said()).length > 0, { timeout: 60_000, timeoutMsg: "nothing was said of the recording" });
+		console.debug(`at the next start: ${await known()}`);
+		await browser.waitUntil(async () => (await lectureNote()).text.length > 0 && (await said()).length > 0, { timeout: 60_000, timeoutMsg: "nothing was said of the recording" }).catch(async (err: Error) => {
+			throw new Error(`${err.message}: ${await known()}`);
+		});
 		console.debug(`after closing: ${await said()}\n${(await lectureNote()).text}`);
 		expect((await lectureNote()).text).toMatch(/!\[\[[^\]]+\.(?:webm|ogg)/);
 	});
