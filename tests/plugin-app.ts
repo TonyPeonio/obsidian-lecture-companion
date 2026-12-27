@@ -175,6 +175,11 @@ export interface StartOptions {
 	ready?: boolean;
 	/** Called with the app before the plugin is loaded. */
 	before?: (app: App) => void;
+	/**
+	 * Obsidian was killed, and its local storage was not on the disk yet: the plugin's own file is newer. Left out: a file
+	 * that is newer than `local` is from after the instant that a test starts again from, and is not there.
+	 */
+	lag?: boolean;
 }
 
 /** What an install has saved that is past its first run, so nothing is moved or shown at the start. */
@@ -421,6 +426,11 @@ export async function startPlugin(options: StartOptions = {}): Promise<AppUnderT
 	await app.vault.adapter.mkdir(MANIFEST.dir);
 	if (options.settings !== null) app.vault.adapter.put(`${MANIFEST.dir}/data.json`, JSON.stringify({ ...SETTLED, ...options.settings }));
 	options.before?.(app);
+	if (!options.lag)
+		for (const [path, text] of machine.copies) {
+			const device = app.loadLocalStorage("lecture-companion-device") as { at?: number } | null;
+			if (path.includes("/on-this-computer-") && (JSON.parse(text) as { at: number }).at > (device?.at ?? 0)) machine.copies.delete(path);
+		}
 	const { default: Plugin } = await import("../src/main");
 	const plugin = new (Plugin as unknown as new (app: App, manifest: typeof MANIFEST) => LectureCompanionPlugin)(app, MANIFEST);
 	running = new AppUnderTest(app, plugin);

@@ -102,11 +102,15 @@ class Rig {
 					adapter: { stat: async (path: string) => (path === PATH && this.diskSize !== null ? { size: this.diskSize, mtime: this.diskMtime } : null) },
 				},
 				metadataCache: { resolvedLinks: {} },
-				loadLocalStorage: (key: string) => this.stored.get(key) ?? null,
-				saveLocalStorage: (key: string, value: unknown) => void (value === null ? this.stored.delete(key) : this.stored.set(key, value)),
 			},
 			settings: { ...DEFAULT_SETTINGS, recordingInboxFolder: "Phone" },
-			vault: { file: (path: string) => (path === PATH ? this.file : null) },
+			vault: {
+				file: (path: string) => (path === PATH ? this.file : null),
+				local: {
+					read: (key: string) => this.stored.get(key) ?? null,
+					write: (key: string, value: unknown) => void (value === null ? this.stored.delete(key) : this.stored.set(key, value)),
+				},
+			},
 			activateView: async () => ({ showFor: (...args: unknown[]) => void this.shown.push(args) }),
 			// As in main.ts.
 			userWorkRunning: () => this.gates.userWork(),

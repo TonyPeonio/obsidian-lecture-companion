@@ -4,12 +4,13 @@
 
 import { spawn } from "child_process";
 import { createHash } from "crypto";
-import { createReadStream, createWriteStream, promises as fs } from "fs";
+import { createReadStream, createWriteStream, promises as fs, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import * as http from "http";
 import * as https from "https";
 import * as net from "net";
 import * as os from "os";
 import { setTimeout as sleep } from "timers/promises";
+import type { TextFiles } from "../core/unfinished";
 import type { DownloadDeps } from "../core/whisper/models";
 import type { LocateDeps } from "../core/whisper/locate";
 import type { RunResult } from "../core/whisper/run-check";
@@ -22,6 +23,26 @@ export async function exists(path: string): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+/** The copies of notes that are being written (core/unfinished). */
+export function nodeTextFiles(): TextFiles {
+	return {
+		write: (path, text) => writeFileSync(path, text, "utf8"),
+		replace: (path, text) => {
+			writeFileSync(`${path}.new`, text, "utf8");
+			try {
+				renameSync(`${path}.new`, path);
+			} catch {
+				// Windows does not rename onto a file that another program is reading at that moment.
+				writeFileSync(path, text, "utf8");
+				rmSync(`${path}.new`, { force: true });
+			}
+		},
+		read: (path) => readFileSync(path, "utf8"),
+		remove: (path) => rmSync(path, { force: true }),
+		list: (folder) => readdirSync(folder),
+	};
 }
 
 export function cpuCount(): number {

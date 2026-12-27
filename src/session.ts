@@ -12,7 +12,7 @@ import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
 import { AudioCopyWriter, untilLine } from "./core/recording";
 import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, isSummaryPlaceholder, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
-import { lectureLabel, owesAnything, type Owed } from "./core/waiting";
+import { lectureLabel, owesAnything, type Owed, type WaitingEntry } from "./core/waiting";
 import { waitingNotice } from "./core/waiting-runner";
 import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
@@ -349,6 +349,11 @@ export class LectureSession {
 			};
 		});
 		return ended;
+	}
+
+	/** Resolves when what the session was doing (a Stop, a file, a summary) has come to its end. */
+	async ended(): Promise<void> {
+		if (this.working) await this.work;
 	}
 
 	/**
@@ -866,8 +871,6 @@ export class LectureSession {
 				await new Promise((resolve) => window.setTimeout(resolve, AUDIO_CLOSE_PAUSE_MS));
 			}
 		}
-		// Audio closed, transcript written: the recording is no longer open.
-		this.closeJournal();
 		this.level = 0;
 		// Unloaded while the last chunks were being transcribed: the note is saved, and that is the
 		// end. Slide matching and the summary would be requests to a model made by a plugin that is
@@ -881,8 +884,13 @@ export class LectureSession {
 		// On the list before anything is begun that takes minutes: Obsidian may be closed, or the computer
 		// shut down, and the summary is then written at the next start. Taken off again below.
 		const notOwed = settings.summarizeOnStop && !owesTranscript && this.segments.length > 0 ? this.summaryOnList() : () => undefined;
+		if (owesTranscript) this.putOnWaitingList({ transcript: true, slides: true, summary: settings.summarizeOnStop }, false);
+		// The slides, too, until they are matched: many close the laptop right after Stop.
+		else if (this.segments.length > 0) this.putOnWaitingList({ transcript: false, slides: true, summary: false }, false);
+		// Audio closed, transcript written: the recording is no longer open. Only now that the list knows of
+		// the lecture: the window can end between the two, and then nothing would.
+		this.closeJournal();
 		if (this.disposed) {
-			if (owesTranscript) this.putOnWaitingList({ transcript: true, slides: true, summary: settings.summarizeOnStop }, false);
 			this.status = "done";
 			this.emit();
 			return;
@@ -895,13 +903,10 @@ export class LectureSession {
 			owed.slides = true;
 		} else if (this.segments.length > 0 && this.target) {
 			this.status = "matching";
-			// On the list meanwhile, like the summary: many close the laptop right after Stop.
-			const owedBefore = this.plugin.waiting?.owesSlides(this.target) === true;
-			this.putOnWaitingList({ transcript: false, slides: true, summary: false }, false);
 			this.emit();
 			await unlessAborted(this.finishSlides(this.target, leaving), leaving);
 			if (leaving.aborted) owed.slides = true;
-			else if (!owedBefore && !this.disposed) this.plugin.waiting?.slidesNotOwed(this.target);
+			else if (!this.disposed) this.plugin.waiting?.slidesNotOwed(this.target);
 		}
 		// Not when the plugin was unloaded while the slides were being matched.
 		if (settings.summarizeOnStop && !this.disposed) {
@@ -955,7 +960,7 @@ export class LectureSession {
 			// Otherwise the waiting list matches the slides then.
 			const asked = settings.slideMatching === "ask";
 			const { course, date } = this;
-			await this.plugin.matchSlidesForSession(course, date, target, transcriptToMarkdown(this.segments), () => asked || !leaving.aborted);
+			await this.plugin.matchSlidesForSession(course, date, target, transcriptToMarkdown(this.segments), () => !this.disposed && (asked || !leaving.aborted));
 			// Chosen beside the next recording: the list has written the summary without this deck, or is writing it.
 			if (asked && leaving.aborted && !this.disposed && cleanTranscript((await this.plugin.vault.readSection(target, SECTION_SLIDES)) ?? "", false)) {
 				this.plugin.waiting?.add({ path: target.path, ...(target.parentHeading ? { parentHeading: target.parentHeading } : {}), course, date, owed: { transcript: false, slides: true, summary: settings.summarizeOnStop } });
@@ -1046,7 +1051,7 @@ export class LectureSession {
 	}
 
 	/** The lecture goes on the list of lectures that are finished later. Synchronous: also called on unload (`cutOff`: the next start says so). */
-	private putOnWaitingList(owed: Owed, announce: boolean, cutOff = false): void {
+	private putOnWaitingList(owed: Owed, announce: boolean, cutOff?: WaitingEntry["cutOff"]): void {
 		const waiting = this.plugin.waiting;
 		if (!this.target || !waiting || !owesAnything(owed)) return;
 		waiting.add({ path: this.target.path, ...(this.target.parentHeading ? { parentHeading: this.target.parentHeading } : {}), course: this.course, date: this.date, owed, ...(cutOff ? { cutOff } : {}) });
@@ -1432,6 +1437,8 @@ export class LectureSession {
 			source = "notes";
 		}
 		if (!transcript.trim()) {
+			// Nothing was said in the recording: tried again, there would be nothing either.
+			if (background) return { text: "", tooShort: t("err.nothingToSummarize") };
 			throw new Error(t("err.nothingToSummarize"));
 		}
 		// A few seconds of speech next to pages of slide text would become a summary of the slides.
@@ -1696,7 +1703,7 @@ export class LectureSession {
 		const owedOnUnload = (afterSaving = false): void => {
 			const held = this.heldAny || (afterSaving && this.pipeline?.held === true && this.gaps.length > 0);
 			// Also with a complete transcript: the slides are not matched yet, and there is no summary.
-			if (recording && this.live && (held || (afterSaving && this.segments.length > 0))) this.putOnWaitingList({ transcript: held, slides: true, summary: this.plugin.settings.summarizeOnStop }, false, true);
+			if (recording && this.live && (held || (afterSaving && this.segments.length > 0))) this.putOnWaitingList({ transcript: held, slides: true, summary: this.plugin.settings.summarizeOnStop }, false, !held && !this.keepsAudio && this.gaps.length > 0 ? "lost" : true);
 		};
 		owedOnUnload();
 		if (this.status === "recording" || this.status === "paused") {
@@ -1713,9 +1720,9 @@ export class LectureSession {
 				// A write of the note that a typed note began a moment ago ends before this one begins.
 				await this.typedSaved;
 				await this.writeTranscript(true);
-				this.closeJournal();
-				// The last chunk may have been the first one that was held.
+				// The last chunk may have been the first one that was held. (The list first: see `finish`.)
 				owedOnUnload(true);
+				this.closeJournal();
 				this.status = "done";
 			} catch (err) {
 				this.status = "error";
@@ -1815,7 +1822,6 @@ export class LectureSession {
 			course: this.course,
 			date: this.date,
 			transcribedSec: this.pipeline?.progress.transcribedSec ?? 0,
-			saysUntil: true,
 			...(this.pipeline?.held ? { heldForLater: true } : {}),
 		});
 		this.journalOpen = true;

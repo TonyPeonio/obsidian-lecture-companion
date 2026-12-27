@@ -185,9 +185,9 @@ export class TranscriptionPipeline {
 		return joinText(this.segments);
 	}
 
-	/** Resolves once every queued chunk has been processed. */
+	/** Resolves once every queued chunk has been processed, or reported as missing: an answer that is not used is not waited for. */
 	drain(): Promise<void> {
-		if (!this.busy && this.queue.length === 0) return Promise.resolve();
+		if (this.abandoned || (!this.busy && this.queue.length === 0)) return Promise.resolve();
 		return new Promise((resolve) => this.idleWaiters.push(resolve));
 	}
 
@@ -211,6 +211,7 @@ export class TranscriptionPipeline {
 		this.queue = [];
 		for (const chunk of lost) this.cb.onGap?.({ start: chunk.startSec, end: chunk.endSec }, chunk);
 		this.emitProgress();
+		for (const w of this.idleWaiters.splice(0)) w();
 	}
 
 	/**

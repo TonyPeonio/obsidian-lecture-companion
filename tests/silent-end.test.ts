@@ -45,8 +45,10 @@ describe("a recording that was cut off", () => {
 			expect(again.notices()).not.toContain("3 times");
 			expect(section(again.read(NOTE), "Summary")).toContain("A summary number");
 			expect(again.plugin.waiting?.count).toBe(0);
-			// What says that something may be missing stays.
-			expect(section(again.read(NOTE), "Transcript")).toMatch(/⚠ Not transcribed \(\d+:\d\d–end\)/);
+			// What says that something may be missing stays. After ten minutes the last write of the note was
+			// where the recording ends: nothing is missing.
+			if (quiet === 90) expect(section(again.read(NOTE), "Transcript")).toMatch(/⚠ Not transcribed \(\d+:\d\d–end\)/);
+			else expect(section(again.read(NOTE), "Transcript")).not.toContain("⚠");
 		});
 	it("in a pause: the summary is written", async () => {
 		const left = await killed(0, true);

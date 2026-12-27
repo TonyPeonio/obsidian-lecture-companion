@@ -56,13 +56,13 @@ export interface GapFill {
 export interface GapFillResult {
 	/** "Not transcribed" lines in the section. */
 	found: number;
-	/** Lines replaced by their transcript (or removed: the audio was sent and Whisper found nothing said there). */
+	/** Lines replaced by their transcript (or removed: Whisper found nothing said there, or the recording ends where the line begins). */
 	filled: number;
 	/** Lines where a request failed again; what did work is written, the rest stays marked. */
 	failedAgain: number;
 	/**
 	 * Lines left alone because their recording is missing, cannot be decoded, or ends before them
-	 * (also a "from here to the end" line that begins where the recording has already ended).
+	 * (also a "from here to the end" line that begins after the recording has ended).
 	 */
 	noAudio: number;
 	/**
@@ -145,6 +145,21 @@ async function fillEach(section: string, deps: GapFillDeps): Promise<GapFillResu
 		}
 		const from = Math.floor(gap.start * rate);
 		const to = Number.isFinite(gap.end) ? Math.min(pcm.length, Math.ceil(gap.end * rate)) : pcm.length;
+		/**
+		 * The line of a recording that was cut off, and the recording ends where the transcript does: the
+		 * plugin did not remember that the note was whole. Nothing is missing, and the line goes.
+		 */
+		const nothingMissing = gap.end === Infinity && Math.abs(pcm.length / rate - gap.start) < SHORT_AUDIO_SEC;
+		const takeAway = async (): Promise<void> => {
+			result.filled++;
+			const fill: GapFill = { line: gap.text, audio: gap.audio, text: "" };
+			result.fills.push(fill);
+			await deps.onFill?.(fill);
+		};
+		if (from >= to && nothingMissing) {
+			await takeAway();
+			continue;
+		}
 		if (from >= to) {
 			// The recording does not reach the line: that audio is not there. This holds for "from
 			// here to the end" too. The file is shorter than the transcript only when its last slices
@@ -238,6 +253,10 @@ async function fillEach(section: string, deps: GapFillDeps): Promise<GapFillResu
 				result.aborted = true;
 				break;
 			}
+		}
+		if (run.sent === 0 && nothingMissing) {
+			await takeAway();
+			continue;
 		}
 		if (run.sent === 0) {
 			// Still nothing to send. A line is only ever removed for text written in its place or for

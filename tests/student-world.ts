@@ -6,6 +6,9 @@ import { FakeBattery, MANIFEST, page, startPlugin, tick, AppUnderTest, type Pane
 import { answer, FakeRecorder, haveModel, haveOllama, machine } from "./fake-machine";
 import { haveCanvas } from "./fake-campus";
 import { environment } from "./obsidian-mock";
+import { cleanTranscript } from "../";
+import { tooShortToSummarize } from "../src/core/summarize";
+import { cleanTranscript } from "../src/session";
 import { t } from "../src/i18n";
 
 type Any = any;
@@ -258,6 +261,12 @@ export class World {
 	async advance(sec: number): Promise<void> {
 		await vi.advanceTimersByTimeAsync(sec * 1000);
 		await tick(3);
+		if (this.app) this.stored = [...this.stored.filter((s) => s.at > Date.now() - 60_000), { at: Date.now(), local: this.localStorage() }];
+	}
+	/** What local storage held in the last minute: one of these is on the disk when Obsidian is killed. */
+	private stored: { at: number; local: Record<string, unknown> }[] = [];
+	private localStorage(): Record<string, unknown> {
+		return Object.fromEntries([...((this.app.app as Any).localStorage as Map<string, string>)].map(([k, v]) => [k, JSON.parse(v) as unknown]));
 	}
 	/** Time goes by in steps, and what was started goes on in between. */
 	async pass(sec: number, step = 5): Promise<void> {
@@ -365,8 +374,26 @@ export class World {
 		const own = `${MANIFEST.dir}/data.json`;
 		const settings = JSON.parse((files[own] as string) ?? "{}") as Record<string, unknown>;
 		delete files[own];
-		const local = Object.fromEntries([...(app.localStorage as Map<string, string>)].map(([k, v]) => [k, JSON.parse(v) as unknown]));
-		return { files, local, settings };
+		return { files, local: this.localStorage(), settings };
+	}
+	cutWrites = true;
+	private async cutWrite(app: Any): Promise<void> {
+		const { vault } = app;
+		const real = vault.process.bind(vault);
+		let cut = "";
+		vault.process = async (file: Any, change: (md: string) => string) => {
+			if (cut) return new Promise(() => undefined);
+			const before = await vault.adapter.read(file.path);
+			const after = change(before);
+			if (after === before) return real(file, () => after);
+			cut = file.path;
+			vault.adapter.put(file.path, after.slice(0, this.r.pick([0, 0, 40])));
+			return new Promise(() => undefined);
+		};
+		// The minute's write; in any other state one that comes by itself.
+		if (this.session.status === "recording" || this.session.status === "paused") void (this.session as Any).flushPartial();
+		for (let i = 0; i < 20 && !cut; i++) await tick(2);
+		this.say(cut ? `cut off while ${cut} was written` : "nothing was being written");
 	}
 	/** Obsidian ends (with or without its events) and is opened again after a while. */
 	async restart(kind: "quit" | "crash", away: number): Promise<void> {
@@ -375,18 +402,34 @@ export class World {
 		this.say(`${kind}, back after ${away} s (session ${this.session.status}, waiting ${JSON.stringify(this.waiting())})`);
 		const old = this.app;
 		for (const rec of this.recordings) if (rec.file && this.session.isBusy) rec.refused = true;
+		// Every other crash comes while a note is written: Obsidian has emptied the file and not filled it yet.
+		if (kind === "crash" && this.cutWrites && this.r.chance(0.5)) await this.cutWrite(old.app);
 		if (kind === "quit") {
-			(old.app.workspace as Any).trigger("quit", { addPromise: () => undefined, add: () => undefined, isEmpty: () => true });
+			const tasks: Promise<unknown>[] = [];
+			(old.app.workspace as Any).trigger("quit", { addPromise: (p: Promise<unknown>) => tasks.push(p), add: (fn: () => Promise<unknown>) => tasks.push(fn()), isEmpty: () => tasks.length === 0 });
+			// Obsidian says "Saving…" and waits.
+			await Promise.all(tasks);
 			for (const fn of [...(page.listeners.get("pagehide") ?? [])]) fn();
 			await tick(this.r.int(4));
 		}
 		const kept = this.snapshot();
+		const lag = kind === "crash" && this.cutWrites && this.stored.length > 0 && this.r.chance(0.5);
+		if (lag) kept.local = this.r.pick(this.stored).local;
+		if (lag) this.say("local storage is a while behind");
+		const copies = new Map(machine.copies);
+		this.stored = [];
+		const times = new Map([...((old.app as Any).vault.adapter.files as Map<string, { ctime: number; mtime: number }>)].map(([p, f]) => [p, { ctime: f.ctime, mtime: f.mtime }]));
 		old.unload();
 		for (const s of machine.started) s.exit(null);
 		environment.modals.length = 0;
 		this.current = null;
 		await this.advance(away);
-		this.app = await startPlugin({ files: kept.files, local: kept.local, settings: kept.settings as Any });
+		// A disk knows when a file was last written, also after a restart.
+		const before = (app: Any): void => {
+			for (const [p, time] of times) Object.assign(app.vault.adapter.files.get(p) ?? {}, time);
+		};
+		machine.copies = copies;
+		this.app = await startPlugin({ lag, files: kept.files, local: kept.local, settings: kept.settings as Any, before });
 		await tick(5);
 		this.panel = await this.app.panel();
 	}
@@ -824,7 +867,9 @@ export class World {
 				if (own.length !== 1) wrong.push(`${rec.key} has ${own.length} audio files: ${own.join(", ")}`);
 				for (const p of own) {
 					const name = p.split("/").pop() ?? p;
-					const holding = notes.filter((n) => n.text.includes(`![[${name}`) || n.text.includes(`![[${p}`));
+					// Two courses can each have a "Recording.m4a": the link in a course's note is to the course's own.
+					const twins = audio.filter((a) => a.endsWith(`/${name}`)).length > 1;
+					const holding = notes.filter((n) => (n.text.includes(`![[${name}`) && (!twins || n.path.startsWith(p.split("/").slice(0, 2).join("/") + "/"))) || n.text.includes(`![[${p}`));
 					const embeds = holding.reduce((n, h) => n + count(`![[${name}`, h.text) + (name === p ? 0 : count(`![[${p}`, h.text)), 0);
 					if (embeds !== 1) wrong.push(`${rec.key}: ${p} is embedded ${embeds} times (${holding.map((h) => h.path).join(", ")})`);
 					else if (note && holding[0]?.path !== note.path) wrong.push(`${rec.key}: ${p} is embedded in ${holding[0]?.path}, its words are in ${note.path}`);
@@ -851,7 +896,7 @@ export class World {
 				if (/will be written|_Summary pending|_No transcript/.test(part)) this.soft.push(`${path}: a placeholder is left: ${/.*(?:will be written|pending|No transcript).*/.exec(part)?.[0]}`);
 				const ids = [...part.matchAll(/\bx(\d+)x\b/g)].map((m) => Number(m[1]));
 				const uncovered = ids.filter((id) => !part.includes(`c${id}c`));
-				if (this.settings.summarizeOnStop !== false && ids.length >= 9 * WORDS_IN && uncovered.length && !this.recordings.some((rec) => rec.noSummary && rec.said.some((id) => ids.includes(id)))) (uncovered.length === ids.length && (this.options.strict || !sectioned) ? wrong : this.soft).push(`${path}: the summary misses ${short(uncovered)} of ${short(ids)}`);
+				if (this.settings.summarizeOnStop !== false && ids.length >= 9 * WORDS_IN && !tooShortToSummarize(cleanTranscript(part.split(/^#{2,3} Transcript$/m)[1]?.split(/^#{2,3} /m)[0] ?? "", false)) && uncovered.length && !this.recordings.some((rec) => rec.noSummary && rec.said.some((id) => ids.includes(id)))) (uncovered.length === ids.length && (this.options.strict || !sectioned) ? wrong : this.soft).push(`${path}: the summary misses ${short(uncovered)} of ${short(ids)}`);
 			}
 		}
 		for (const { path, text } of notes) {

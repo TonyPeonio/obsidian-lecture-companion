@@ -42,6 +42,9 @@ function fresh() {
 		gpu: { vendor: "none" } as GpuInfo,
 		/** Files outside the vault, with their size: programs and models. */
 		files: new Map<string, number>(),
+		/** The plugin's own small text files (copies of notes that are being written, what it remembers), and why none can be written. */
+		copies: new Map<string, string>(),
+		copyError: "",
 		/** Programs on the PATH. */
 		path: new Map<string, string>(),
 		/** What a program says when it is started with --help. */
@@ -163,6 +166,22 @@ export function haveOllama(reply: string | ((request: { model: string; messages:
 
 export async function exists(path: string): Promise<boolean> {
 	return machine.files.has(path);
+}
+export function nodeTextFiles() {
+	const { copies } = machine;
+	return {
+		write: (path: string, text: string) => {
+			if (machine.copyError) throw new Error(machine.copyError);
+			copies.set(path, text);
+		},
+		replace: (path: string, text: string) => {
+			if (machine.copyError) throw new Error(machine.copyError);
+			copies.set(path, text);
+		},
+		read: (path: string) => copies.get(path) ?? null,
+		remove: (path: string) => void copies.delete(path),
+		list: (folder: string) => [...copies.keys()].filter((p) => p.startsWith(`${folder}/`)).map((p) => p.slice(folder.length + 1)),
+	};
 }
 export function cpuCount(): number {
 	return machine.cpus;

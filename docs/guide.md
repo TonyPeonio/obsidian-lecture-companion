@@ -539,9 +539,11 @@ a **remote whisper-server URL**, no process is started and that server is used i
   recording that was never closed, adds a line to the transcript that says from where on
   nothing was transcribed (`**[52:10]** ⚠ Not transcribed (52:10–end)`) and says so in one
   notice. When the audio was kept, the lecture goes on the [waiting list](#battery): the missing
-  part is transcribed from it and the summary is written, without a click. Disabling or updating
-  the plugin during a recording stops and saves it; after that nothing more is started, no summary
-  either.
+  part is transcribed from it and the summary is written, without a click.
+- **Obsidian is closed, or the plugin is updated or switched off, during a recording.** The recording
+  is stopped and saved; Obsidian waits for that. What is still missing (the end of the transcript, the
+  slides, the summary) is made when the plugin runs again. Without the audio (*Keep the audio* is
+  off), an end that was not transcribed yet is lost, and the plugin says so.
 - **The chosen microphone is not connected.** The recording is made with the system's default one,
   and a notice says which that is.
 - **A request to Whisper fails twice.** The chunk is not dropped silently: the transcript gets

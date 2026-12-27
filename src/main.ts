@@ -44,7 +44,9 @@ import { backupPlan, backupStamp, backupsToPrune } from "./core/backup";
 import { isHttpUrl, isMediaResponse, mediaFileName } from "./core/media";
 import { buildTranslateMessages, cleanTranslation, translatedHeading, translationChunks } from "./core/translate";
 import { hasGaps, parseTranscript } from "./core/transcript";
-import { CLOSING_GRACE_MS, recoverInterrupted, recoveryNotice } from "./core/recording";
+import { LocalStore } from "./core/local-store";
+import { UnfinishedWrites } from "./core/unfinished";
+import { recoverInterrupted, recoveryNotice } from "./core/recording";
 import { applyGapFills, fillGaps, gapFillSummary, type GapFillResult } from "./core/retranscribe";
 import { chunkLengths, sendWav, speechUrl } from "./speech";
 import { decodeAudioFile, TARGET_RATE } from "./recorder";
@@ -52,7 +54,7 @@ import { SAMPLE_COURSE, SAMPLE_DECK, sampleLectureNote, samplePdf } from "./core
 import { locateWhisperServer } from "./core/whisper/locate";
 import { findModel, modelPath, VAD_MODEL } from "./core/whisper/models";
 import { parseExtraArgs, WhisperServerManager, type ServerConfig, type ServerState } from "./core/whisper/server";
-import { defaultThreads, nodeLocateDeps, nodeServerDeps } from "./node/deps";
+import { defaultThreads, nodeLocateDeps, nodeServerDeps, nodeTextFiles } from "./node/deps";
 import { convertPptxToPdf, findPptxConverter, type PptxConverter } from "./node/convert";
 import { abortError, isAbortError } from "./core/abort";
 import { KeepAwake } from "./awake";
@@ -69,7 +71,7 @@ import { BatteryMonitor } from "./battery-monitor";
 import { cleanTranscript, LectureSession } from "./session";
 import { migrateSettings, parseKeyValueLines, withCourseNotesOf, addCourseAlias, addMeeting, courseListsInSettings, courseNoteOverride, DEFAULT_SETTINGS, manualCourseList, meetingList, parseCourseNotes, renameCourseInSettings, withCourseNotesAt, setCourseAlias, vaultCourseName, type LectureCompanionSettings, type SlideMatching, setCourseHidden, visibleCourses } from "./settings";
 import { LectureCompanionSettingTab } from "./settings-tab";
-import { VaultIO, type NoteTarget } from "./vault";
+import { localStorageOf, VaultIO, type NoteTarget } from "./vault";
 import { LectureView, VIEW_TYPE } from "./view";
 import { registerRecordingStatus } from "./status-bar";
 
@@ -84,6 +86,12 @@ const NO_SUMMARY_KEY = "lecture-companion-no-summary-yet";
 const CARDS_MADE_KEY = "lecture-companion-cards-made";
 /** Where the summaries end that the plugin wrote (`LectureSession.summaryEnds`); local to this device and vault. */
 const SUMMARY_ENDS_KEY = "lecture-companion-summary-ends";
+
+/** How long closing Obsidian waits for a recording to be saved. It takes a moment; a drive that hangs must not keep the window open. */
+const QUIT_WAIT_MS = 8000;
+
+/** How soon a recording that the plugin's last instance is still saving is looked at again. */
+const CLOSING_LOOK_MS = 2000;
 
 export default class LectureCompanionPlugin extends Plugin {
 	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS };
@@ -179,8 +187,10 @@ export default class LectureCompanionPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
-		this.vault = new VaultIO(this.app, () => this.settings.attachmentFolder);
-		this.modelsDir = `${this.vault.pluginDir(this.manifest.id, this.manifest.dir)}/models`;
+		const pluginDir = (): string => this.vault.pluginDir(this.manifest.id, this.manifest.dir);
+		const files = nodeTextFiles();
+		this.vault = new VaultIO(this.app, () => this.settings.attachmentFolder, new UnfinishedWrites(pluginDir, files), new LocalStore(localStorageOf(this.app), pluginDir, files));
+		this.modelsDir = `${pluginDir()}/models`;
 		this.localSetup = makeLocalSetup(this);
 
 		this.http = async (opts) => {
@@ -203,7 +213,13 @@ export default class LectureCompanionPlugin extends Plugin {
 		);
 		void this.server.endLeftover();
 		// Obsidian does not unload its plugins when it quits, and macOS and Linux do not end a program with the one that started it.
-		this.registerEvent(this.app.workspace.on("quit", () => this.server.dispose()));
+		// It waits ("Saving…") for what it is given: without that the window can end while a note is written, and the note is empty.
+		this.registerEvent(
+			this.app.workspace.on("quit", (tasks) => {
+				const saved = this.saveAndEnd();
+				if (saved) tasks.addPromise(saved);
+			}),
+		);
 		// Nor when its window is reloaded, which is said by the page alone.
 		this.registerDomEvent(window, "pagehide", () => this.server.dispose());
 		this.canvasClient = new CanvasClient(
@@ -233,9 +249,9 @@ export default class LectureCompanionPlugin extends Plugin {
 		this.setUpBatterySaver();
 		this.session = new LectureSession(this);
 		const kept = (name: string, keys: Set<string>): (() => void) => {
-			const read = this.app.loadLocalStorage(name) as unknown;
+			const read = this.vault.local.read(name);
 			for (const key of Array.isArray(read) ? (read as unknown[]) : []) if (typeof key === "string") keys.add(key);
-			return () => this.app.saveLocalStorage(name, keys.size > 0 ? [...keys] : null);
+			return () => this.vault.local.write(name, keys.size > 0 ? [...keys] : null);
 		};
 		this.session.saveNoSummaryYet = kept(NO_SUMMARY_KEY, this.session.noSummaryYet);
 		this.session.saveCardsMade = kept(CARDS_MADE_KEY, this.session.cardsMade);
@@ -638,6 +654,24 @@ export default class LectureCompanionPlugin extends Plugin {
 				}
 			}
 		});
+	}
+
+	/** Obsidian is closed: a recording is saved, and what is written is written to its end. null when there is nothing to wait for. */
+	private saveAndEnd(): Promise<void> | null {
+		const { status } = this.session;
+		// Slides and a summary are not waited for: they are on the waiting list.
+		const saving = status === "recording" || status === "paused" || status === "finishing" || status === "transcribing";
+		const busy = this.session.isBusy || this.vault.writes?.writing === true;
+		const saved = this.session.dispose();
+		this.waiting?.dispose();
+		this.server.dispose();
+		if (!busy) return null;
+		const written = saved
+			.then(() => (saving ? this.session.ended() : undefined))
+			.then(() => this.vault.writes?.settled())
+			.catch((err: Error) => logError(`Closing Obsidian: ${err.message}`));
+		// Whatever hangs, the window closes.
+		return Promise.race([written, new Promise<void>((resolve) => window.setTimeout(resolve, QUIT_WAIT_MS))]);
 	}
 
 	onunload(): void {
@@ -2345,12 +2379,14 @@ export default class LectureCompanionPlugin extends Plugin {
 	 */
 	async recoverInterruptedRecording(force = false): Promise<void> {
 		try {
+			for (const path of await this.vault.restoreUnfinished()) logError(`Obsidian ended while ${path} was written; the note has its text again.`);
 			const result = await recoverInterrupted(
 				this.vault.journal(),
 				{
 					fileSize: (path) => this.vault.fileSize(path),
 					readSection: (target, heading) => this.vault.readSection(target, heading),
 					writeSection: (target, heading, body) => this.vault.writeSection(target, heading, body, "replace"),
+					noteExists: (path) => this.vault.file(path) !== null,
 					removeFile: (path) => this.vault.removeFile(path),
 					// The look that was put off below can come after the next recording has been started.
 					recordingNow: () => this.session.ownsJournal,
@@ -2359,16 +2395,16 @@ export default class LectureCompanionPlugin extends Plugin {
 				{ force },
 			);
 			if (result === "closing") {
-				// The version of the plugin that was just unloaded is still saving it: look again later.
+				// The version of the plugin that was just unloaded is still saving it: look again in a moment.
 				// The waiting list stays away until then (the journal's slot is taken) and is looked at
 				// right after, instead of at the next slow look. Only on this put-off call: the one at
 				// start-up is followed by its own delay, and the one before a recording by the recording.
 				const timer = window.setTimeout(
 					() =>
 						void this.recoverInterruptedRecording().then(() => {
-							if (this.waitingStarted) void this.waiting?.run();
+							if (this.waitingStarted && this.vault.journal().read() === null) void this.waiting?.run();
 						}),
-					CLOSING_GRACE_MS + 1000,
+					CLOSING_LOOK_MS,
 				);
 				this.register(() => window.clearTimeout(timer));
 				return;
@@ -2383,7 +2419,16 @@ export default class LectureCompanionPlugin extends Plugin {
 			const battery = batteryRulesApply(batteryPolicy(this.settings), this.battery?.reading() ?? null);
 			const cutOff = (entry: { path: string; course: string; date: string }): string => t(battery ? "notice.recoveredBattery" : "notice.recovered", { lecture: lectureLabel(entry) });
 			// On Windows the window that closes is often still there long enough to save the recording itself.
-			if (!result && !force) for (const e of this.waiting?.takeCutOff() ?? []) if (e.owed.transcript) new Notice(cutOff(e), 20_000);
+			for (const e of this.waiting?.takeCutOff() ?? []) {
+				// Said below: the window was gone before it had saved the recording that it had put on the list.
+				if (result && e.path === result.entry.notePath && e.parentHeading === result.entry.parentHeading) continue;
+				if (e.owed.transcript) new Notice(cutOff(e), 20_000);
+				// No audio was kept, and the end was still to be transcribed: it is gone, and the student is told.
+				else if (e.cutOff === "lost") {
+					const entry = { audioPath: "", notePath: e.path, course: e.course, date: e.date, transcribedSec: 0 };
+					new Notice(recoveryNotice({ entry, audioKept: false, audioBytes: 0, noteFound: true, hasTranscript: true, embedAdded: false, gapAdded: false }, ""), 20_000);
+				}
+			}
 			const message = result && later ? cutOff({ path: result.entry.notePath, course: result.entry.course, date: result.entry.date }) : result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, battery) : "";
 			if (message) new Notice(message, 20_000);
 		} catch (err) {

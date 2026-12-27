@@ -526,11 +526,6 @@ export class WaitingRunner {
 		return this.list().some((e) => sameLecture(e, target) && e.owed.summary);
 	}
 
-	/** Whether this lecture is on the list with its slides still to be matched. */
-	owesSlides(target: { path: string; parentHeading?: string }): boolean {
-		return this.list().some((e) => e.owed.slides && sameLecture(e, target));
-	}
-
 	/** Whether this lecture is on the list with its transcript still to come. */
 	owesTranscript(target: { path: string; parentHeading?: string }): boolean {
 		return this.list().some((e) => sameLecture(e, target) && e.owed.transcript);

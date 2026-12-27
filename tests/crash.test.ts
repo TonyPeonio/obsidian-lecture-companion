@@ -714,7 +714,7 @@ describe("LectureSession: a recording survives", () => {
 
 	it.each(["_Recording… (written up to 0:05)_", "*Recording… (written up to 0:05)*", "_Recording…_", "*Recording…*"])("a note that ends with %s is not whole, whoever tidied it", async (line) => {
 		const world = new World();
-		const entry: OpenRecording = { audioPath: "Courses/Bio/attachments/a.webm", notePath: "Courses/Bio/2026-11-18.md", course: "Bio", date: "2026-11-18", transcribedSec: 5, saysUntil: true };
+		const entry: OpenRecording = { audioPath: "Courses/Bio/attachments/a.webm", notePath: "Courses/Bio/2026-11-18.md", course: "Bio", date: "2026-11-18", transcribedSec: 5 };
 		world.journal.write(entry);
 		world.files.set(entry.audioPath, [1, 2, 3]);
 		world.notes.set(entry.notePath, `## Transcript\n\n![[a.webm]]\n\n**[0:00]** Words.\n\n${line}\n`);
@@ -722,7 +722,7 @@ describe("LectureSession: a recording survives", () => {
 		expect(world.transcript()).toBe("![[a.webm]]\n\n**[0:00]** Words.\n\n**[0:05]** ⚠ Not transcribed (0:05–end)");
 	});
 
-	it("a window that closed after its last write of the note and before that of the journal: the note is whole", async () => {
+	it("a window that closed after its last write of the note and before that of the journal: what is written is not asked for again", async () => {
 		const world = new World();
 		const recorder = new FakeRecorder();
 		const session = new LectureSession(world.plugin(), recorder);
@@ -739,8 +739,30 @@ describe("LectureSession: a recording survives", () => {
 		const whole = `![[${world.audioName()}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** ⚠ Not transcribed (0:05–0:13)`;
 		expect(world.transcript()).toBe(whole);
 		world.journal.write(onDisk);
-		expect(await recoverInterrupted(world.journal, world.recoveryIO)).toMatchObject({ audioKept: true, noteFound: true, gapAdded: false });
-		expect(world.transcript()).toBe(whole);
+		expect(await recoverInterrupted(world.journal, world.recoveryIO)).toMatchObject({ audioKept: true, noteFound: true });
+		expect(world.transcript()).toBe(`${whole}\n\n**[0:13]** ⚠ Not transcribed (0:13–end)`);
+	});
+
+	// What the note holds when Obsidian starts again, what the journal says, and what has to come of it.
+	const A = "![[a.webm]]", B = "![[b.webm]]", gap = (from: string) => `**[${from}]** ⚠ Not transcribed (${from}–end)`;
+	it.each([
+		["the line was deleted, Whisper was behind", `${A}\n\n**[0:00]** One.\n\n**[1:00]** Two.`, 100, `${A}\n\n**[0:00]** One.\n\n**[1:00]** Two.\n\n${gap("1:40")}`],
+		["the line was deleted, the journal is older: a paragraph may come twice, nothing is missing", `${A}\n\n**[0:00]** One.\n\n**[1:00]** Two.`, 20, `${A}\n\n**[0:00]** One.\n\n**[1:00]** Two.\n\n${gap("1:00")}`],
+		["the student went on writing behind the line", `${A}\n\n**[0:00]** One.\n\n_Recording… (written up to 1:40)_ ask about this`, 100, `${A}\n\n**[0:00]** One.\n\nask about this\n\n${gap("1:40")}`],
+		["the note is older than the journal: another computer's version came back", `${A}\n\n**[0:00]** One.\n\n_Recording… (written up to 1:40)_`, 200, `${A}\n\n**[0:00]** One.\n\n${gap("1:40")}`],
+		["the note has nothing of the recording", "**[0:00]** Yesterday's words.", 100, `**[0:00]** Yesterday's words.\n\n${A}\n\n${gap("0:00")}`],
+		["an hour is written with its hour", `${A}\n\n**[59:00]** One.\n\n_Recording… (written up to 1:02:03)_`, 60, `${A}\n\n**[59:00]** One.\n\n${gap("1:02:03")}`],
+		["another computer has recorded the second half since", `${A}\n\n**[0:00]** One.\n\n_Recording… (written up to 0:20)_\n\n${B}\n\n**[0:00]** Second half.`, 20, `${A}\n\n**[0:00]** One.\n\n${gap("0:20")}\n\n${B}\n\n**[0:00]** Second half.`],
+		["a line of the student's own begins with the same word", `${A}\n\n**[0:00]** One.\n\n*Recording stopped here for the break*\n\n_Transcribing the board took a while_\n\n_Recording… (written up to 0:20)_`, 20, `${A}\n\n**[0:00]** One.\n\n*Recording stopped here for the break*\n\n_Transcribing the board took a while_\n\n${gap("0:20")}`],
+		["a file was being transcribed when the window closed", `${A}\n\n**[0:00]** One.\n\n**[1:00]** ⚠ Not transcribed (1:00–2:40)`, 80, `${A}\n\n**[0:00]** One.\n\n**[1:00]** ⚠ Not transcribed (1:00–2:40)\n\n${gap("2:40")}`],
+	])("the next start: %s", async (_, note, transcribedSec, expected) => {
+		const world = new World();
+		const entry: OpenRecording = { audioPath: "Courses/Bio/attachments/a.webm", notePath: "Courses/Bio/2026-11-18.md", course: "Bio", date: "2026-11-18", transcribedSec };
+		world.journal.write(entry);
+		world.files.set(entry.audioPath, [1, 2, 3]);
+		world.notes.set(entry.notePath, `## Transcript\n\n${note}\n`);
+		await recoverInterrupted(world.journal, world.recoveryIO);
+		expect(world.transcript()).toBe(expected);
 	});
 
 	it("after a crash in the first minute the embed is put back if the note lost it", async () => {

@@ -370,7 +370,10 @@ export class Vault extends Events {
 	}
 	/** Reads, changes and writes in one step: nothing comes between. */
 	async process(file: TFile, change: (data: string) => string): Promise<string> {
-		const before = await this.adapter.read(this.here(file));
+		await this.adapter.read(this.here(file));
+		// As it is now: Obsidian does one thing after the other with a file, so nothing written meanwhile is lost.
+		const { data } = this.adapter.files.get(this.here(file)) as { data: Data };
+		const before = typeof data === "string" ? data : new TextDecoder().decode(data);
 		const after = change(before);
 		if (typeof after !== "string") throw new Error("Vault.process: the function has to return the text, and not a promise");
 		if (after !== before) this.adapter.put(this.here(file), after);

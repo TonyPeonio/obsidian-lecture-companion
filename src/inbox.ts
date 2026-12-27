@@ -80,8 +80,8 @@ export class RecordingInbox {
 			},
 			busy: () => this.busy(),
 			declined: {
-				read: () => parseDeclined(app.loadLocalStorage(DECLINED_KEY) as unknown),
-				write: (list) => app.saveLocalStorage(DECLINED_KEY, list.length > 0 ? list : null),
+				read: () => parseDeclined(plugin.vault.local.read(DECLINED_KEY)),
+				write: (list) => plugin.vault.local.write(DECLINED_KEY, list.length > 0 ? list : null),
 			},
 			offer: (files, startup) => this.offer(files, startup),
 			inUse: (path) => this.lectureRecording(path),
@@ -119,7 +119,7 @@ export class RecordingInbox {
 
 	/** The run that was cut off, if any (see core/inbox `InboxRun`). */
 	private cutOffRun(): InboxRun | null {
-		return parseInboxRun(this.plugin.app.loadLocalStorage(RUN_KEY) as unknown);
+		return parseInboxRun(this.plugin.vault.local.read(RUN_KEY));
 	}
 
 	/** Whether a transcription of this inbox file began and was cut off (said in the notice and the list). */
@@ -128,7 +128,7 @@ export class RecordingInbox {
 	}
 
 	private keepRun(run: InboxRun | null): void {
-		this.plugin.app.saveLocalStorage(RUN_KEY, run);
+		this.plugin.vault.local.write(RUN_KEY, run);
 	}
 
 	/** Nothing of a run of this file is left to be run again: it has its place, or it is gone. */

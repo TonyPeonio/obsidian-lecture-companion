@@ -22,7 +22,7 @@ describe("a PowerPoint deck", () => {
 		// Node does not know LibreOffice's options and says so.
 		await expect(convertPptxToPdf({ kind: "libreoffice", path: process.execPath }, new ArrayBuffer(4), "Week 3: Sorting.pptx")).rejects.toThrow(/bad option|headless/);
 		expect(left()).toEqual(before);
-	});
+	}, 60_000); // a real program is started: on a busy computer that takes a while
 
 	it("with a program that is gone, is an error, too", async () => {
 		const before = left();

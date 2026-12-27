@@ -2,6 +2,8 @@ import { type App, FileSystemAdapter, normalizePath, TFile, TFolder } from "obsi
 import { DeadlineRecord } from "./core/deadlines";
 import { courseNotePath, legacyCourseNotePath, nestedSectionBody, ownNotes, plainLines, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
+import { UnfinishedWrites, type NotesIO } from "./core/unfinished";
+import type { LocalStorage } from "./core/local-store";
 import { parseWaitingList, type WaitingStore } from "./core/waiting";
 import { parseRunningServer, type RunningServerStore } from "./core/whisper/server";
 import { parseSpeeds } from "./core/whisper/speed";
@@ -19,12 +21,21 @@ export interface NoteTarget {
 	parentHeading?: string;
 }
 
+/** Obsidian's local storage of this vault. */
+export function localStorageOf(app: App): LocalStorage {
+	return { read: (key) => app.loadLocalStorage(key) as unknown, write: (key, value) => app.saveLocalStorage(key, value ?? null) };
+}
+
 /** Thin, awaitable wrapper around the parts of the Vault API the plugin needs. */
 export class VaultIO {
 	constructor(
 		private app: App,
 		/** Attachment folder template; empty = Obsidian's default location. */
 		private getAttachmentFolder: () => string = () => "",
+		/** Keeps a copy of each note while it is written (see core/unfinished). */
+		readonly writes?: UnfinishedWrites,
+		/** What the plugin remembers on this computer (see core/local-store). */
+		readonly local: LocalStorage = localStorageOf(app),
 	) {}
 
 	exists(path: string): boolean {
@@ -64,7 +75,7 @@ export class VaultIO {
 
 	/** `Vault.process`, with plain line ends for `change`. The note keeps the line ends it has, and is as it was when nothing changes. */
 	async process(file: TFile, change: (md: string) => string): Promise<string> {
-		return this.app.vault.process(file, (raw) => {
+		return this.rewrite(file, (raw) => {
 			const md = plainLines(raw);
 			const changed = change(md);
 			if (changed === md) return raw;
@@ -72,17 +83,74 @@ export class VaultIO {
 		});
 	}
 
+	/** `Vault.process`, with a copy beside it for as long as Obsidian writes: see core/unfinished. */
+	private async rewrite(file: TFile, change: (raw: string) => string): Promise<string> {
+		const { writes } = this;
+		if (!writes) return this.app.vault.process(file, change);
+		return writes.run(async () => {
+			let before = "";
+			let end: (() => void) | undefined;
+			try {
+				const text = await this.app.vault.process(file, (raw) => {
+					before = writes.whole(file.path, raw);
+					const next = change(before);
+					if (next !== raw) {
+						end?.();
+						end = writes.begin(file.path, next);
+					}
+					return next;
+				});
+				end?.();
+				writes.written(file.path);
+				return text;
+			} catch (err) {
+				if (end && (await writes.failed(file.path, before, this.plainNotes()))) end();
+				throw err;
+			}
+		});
+	}
+
+	/** The notes as they are on the disk, without a copy of what is written. */
+	private plainNotes(): NotesIO {
+		const { vault } = this.app;
+		return {
+			read: async (path) => {
+				const f = this.file(path);
+				return f ? vault.read(f) : null;
+			},
+			writtenAt: async (path) => (await vault.adapter.stat(normalizePath(path)))?.mtime ?? null,
+			write: async (path, text) => {
+				const f = this.file(path);
+				if (f) await vault.process(f, () => text);
+			},
+		};
+	}
+
+	/** Puts back what a write that was cut off (Obsidian was closed, the computer went off) has taken from a note. */
+	async restoreUnfinished(): Promise<string[]> {
+		return (await this.writes?.restore(this.plainNotes())) ?? [];
+	}
+
 	/** Creates the note (and folders) or replaces its content. */
 	async write(path: string, content: string): Promise<TFile> {
 		const p = normalizePath(path);
 		const existing = this.file(p);
 		if (existing) {
-			await this.app.vault.process(existing, () => content);
+			await this.rewrite(existing, () => content);
 			return existing;
 		}
 		const dir = p.split("/").slice(0, -1).join("/");
 		if (dir) await this.ensureFolder(dir);
-		return this.app.vault.create(p, content);
+		const { writes } = this;
+		if (!writes || !content) return this.app.vault.create(p, content);
+		return writes.run(async () => {
+			const end = writes.begin(p, content);
+			try {
+				return await this.app.vault.create(p, content);
+			} finally {
+				end();
+			}
+		});
 	}
 
 	/** Creates the note only when missing; returns true when it was created. */
@@ -136,8 +204,8 @@ export class VaultIO {
 	/** The one slot that says "a recording is open"; local to this device and vault, not synced. */
 	journal(): RecordingJournal {
 		return {
-			read: () => parseOpenRecording(this.app.loadLocalStorage(OPEN_RECORDING_KEY) as unknown),
-			write: (entry) => this.app.saveLocalStorage(OPEN_RECORDING_KEY, entry),
+			read: () => parseOpenRecording(this.local.read(OPEN_RECORDING_KEY)),
+			write: (entry) => this.local.write(OPEN_RECORDING_KEY, entry),
 		};
 	}
 
@@ -148,16 +216,16 @@ export class VaultIO {
 	 */
 	waitingStore(): WaitingStore {
 		return {
-			read: () => parseWaitingList(this.app.loadLocalStorage(WAITING_LECTURES_KEY) as unknown),
-			write: (list) => this.app.saveLocalStorage(WAITING_LECTURES_KEY, list.length > 0 ? list : null),
+			read: () => parseWaitingList(this.local.read(WAITING_LECTURES_KEY)),
+			write: (list) => this.local.write(WAITING_LECTURES_KEY, list.length > 0 ? list : null),
 		};
 	}
 
 	/** The whisper-server that runs for this vault: a crash leaves it behind, and the next start ends it. */
 	whisperRunning(): RunningServerStore {
 		return {
-			read: () => parseRunningServer(this.app.loadLocalStorage(WHISPER_RUNNING_KEY) as unknown),
-			write: (server) => this.app.saveLocalStorage(WHISPER_RUNNING_KEY, server),
+			read: () => parseRunningServer(this.local.read(WHISPER_RUNNING_KEY)),
+			write: (server) => this.local.write(WHISPER_RUNNING_KEY, server),
 		};
 	}
 
@@ -167,8 +235,8 @@ export class VaultIO {
 	 */
 	speeds(): { read(): Record<string, number>; write(speeds: Record<string, number>): void } {
 		return {
-			read: () => parseSpeeds(this.app.loadLocalStorage(SPEEDS_KEY) as unknown),
-			write: (speeds) => this.app.saveLocalStorage(SPEEDS_KEY, Object.keys(speeds).length > 0 ? speeds : null),
+			read: () => parseSpeeds(this.local.read(SPEEDS_KEY)),
+			write: (speeds) => this.local.write(SPEEDS_KEY, Object.keys(speeds).length > 0 ? speeds : null),
 		};
 	}
 
@@ -179,8 +247,8 @@ export class VaultIO {
 	 */
 	deadlineRecord(): DeadlineRecord {
 		return new DeadlineRecord({
-			read: () => this.app.loadLocalStorage(DEADLINES_OFFERED_KEY) as unknown,
-			write: (list) => this.app.saveLocalStorage(DEADLINES_OFFERED_KEY, list),
+			read: () => this.local.read(DEADLINES_OFFERED_KEY),
+			write: (list) => this.local.write(DEADLINES_OFFERED_KEY, list),
 		});
 	}
 

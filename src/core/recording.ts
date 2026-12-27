@@ -148,8 +148,6 @@ export interface OpenRecording {
 	 * not be started): after a crash the lecture goes on the waiting list and is finished by itself.
 	 */
 	heldForLater?: boolean;
-	/** The note itself says up to where it is written while it is recorded (`untilLine`; from 0.14.2 on). */
-	saysUntil?: boolean;
 	/**
 	 * The notes the student typed during this recording, in the order they were typed. Their words
 	 * are on no recording, so each is written here the moment it is typed, before the note is: after
@@ -185,7 +183,6 @@ export function parseOpenRecording(raw: unknown): OpenRecording | null {
 		transcribedSec: typeof r.transcribedSec === "number" && Number.isFinite(r.transcribedSec) && r.transcribedSec > 0 ? r.transcribedSec : 0,
 		...(typeof r.closingAt === "number" && Number.isFinite(r.closingAt) ? { closingAt: r.closingAt } : {}),
 		...(r.heldForLater === true ? { heldForLater: true } : {}),
-		...(r.saysUntil === true ? { saysUntil: true } : {}),
 		...(typed.length > 0 ? { typed } : {}),
 	};
 }
@@ -211,6 +208,8 @@ export interface RecoveryIO {
 	/** The note's section body; null when the note (or the section) is missing. */
 	readSection(target: { path: string; parentHeading?: string }, heading: string): Promise<string | null>;
 	writeSection(target: { path: string; parentHeading?: string }, heading: string, body: string): Promise<void>;
+	/** Whether the note is there, also when it has no such section (or nothing at all) any more. */
+	noteExists?(path: string): boolean;
 	/** Removes an audio file that holds nothing. */
 	removeFile(path: string): Promise<void>;
 	/**
@@ -240,25 +239,44 @@ export interface RecoveryResult {
 	typedLost?: TypedNote[];
 }
 
-/** Also with stars: a plugin that tidies notes writes `_so_` as `*so*`. */
-const RECORDING_PLACEHOLDER = /^([_*])(?:Recording|Transcribing)[^_*]*\1$/;
+/**
+ * What a transcript ends with while it is written, and nothing else in italics: a line of the student's
+ * may begin with the same word. Also with stars, as a plugin that tidies notes writes `_so_`.
+ */
+const RECORDING_PLACEHOLDER = /^([_*])(?:Recording|Transcribing)(?:…|\.\.\.)(?: \(written up to ([\d:]+)\))?\1\s*/;
 
 /**
- * The last line of a transcript that is still being written. The note is on the disk at once, but local storage, where
- * the journal is, up to a minute later: after a crash or a quick end of Obsidian the journal can be older than the note,
- * and what was written since would be transcribed, and stand in the note, a second time.
+ * The last line of a transcript that is still being written. The note says itself how far it goes, and
+ * that counts after a crash: the journal can be older than the note, or newer (another computer's
+ * version of the note came back).
  */
 export function untilLine(sec: number, live: boolean): string {
 	return `_${live ? "Recording" : "Transcribing"}… (written up to ${formatTimestamp(sec)})_`;
 }
 
-/** Up to where the note says it is written; null when no line says it. */
+/** The file that a line shows, and nothing else, whatever folder or width its link has. */
+function embeddedFile(line: string): string | null {
+	const link = /^!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]$/.exec(line.trim())?.[1];
+	return link?.trim().split("/").pop() ?? null;
+}
+
+/** Up to where the note says that it is written; null when no line says it. */
 function saidUntil(lines: readonly string[]): number | null {
 	for (const line of [...lines].reverse()) {
-		const time = RECORDING_PLACEHOLDER.test(line.trim()) ? /written up to ([\d:]+)/.exec(line)?.[1] : undefined;
-		if (time) return parseTimestamp(time);
+		const until = parseTimestamp(RECORDING_PLACEHOLDER.exec(line.trim())?.[2] ?? "");
+		if (until !== null) return until;
 	}
 	return null;
+}
+
+/**
+ * The same without such a line (the student deleted it), from what stands below the recording's embed:
+ * what the journal says, or the last thing written when that is later. A paragraph may stand there
+ * twice then, but nothing is missing.
+ */
+function writtenUpTo(part: readonly string[], journalSec: number): number {
+	const heard = parseTranscript(part.join("\n")).filter((p) => p.mark === undefined);
+	return Math.max(journalSec, ...heard.map((p) => (p.gap && Number.isFinite(p.gap.end) ? p.gap.end : p.start)));
 }
 
 /**
@@ -286,7 +304,8 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 		result.audioBytes = size ?? 0;
 		if (entry.audioPath && size === 0) await io.removeFile(entry.audioPath).catch(() => undefined);
 
-		const section = await io.readSection(target, SECTION_TRANSCRIPT);
+		// A note without the section, or one that a write that was cut off has emptied, gets it again: the audio is there.
+		const section = (await io.readSection(target, SECTION_TRANSCRIPT)) ?? (result.audioKept && io.noteExists?.(entry.notePath) ? "" : null);
 		if (section === null) {
 			if (entry.typed?.length) result.typedLost = entry.typed;
 			return result;
@@ -294,10 +313,24 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 		result.noteFound = true;
 		const name = entry.audioPath.split("/").pop() ?? entry.audioPath;
 		const embed = `![[${name}]]`;
-		let lines = section.split("\n").filter((l) => !RECORDING_PLACEHOLDER.test(l.trim()));
+		const written = section.split("\n");
+		const embedAt = name ? written.findIndex((l) => embeddedFile(l) === name) : -1;
+		// This recording's part: up to the next one, which another computer may have added since. A note that
+		// lost the embed lost what stood below it: an older version of the note came back.
+		const next = embedAt < 0 ? -1 : written.findIndex((l, i) => i > embedAt && embeddedFile(l) !== null);
+		const end = next < 0 ? written.length : next;
+		// Without the line that says that it is being written; what the student typed behind it stays.
+		const withoutPlaceholder = (from: string[]): string[] => from.flatMap((l) => (RECORDING_PLACEHOLDER.test(l.trim()) ? [l.trim().replace(RECORDING_PLACEHOLDER, "")].filter(Boolean) : [l]));
+		const head = withoutPlaceholder(written.slice(0, embedAt < 0 ? end : embedAt));
+		const part = embedAt < 0 ? [] : withoutPlaceholder(written.slice(embedAt, end));
+		// Another recording that was cut off, too: a second one was begun right after this one, and only this one was
+		// remembered. Its end is on its own file.
+		const later = written.slice(end).flatMap((l) => {
+			if (!RECORDING_PLACEHOLDER.test(l.trim())) return [l];
+			return [...withoutPlaceholder([l]).flatMap((own) => [own, ""]), gapLine({ start: saidUntil([l]) ?? 0, end: Infinity })];
+		});
 		// A note the student typed is not transcript: "with the transcript written so far" is said of what was heard.
-		result.hasTranscript = parseTranscript(lines.join("\n")).some((p) => !p.gap && p.mark !== "note");
-		const embedAt = name ? lines.findIndex((l) => l.trim() === embed) : -1;
+		result.hasTranscript = parseTranscript([...head, ...part, ...later].join("\n")).some((p) => !p.gap && p.mark !== "note");
 		/**
 		 * Typed notes the journal holds and the note does not (typed after the note was last written,
 		 * or the write failed) go at the end of what is written, in front of the "not transcribed"
@@ -305,9 +338,8 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 		 * because an earlier recording in the same note can hold the same words at the same time.
 		 */
 		const putBackTyped = (): void => {
-			const from = name ? lines.findIndex((l) => l.trim() === embed) : -1;
 			const have = new Map<string, number>();
-			for (const l of lines.slice(Math.max(0, from))) {
+			for (const l of part.length > 0 ? part : head) {
 				const t = l.trim();
 				if (typedNoteOfLine(t)) have.set(t, (have.get(t) ?? 0) + 1);
 			}
@@ -318,34 +350,28 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 					have.set(line, left - 1);
 					continue;
 				}
-				lines.push("", line);
+				part.push("", line);
 				result.typedRestored = (result.typedRestored ?? 0) + 1;
 			}
 		};
 		if (result.audioKept) {
+			const from = saidUntil(written.slice(Math.max(0, embedAt), end)) ?? (embedAt < 0 ? 0 : writtenUpTo(part, entry.transcribedSec));
 			if (embedAt < 0) {
-				lines.push("", embed);
+				part.push("", embed);
 				result.embedAdded = true;
 			}
 			putBackTyped();
 			// Everything after the last written transcript is on the recording but not in the note.
-			const at = embedAt < 0 ? lines.length : embedAt;
-			const tail = lines.slice(at);
-			const openGap = tail.some((l) => gapOfLine(l)?.end === Infinity);
-			const until = saidUntil(section.split("\n"));
-			const unfinished = section.split("\n").some((l) => RECORDING_PLACEHOLDER.test(l.trim()));
-			// Without that line the end was written too: Obsidian closed between the note and the journal.
-			const whole = entry.saysUntil === true && !unfinished && parseTranscript(tail.join("\n")).some((p) => p.mark === undefined);
-			if (!openGap && !whole) {
-				lines.push("", gapLine({ start: Math.max(entry.transcribedSec, until ?? 0), end: Infinity }));
+			if (!part.some((l) => gapOfLine(l)?.end === Infinity)) {
+				part.push("", gapLine({ start: from, end: Infinity }));
 				result.gapAdded = true;
 			}
-		} else if (embedAt >= 0) {
+		} else {
 			// The embed of a file that holds nothing (or is gone) would only show a broken player.
-			lines = lines.filter((_, i) => i !== embedAt);
+			if (embedAt >= 0) part.shift();
 			putBackTyped();
-		} else putBackTyped();
-		const body = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+		}
+		const body = [...head, ...part, ...(later.length > 0 ? ["", ...later] : [])].join("\n").replace(/\n{3,}/g, "\n\n").trim();
 		if (body !== section.trim()) await io.writeSection(target, SECTION_TRANSCRIPT, body || "_Nothing was transcribed._");
 		return result;
 	} finally {

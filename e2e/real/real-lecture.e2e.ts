@@ -167,6 +167,17 @@ async function openAgain(): Promise<void> {
 /** How many lectures are on the waiting list. */
 const waiting = (): Promise<number> => browser.executeObsidian(({ app }) => ((app.loadLocalStorage("lecture-companion-waiting-lectures") as unknown[] | null) ?? []).length);
 
+/** The copies of notes that were being written when the window ended: each is used or thrown away at the next start. */
+const copies = async (): Promise<string[]> =>
+	await browser.executeObsidian(async ({ app }) => (await app.vault.adapter.list(`${app.vault.configDir}/plugins/lecture-companion`)).files.filter((f) => f.includes("unfinished-note-")));
+
+/** A note that Obsidian was still writing has its text again. (Seen on Windows: the window had ended in that moment, and the note was empty.) */
+async function noteIsWhole(): Promise<void> {
+	await browser.waitUntil(async () => (await lectureNote()).text.includes("## My notes") && (await copies()).length === 0, { timeout: 20_000, timeoutMsg: "the note is not whole" }).catch(async (err: Error) => {
+		throw new Error(`${err.message}: ${JSON.stringify(await copies())} ${await known()}`);
+	});
+}
+
 /** What the plugin knows of the recording after a start: the journal, the waiting list, the notices, and how long the window is there. */
 const known = async (): Promise<string> => {
 	const stored = await browser.executeObsidian(({ app }) => ({
@@ -311,6 +322,7 @@ describe("a real lecture", function () {
 		expect(await gone(pid, 30)).toBe(true);
 		await openAgain();
 		console.debug(`at the next start: ${await known()}`);
+		await noteIsWhole();
 		nothingTwice((await lectureNote()).text);
 		await browser.waitUntil(async () => (await lectureNote()).text.length > 0 && (await said()).length > 0, { timeout: 60_000, timeoutMsg: "nothing was said of the recording" }).catch(async (err: Error) => {
 			throw new Error(`${err.message}: ${await known()}`);
@@ -341,6 +353,7 @@ describe("a real lecture", function () {
 		expect(await gone(main, 10)).toBe(true);
 		console.debug(`Whisper after the crash: ${runs(pid) ? "still there" : "gone"}`);
 		await openAgain();
+		await noteIsWhole();
 		nothingTwice((await lectureNote()).text);
 		expect(await gone(pid, 60)).toBe(true);
 		await finishedFromAudio("crash");
