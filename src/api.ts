@@ -6,7 +6,7 @@
 
 import { type App, normalizePath, TFile } from "obsidian";
 import type { ActivityFeed, LcActivity } from "./core/lc-activity";
-import { oneLineSummary, safeFileName, sectionBody, SECTION_SUMMARY, SECTION_TRANSCRIPT } from "./core/notes";
+import { oneLineSummary, safeFileName, sectionBody, SECTION_SUMMARY, SECTION_TRANSCRIPT, plainLines } from "./core/notes";
 import { parseTranscript } from "./core/transcript";
 import { sendWav } from "./speech";
 import type LectureCompanionPlugin from "./main";
@@ -156,7 +156,7 @@ export function createApi(plugin: LectureCompanionPlugin, index: LectureIndex, p
 		async transcript(path: string) {
 			const file = plugin.app.vault.getAbstractFileByPath(normalizePath(path));
 			if (!(file instanceof TFile)) throw new Error(`Note not found: ${path}`);
-			const md = await plugin.vault.cached(file);
+			const md = plainLines(await plugin.app.vault.cachedRead(file));
 			return parseTranscript(sectionBody(md, SECTION_TRANSCRIPT) ?? "")
 				.filter((p) => !p.mark && !p.gap && p.text.trim())
 				.map((p) => ({ start: p.start, text: p.text }));

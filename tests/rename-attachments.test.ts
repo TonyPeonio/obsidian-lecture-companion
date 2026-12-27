@@ -106,7 +106,12 @@ class Vault {
 				fileManager: { processFrontMatter: async () => undefined },
 				workspace: { getLeavesOfType: () => [] },
 			},
-			vault: { file: (p: string) => (this.files.get(p) instanceof TFile ? this.files.get(p) : null), coursesInFolder: () => [] },
+			vault: {
+				file: (p: string) => (this.files.get(p) instanceof TFile ? this.files.get(p) : null),
+				coursesInFolder: () => [],
+				cached: (f: TFile) => fake.app.vault.cachedRead(f),
+				process: (f: TFile, change: (md: string) => string) => fake.app.vault.process(f, change),
+			},
 			backupNotes: async (paths: string[], reason: string) => {
 				this.log.push(`backup ${reason}`);
 				this.backups.push({ paths: [...new Set(paths)].sort(), reason });
