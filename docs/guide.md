@@ -34,7 +34,7 @@ to set it up, [Installing](install.md).
 - **Slides from Canvas.** One command fetches today's new PDF/PPTX files from every active
   course, saves them next to the note, embeds them, and extracts their text so the summary
   can use it.
-- **One note per lecture.** `Courses/<course>/<date>.md` with Slides, Summary, Transcript and
+- **One note per lecture.** `Courses/<course>/<date>.md` (you may give it a title of its own later) with Slides, Summary, Transcript and
   My notes sections; the course note `Courses/<course>/<course>.md`, in the same folder, lists them under *Lectures* with a
   heading per date, each link followed by a one-sentence summary of that day, and keeps a
   *TODO* list. Or keep everything under date headings inside one note per course. For lectures
@@ -260,6 +260,9 @@ Click the microphone in the ribbon or run **Lecture Companion: Open panel**.
    deck clearly wins; it still appears when the match is unclear. **Always take the best match**
    (setting *Always*) never asks and attaches the top-ranked deck even when the ranking is close,
    which is handy when splitting an old note into many lectures. *Off* never matches.
+   - When no file fits the lecture, none is ticked: its slides may not be on the site yet. Press *Skip* and
+     choose them later. The first time, every file of the course is read, which can take some minutes; the
+     message counts them.
    - **Choose slides for this lecture note** re-runs the picker on any lecture note and
      replaces its Slides section (then run *Summarize this lecture note*).
    - **Pull today's course slides** / the **download** button fetch files changed in the
@@ -391,7 +394,8 @@ it. When an audio file appears, the plugin asks. It never transcribes one by its
   asked about again at every start. **Look at the recording inbox** in the command palette lists
   everything that is there, those files included, and offers each again.
 - **At start-up** the recordings already in the inbox are not asked about one by one: one notice
-  says how many are waiting, with *Look* and *Not now*.
+  says how many are waiting, with *Look* and *Not now*. When one of several is done, the same notice
+  asks about the others.
 - **Long recordings.** Like every audio file, a recording is decoded whole in memory before it
   is transcribed: about 230 MB per hour as 16 kHz samples (0.7 GB for three hours), plus the file
   itself and what Chromium needs while it decodes. On a computer with little free memory, cut a
@@ -429,8 +433,8 @@ preview on demand.
 
 **Import all notes in this folder as lectures** does the same for every note in the active
 note's folder: one course, dates from the file names (`2026-11-05`, `11-05-2026`, `Nov 5 2026`
-all work; a number over 12 is always the day, and with Obsidian in a language that writes the day first
-`05.10.2026` is the 5th of October; otherwise the date the note gives itself in its `date` property, its first
+all work; a number over 12 is the day, or in a short date such as `25-09-15` the year, and with Obsidian in a
+language that writes the day first `05.10.2026` is the 5th of October; otherwise the date the note gives itself in its `date` property, its first
 line or a heading at its top, or the day the file was created or last changed, whichever is earlier; the
 dialog says when several notes get the same day, because they become one lecture), slide matching set to automatic. Notes that are
 already lectures are skipped, so it is safe to run twice.
@@ -481,7 +485,7 @@ inside the meeting folder counts as a meeting series. The import dialogs (*paste
 | Try a sample lecture | Writes a sample lecture note (no setup needed) |
 | Suggest an improvement | Opens a new issue on GitHub; you write and post it |
 | Report a problem | A report you review, then copy or open as a GitHub issue |
-| Transcribe audio from a link (URL) | Downloads a direct link to an audio/video file and transcribes it |
+| Transcribe audio from a link (URL) | Downloads a direct link to an audio/video file and transcribes it. For a page that only plays the video (YouTube, Vimeo, a Panopto or Zoom viewer) it asks for the transcript or captions |
 | Translate the transcript of this note | Adds `## Transcript (<language>)` with the same timestamps |
 | Open the backups folder | Shows the copies made before moves and renames |
 | Summarize this lecture note | Re-runs the summary on the open note (Transcript, or My notes when there is no transcript, plus Slides) |
@@ -791,7 +795,9 @@ lecture** under Settings → Summaries.
 The answers are written by a model from the transcript. Read them before you learn them.
 
 Formulas are written between `$` signs, which Obsidian shows as formulas; the file for Anki has them
-in the form Anki shows (`\( … \)`).
+in the form Anki shows (`\( … \)`). Up to 0.13.6 the file had the `$` signs too. Anki knows a card by its question,
+so after an update to 0.14.0 the cards with a formula in the question come in once more beside the old ones.
+Delete the old ones, which still show the `$` signs: search in Anki for `tag:lecture-companion $`.
 
 ## Notes typed while recording
 
@@ -979,7 +985,7 @@ everything, as it did.
   `Machine Learning = Prof. Nguyen, Kullback-Leibler`; a line without `=` applies to every course.
 - **Class reminders** — *Weekly class schedule* takes one class per line, `Course = days
   start-end`: `Machine Learning = Mon Wed Fri 10:00-10:50`, `Algorithms = TTh 2pm-3:15pm`
-  (`MWF`, `TR`, `Tue/Thu` work too). *Use the course calendar* adds timed events of 20 minutes to
+  (`MWF`, `TR`, `Tue/Thu` work too). Below the box each class stands as it was understood. *Use the course calendar* adds timed events of 20 minutes to
   4 hours from your courses' Canvas calendars (many courses do not put class meetings there).
   The prompt shows a couple of minutes before the start (*Ask this many minutes before*), once per
   class, and not while something is recording.

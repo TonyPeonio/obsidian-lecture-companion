@@ -146,7 +146,9 @@ export function recordingTime(fileName: string, mtime: number, now: Date = new D
 	// A date without a time. `detectDate` also reads "Mark 12" as 12 March, so a month must stand
 	// as a word of its own, and a date written in digits must have a four-digit year.
 	const trusted = NUMERIC_DATE.test(name) || (!SHORT_YEAR_DATE.test(name) && MONTH_WORD.test(name));
-	const iso = trusted ? detectDate(name, now) : null;
+	// "05.10.2026" may be either day: the one on which the file was written, if it is one of the two.
+	const read = trusted ? [detectDate(name, now), detectDate(name, now, true)] : [];
+	const iso = read.find((day) => day === toISODate(modified)) ?? read[0] ?? null;
 	if (iso) {
 		const [y, m, d] = iso.split("-").map(Number);
 		const day = localDate(y ?? 0, m ?? 0, d ?? 0);

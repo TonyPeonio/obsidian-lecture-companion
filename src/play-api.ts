@@ -6,7 +6,7 @@ import { normalizePath, TFile, type App } from "obsidian";
 import { sectionBody, SECTION_TRANSCRIPT } from "./core/notes";
 import { audioLinkOfFrontmatter, choosePart, recordingParts } from "./core/play-target";
 
-const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|3gp)$/i;
+const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|m4v|mov|mkv|3gp)$/i;
 /** How long `startPlayback` waits for the recording to load, and for `play()` to start. */
 export const PLAY_WAIT_MS = 5000;
 

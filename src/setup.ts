@@ -14,7 +14,7 @@ import { hostOf } from "./core/whisper/speech-api";
 import { fasterModel, keepsUp, offeredModel, processorOf } from "./core/whisper/speed";
 import { HostedSetupModal } from "./hosted-setup";
 import { hasOllama, SETUP_STEPS, type SetupState, type SetupStep } from "./core/local-setup";
-import { downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
+import { commandHere, downloadWhisperModel, installWhisperWindows, machineRecommendation, setUpHere, testWhisper, whisperProblem } from "./whisper-setup";
 import { LcNotice as Notice } from "./report-modal";
 import { currentLocale, languageName, reasonOf, t } from "./i18n";
 import type LectureCompanionPlugin from "./main";
@@ -287,6 +287,7 @@ export class SetupModal extends Modal {
 		if (found && !problem) return this.set("whisper", "ok", t("setup.whisperFound", { path: found }));
 		const hint = installHint(process.platform, process.arch, t);
 		const { hw } = await machineRecommendation();
+		const needsBrew = hint.command !== undefined && (await commandHere(hint.command)).needsBrew;
 		const actions: { label: string; cta?: boolean; run: () => unknown }[] = [];
 		const fix = problem?.fix;
 		if (fix) actions.push({ label: fix.label, cta: true, run: () => {
@@ -299,15 +300,18 @@ export class SetupModal extends Modal {
 				if (await installWhisperWindows(this.plugin, nvidia ? "cuda" : "cpu")) this.watchWhisper();
 			} });
 		} else if (hint.command) {
-			const command = hint.command;
-			actions.push({ label: hint.commandLabel ? t("setup.copyCommand") : t("setup.copyBrew").replace("brew install whisper-cpp", command), cta: true, run: async () => {
+			const shown = hint.command;
+			actions.push({ label: hint.commandLabel ? t("setup.copyCommand") : t("setup.copyBrew").replace("brew install whisper-cpp", shown), cta: true, run: async () => {
+				// Asked again: Homebrew was perhaps installed since the row was drawn.
+				const { command, needsBrew } = await commandHere(shown);
+				if (needsBrew) window.open("https://brew.sh");
 				await navigator.clipboard.writeText(command);
 				new Notice(t("setup.copied", { command: hint.commandLabel ?? `“${command}”` }));
 				this.watchWhisper();
 			} });
 		}
 		actions.push({ label: t("setup.guide"), run: () => window.open(hint.guideUrl) }, { label: t("setup.detect"), run: () => this.checkWhisper() });
-		this.set("whisper", "missing", problem ? problem.text : `${t("setup.whisperMissing")} ${hint.text}`, actions);
+		this.set("whisper", "missing", problem ? problem.text : `${t("setup.whisperMissing")} ${needsBrew ? `${t("setup.needBrew")} ` : ""}${hint.text}`, actions);
 	}
 
 	private async checkModel(): Promise<void> {

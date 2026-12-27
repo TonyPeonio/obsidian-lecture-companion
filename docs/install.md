@@ -76,8 +76,9 @@ At the end it transcribes a few seconds as a test. The checklist then says wheth
 with speech on your computer, and offers a smaller one if it does not, or a larger one if there
 is room for it.
 
-When speech works and the chat model is still on its way, a notice says that you can record now. A
-model download that was interrupted goes on where it stopped when you start it again.
+When speech works and the chat model is still on its way, a notice says that you can record now. When
+the connection is lost for a moment, the download of the Whisper model goes on by itself where it was;
+one that you stopped, or that Obsidian was closed on, starts from the beginning.
 
 You can close the checklist meanwhile. A lecture you record before everything is ready is transcribed
 and summarized afterwards, by itself. The rest of this page is the same thing step by step.

@@ -23,12 +23,12 @@ export function toDollars(text: string): string {
 	);
 }
 
-/** `$x$` and `$$x$$` as Anki reads them. An amount of money ("$5 and $10") is no formula. */
+/** `$x$` and `$$x$$` as Anki reads them. An amount of money ("$5 and $10") is no formula, and neither is a column in R ("cars$mpg"; "CO$_2$" is one). */
 export function toAnkiMath(text: string): string {
 	if (!text.includes("$")) return text;
 	return outsideCode(text, (part) =>
 		part
 			.replace(/\$\$([^$]+?)\$\$/g, (_all, formula: string) => `\\[${formula}\\]`)
-			.replace(/(^|[^\\$])\$([^\s$](?:[^$\n]*?[^\s$\\])?)\$(?![\d$])/g, (_all, before: string, formula: string) => `${before}\\(${formula}\\)`),
+			.replace(/(^|[^\\$\w)\]]|[\w)\]](?=\$[\\^_{(]))\$([^\s$](?:[^$\n]*?[^\s$\\])?)\$(?![\d$])/g, (_all, before: string, formula: string) => `${before}\\(${formula}\\)`),
 	);
 }

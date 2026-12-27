@@ -90,14 +90,15 @@ export async function testWhisper(plugin: LectureCompanionPlugin): Promise<numbe
 }
 
 /**
- * On a Mac without Homebrew: where its program will be, else "". With the whole path the command works
- * in the Terminal window Homebrew was just installed from, whose PATH does not have it yet.
+ * The install command as it works on this computer. On a Mac it has the whole path of Homebrew's program,
+ * also once that is there: the Terminal window Homebrew was just installed from does not have it on its
+ * PATH yet. `needsBrew`: a Mac without Homebrew.
  */
-export async function missingBrew(): Promise<string> {
-	if (process.platform !== "darwin") return "";
+export async function commandHere(command: string): Promise<{ command: string; needsBrew: boolean }> {
+	if (process.platform !== "darwin") return { command, needsBrew: false };
 	const places = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
-	for (const place of places) if (await nodeLocateDeps().exists(place)) return "";
-	return places[process.arch === "arm64" ? 0 : 1] ?? "";
+	for (const place of places) if (await nodeLocateDeps().exists(place)) return { command: command.replace("brew", place), needsBrew: false };
+	return { command: command.replace("brew", places[process.arch === "arm64" ? 0 : 1] ?? "brew"), needsBrew: true };
 }
 
 /** Speech goes to a service or to a server of the student's own: nothing is set up for it here. */
@@ -138,15 +139,14 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 			}
 			const hint = installHint(process.platform, process.arch, t);
 			if (!hint.command) return hint.text;
-			const brew = await missingBrew();
-			if (brew) window.open("https://brew.sh");
-			const command = brew ? hint.command.replace("brew", brew) : hint.command;
+			const { command, needsBrew } = await commandHere(hint.command);
+			if (needsBrew) window.open("https://brew.sh");
 			const copied = await navigator.clipboard.writeText(command).then(
 				() => true,
 				() => false,
 			);
 			const next = t(copied ? "setup.doPaste" : "setup.doRun", { command: copied ? (hint.commandLabel ?? command) : command });
-			return brew ? `${t("setup.needBrew")} ${next}` : next;
+			return needsBrew ? `${t("setup.needBrew")} ${next}` : next;
 		},
 		getChatServer: async () => {
 			if (await hasOllama(nodeLocateDeps())) return t("setup.doStartOllama");
@@ -178,7 +178,8 @@ export function makeLocalSetup(plugin: LectureCompanionPlugin): LocalSetup {
 		partReady: () => {
 			plugin.servicesChanged();
 		},
-		speechReady: () => void new Notice(t("notice.setupSpeechFirst"), 15_000),
+		// Nothing is on its way while Ollama is still for the student to install or start.
+		speechReady: () => void new Notice(t(plugin.localSetup.state("chat").kind === "yours" ? "notice.setupSpeech" : "notice.setupSpeechFirst"), 15_000),
 		ended: ({ speech, chat }) => {
 			const sec = elsewhere() ? undefined : plugin.whisperSpeeds[s.whisperModel];
 			const slow = speech && sec !== undefined && !keepsUp(sec) && fasterModel(s.whisperModel) !== null;
@@ -216,7 +217,7 @@ export async function setUpHere(plugin: LectureCompanionPlugin): Promise<boolean
 		if (process.platform === "win32") lines.push(t("setup.planWindows", { file: t(usesNvidia(hw.gpu) ? "setup.buildFileGpu" : "setup.buildFileCpu") }));
 		else if (process.platform === "linux" && hint.command) lines.push(t("setup.planLinux", { text: hint.text }));
 		else lines.push(hint.command ? t("setup.planCommand", { command: hint.command }) : t("setup.planManual"));
-		if (await missingBrew()) lines.push(t("setup.needBrew"));
+		if (hint.command && (await commandHere(hint.command)).needsBrew) lines.push(t("setup.needBrew"));
 	}
 	const entry = findModel(whisperModel);
 	if (!elsewhere && entry && !(await has(whisperModel))) lines.push(t("setup.planModel", { model: entry.id, size: formatBytes(entry.bytes) }));

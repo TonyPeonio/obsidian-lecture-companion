@@ -16,7 +16,7 @@ import { lectureCount } from "./core/waiting";
 import { LMS_LABELS, parseLms } from "./core/lms";
 import { usesNvidia } from "./core/hardware";
 import { cpuCount, defaultThreads, detectGpu, nodeDownloadDeps, nodeLocateDeps } from "./node/deps";
-import { downloadWhisperModel, installWhisperWindows, machineRecommendation, whisperProblem } from "./whisper-setup";
+import { commandHere, downloadWhisperModel, installWhisperWindows, machineRecommendation, whisperProblem } from "./whisper-setup";
 import { HostedSetupModal } from "./hosted-setup";
 import { toISODate } from "./core/notes";
 import { dateLocale, reasonOf, t, type MessageKey } from "./i18n";
@@ -537,9 +537,10 @@ export class LectureCompanionSettingTab extends PluginSettingTab {
 						}
 						st.addButton((b) => b.setButtonText(t("setup.guide")).onClick(() => window.open(hint.guideUrl)));
 						if (hint.command && process.platform !== "win32") {
-							const command = hint.command;
+							const shown = hint.command;
 							st.addButton((b) =>
-								b.setButtonText(hint.commandLabel ? t("setup.copyCommand") : t("setup.copyBrew").replace("brew install whisper-cpp", command)).onClick(async () => {
+								b.setButtonText(hint.commandLabel ? t("setup.copyCommand") : t("setup.copyBrew").replace("brew install whisper-cpp", shown)).onClick(async () => {
+									const { command } = await commandHere(shown);
 									await navigator.clipboard.writeText(command);
 									new Notice(`${t("setup.copied", { command: hint.commandLabel ?? `“${command}”` })}${hint.commandNote ? ` (${hint.commandNote})` : ""}`);
 								}),

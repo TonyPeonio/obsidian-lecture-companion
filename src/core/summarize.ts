@@ -4,7 +4,7 @@ import { citeFromTranscript } from "./cite";
 import { lectureLanguage } from "./language";
 import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
-import { closeFence, formatTimestamp, sectionBody } from "./notes";
+import { closeFence, formatTimestamp, headingsBelow, sectionBody } from "./notes";
 import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, partTargetChars, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withListMarks, withThousands, type TranscriptPart } from "./sectioned";
 import { hasButtonMarks, hasQuestions, hasTypedNotes, typedNoteOfLine } from "./transcript";
 
@@ -617,10 +617,11 @@ export async function summarizeLectureDetailed(
 			onDelta: stream ? onDelta : undefined,
 			onCutOff: () => (cutOff = true),
 		});
-		return closeFence(tidyAnswer(text).trim());
+		// The fence around the whole answer comes off first: with it, the last fence would look like a block that is left open.
+		return closeFence(stripOuterFence(tidyAnswer(text).trim()));
 	};
 	const endMissing = (what: string): string => `${what} was cut off by the chat server before it was complete, most often because the context window is too small (${cfg.numCtx} tokens are asked for); its end is missing.`;
-	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${text}\n\n${leftOutNote(omissions)}` : text);
+	const withNote = (text: string, omissions: string[]): string => (text && omissions.length > 0 ? `${headingsBelow(text, 2)}\n\n${leftOutNote(omissions)}` : text);
 	const plan = planSummary(input, cfg.numCtx);
 	if (plan.mode === "single") {
 		const messages = buildSummaryMessages(input, cfg.numCtx);
@@ -647,13 +648,17 @@ export async function summarizeLectureDetailed(
 		const short = (text: string): boolean => (part.fromSec === null ? !text : notesLackCitations(judgeNotes(text)));
 		onProgress?.(progress);
 		let notes = await ask(buildPartMessages(input, part, i, count));
+		/** The answer that is kept was cut off. */
+		let cut = cutOff;
 		/** Why the second request gave no answer, when it failed. */
 		let failed = "";
 		if (short(notes)) {
 			askedAgain.push(i + 1);
 			onProgress?.({ ...progress, again: true, empty: !notes });
 			try {
-				notes = betterNotes(notes, await ask(buildPartRetryMessages(input, part, i, count, notes, cfg.numCtx)));
+				const kept = betterNotes(notes, await ask(buildPartRetryMessages(input, part, i, count, notes, cfg.numCtx)));
+				if (kept !== notes) cut = cutOff;
+				notes = kept;
 			} catch (err) {
 				// Stop ends the summary here. Any other failure of the second request must not cost the
 				// first answer, which is in hand: it is kept, and the summary says what happened.
@@ -661,7 +666,7 @@ export async function summarizeLectureDetailed(
 				failed = err instanceof Error ? err.message : String(err);
 			}
 		}
-		if (notes && cutOff) omissions.push(endMissing(`The answer about ${partHeading(i, count, part)}`));
+		if (notes && cut) omissions.push(endMissing(`The answer about ${partHeading(i, count, part)}`));
 		if (!notes) {
 			omissions.push(`The model returned no notes for ${partHeading(i, count, part)}, so that stretch is missing from the summary.`);
 		} else if (short(notes)) {
@@ -684,6 +689,7 @@ export async function summarizeLectureDetailed(
 	const last = plan.parts[count - 1];
 	onProgress?.({ step: "merge", part: count, parts: count, fromSec: plan.parts[0]?.fromSec ?? null, toSec: last?.toSec ?? null });
 	const written = await chat(buildMergeMessages(input, plan.parts, view), true);
+	if (cutOff) omissions.push(endMissing("The last answer (the one-sentence summary and what is asked for with it)"));
 	return { text: withNote(assembleSummary(written, body, kind), omissions), calls, parts: count, omissions, partNotes, askedAgain };
 }
 
@@ -711,7 +717,8 @@ export async function summarizeLecture(
 export function stripThinkTags(text: string): string {
 	return text
 		.replace(/<think>[\s\S]*?<\/think>\s*/g, "")
-		.replace(/^[\s\S]*<\/think>\s*/, "")
+		// Not a `</think>` between backticks: that is the lecture speaking about it.
+		.replace(/^[\s\S]*(?:(?<!`)<\/think>|<\/think>(?!`))\s*/, "")
 		.replace(/^\s*<think>[\s\S]*$/, "");
 }
 

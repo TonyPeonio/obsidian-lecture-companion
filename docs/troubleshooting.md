@@ -32,4 +32,4 @@
 | Pull finds nothing although slides were posted | The file was uploaded on another day than you pulled for. Raise *Look back (days)* under Settings → Slides, or use *Pull course slides for a date…*. |
 | Summary says the transcript is empty | The Transcript section holds only placeholders or an audio embed. Record first; a very short test recording with no speech produces no transcript. |
 | Canvas **Test** says *rejected the access token (401)* | The token was pasted incompletely or has expired. Generate a new one in Canvas and paste it again. |
-| Canvas **Test** says *not found (404)* | The Canvas URL is wrong. It must be the address you log in at, e.g. `https://school.instructure.com`, with no path after it. |
+| Canvas **Test** says *not found (404)* | The Canvas URL is wrong. It must be the address you log in at, e.g. `https://school.instructure.com`. You can copy it from the browser on any page of Canvas: what stands behind the school's address is left out. |

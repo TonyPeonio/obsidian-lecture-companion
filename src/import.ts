@@ -129,7 +129,7 @@ async function importNotes(plugin: LectureCompanionPlugin, opts: ImportOptions):
 	// the one that is there, perhaps corrected by hand, stays.
 	else if (opts.summarize && (created || !(await holds(plugin, target, SECTION_TRANSCRIPT)) || !(await holds(plugin, target, SECTION_SUMMARY)))) {
 		try {
-			await plugin.session.summarize(target, { course, date: opts.date });
+			await plugin.session.summarize(target, { course, date: opts.date }, false);
 			summarized = true;
 		} catch (err) {
 			// Cancelled, or it gave way to a recording: the notes are imported all the same. And any other

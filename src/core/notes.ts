@@ -81,12 +81,19 @@ export function isLectureNote(markdown: string): boolean {
 	return !!(findSection(lines, SECTION_TRANSCRIPT) && findSection(lines, SECTION_SUMMARY) && findSection(lines, SECTION_MY_NOTES));
 }
 
+/** Two digits that can be the year of a student's note. */
+const recentYear = (yy: string, now: Date): boolean => yy.length === 2 && 2000 + +yy >= now.getFullYear() - 5 && 2000 + +yy <= now.getFullYear() + 1;
+
 /** Whether numeric dates in these names have the day first: told by a name in which only one order is a date, else `otherwise`. */
-export function dayComesFirst(names: readonly string[], otherwise: boolean): boolean {
+export function dayComesFirst(names: readonly string[], otherwise: boolean, now: Date = new Date()): boolean {
+	// "25-09-15": a first number over 12 is the year when it can be one and the last number cannot.
+	const recent = (yy: string): boolean => recentYear(yy, now);
 	for (const name of names) {
-		const m = NUMERIC_DATE.exec(name);
-		if (m && +(m[1] ?? 0) > 12 && +(m[2] ?? 0) <= 12) return true;
-		if (m && +(m[2] ?? 0) > 12 && +(m[1] ?? 0) <= 12) return false;
+		const [, a = "", b = "", c = ""] = NUMERIC_DATE.exec(name) ?? [];
+		if (+a > 12 && +b <= 12) {
+			if (c.length > 2 || !recent(a)) return true;
+			if (!recent(c)) return false;
+		} else if (+b > 12 && +a <= 12) return false;
 	}
 	return otherwise;
 }
@@ -98,9 +105,10 @@ export function detectDate(text: string, now: Date = new Date(), dayFirst = fals
 	const iso = /(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)/.exec(text);
 	if (iso && valid(+iso[1], +iso[2], +iso[3])) return `${iso[1]}-${iso[2]}-${iso[3]}`;
 	const num = NUMERIC_DATE.exec(text);
-	if (num) {
-		const y = num[3].length === 2 ? 2000 + +num[3] : +num[3];
-		const [m, d] = dayComesFirst([num[0]], dayFirst) ? [+num[2], +num[1]] : [+num[1], +num[2]];
+	// "Theorem 13.2.10": neither end can be the year, so it is no date.
+	if (num && !(+num[1] > 12 && num[3].length === 2 && !recentYear(num[1], now) && !recentYear(num[3], now))) {
+		const year = (s: string): number => (s.length === 2 ? 2000 + +s : +s);
+		const [y, m, d] = dayComesFirst([num[0]], dayFirst, now) ? [year(num[3]), +num[2], +num[1]] : +num[1] > 12 && num[3].length === 2 ? [year(num[1]), +num[2], +num[3]] : [year(num[3]), +num[1], +num[2]];
 		if (valid(y, m, d)) return `${y}-${pad(m)}-${pad(d)}`;
 	}
 	const months = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
@@ -310,14 +318,17 @@ const FENCE_LINE = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})
 /** Which lines are part of a fenced block, by the rule of `codeRanges`, and the line of a fence that never closes (it is no block). */
 function fences(lines: readonly string[]): { code: boolean[]; open: number | null } {
 	const code = lines.map(() => false);
-	let open: { marks: string; at: number } | null = null;
+	let open: { marks: string; at: number; quoted: boolean } | null = null;
 	for (const [i, line] of lines.entries()) {
+		const quoted = /^[ \t]*>/.test(line);
+		// A block in a quote ends with the quote (slide text in its callout), closed or not.
+		if (open?.quoted && !quoted) open = null;
 		const m = FENCE_LINE.exec(line);
 		if (!m) continue;
 		const marks = m[1] ?? "";
 		const rest = m[2] ?? "";
 		if (!open) {
-			if (!(marks[0] === "`" && rest.includes("`"))) open = { marks, at: i };
+			if (!(marks[0] === "`" && rest.includes("`"))) open = { marks, at: i, quoted };
 		} else if (marks[0] === open.marks[0] && marks.length >= open.marks.length && rest.trim() === "") {
 			code.fill(true, open.at, i + 1);
 			open = null;

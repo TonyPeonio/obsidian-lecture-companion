@@ -11,7 +11,7 @@ import { VIDEO_PROPERTY, videoAt, videoUrl } from "./core/video-link";
 import type LectureCompanionPlugin from "./main";
 import { PLAY_WAIT_MS, playTarget, startOrPutAway } from "./play-api";
 
-const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|3gp)$/i;
+const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|m4v|mov|mkv|3gp)$/i;
 
 export class TimestampLinks {
 	private player?: { wrap: HTMLElement; audio: HTMLAudioElement; label: HTMLElement };

@@ -2123,6 +2123,10 @@ export default class LectureCompanionPlugin extends Plugin {
 	}
 
 	openSetup(): void {
+		if (!this.settings.setupShown) {
+			this.settings.setupShown = true;
+			void this.saveSettings();
+		}
 		new SetupModal(this.app, this).open();
 	}
 
@@ -2686,7 +2690,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			new Notice(t("import.noText"));
 			return;
 		}
-		const entries = splitEntries(text);
+		const entries = splitEntries(text, undefined, dayFirst());
 		const datedEntries = entries.filter((e) => e.date && !e.inherited).length;
 		if (opts.forceSplit || datedEntries >= 2) {
 			const choice = await new SplitModal(this.app, this, opts.sourceName, entries, { course: opts.course }).ask();
@@ -2898,11 +2902,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		}
 		await workspace.revealLeaf(leaf);
 		const view = leaf.view instanceof LectureView ? leaf.view : null;
-		if (!this.settings.setupShown) {
-			this.settings.setupShown = true;
-			await this.saveSettings();
-			this.openSetup();
-		}
+		if (!this.settings.setupShown) this.openSetup();
 		if (view && focusRecord) view.containerEl.querySelector<HTMLInputElement>(".lc-course")?.focus();
 		return view;
 	}

@@ -7,7 +7,8 @@ interface LectureCompanionApi {
   version: 1;
   /** Course and meeting-series names (Canvas courses under their vault names, typed courses, folders). */
   courses(): string[];
-  /** Per-lecture notes `<folder>/<course>/YYYY-MM-DD.md`, oldest first. `sentence` is the
+  /** Per-lecture notes `<folder>/<course>/YYYY-MM-DD.md`, and those the student gave another name
+   *  (their `date` property says the day), oldest first. `sentence` is the
    *  one-line summary from the Summary section (null until summarized, or while the index is
    *  still reading the note right after startup). */
   lectures(course?: string): { path: string; course: string; date: string; kind: "lecture" | "meeting"; sentence: string | null }[];

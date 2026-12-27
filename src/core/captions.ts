@@ -150,9 +150,11 @@ function namedSpeakers(cues: Cue[]): Cue[] {
 		const who = name.exec(c.text)?.[1];
 		if (who) counts.set(who, (counts.get(who) ?? 0) + 1);
 	}
-	// One name, and lines without any: it tells that person from the one who has none, and stays in the text.
-	const named = [...counts.values()].filter((n) => n >= 3).length;
-	if (named === 1 && cues.some((c) => !c.speaker && c.text && !SOUND.test(c.text) && !name.test(c.text))) return cues;
+	// One name, and most lines without any: it tells that person from the one who has none, and stays in
+	// the text. Zoom names every line: there the few without a name are one the pattern does not know.
+	const named = [...counts.values()].filter((n) => n >= 3);
+	const said = cues.filter((c) => c.text && !SOUND.test(c.text));
+	if (named.length === 1 && (named[0] ?? 0) * 2 <= said.length && said.some((c) => !c.speaker && !name.test(c.text))) return cues;
 	return cues.map((c) => {
 		const who = c.speaker ? undefined : name.exec(c.text)?.[1];
 		return who && (counts.get(who) ?? 0) >= 3 ? { ...c, speaker: who, text: c.text.slice(who.length + 2) } : c;
@@ -178,7 +180,10 @@ export function parseCaptions(text: string, strict = false): ParsedCaptions | nu
 		cues = pastedLines(lines);
 		const first = lines.findIndex((l) => /^\s*[[(]?(?:\d{1,2}:)?\d{1,3}:\d{2}[\])]?(?:\s|$)/.test(l) || NAMED_TIME.test(l.trim()));
 		const ordered = cues.every((c, i) => i === 0 || c.start >= (cues[i - 1]?.start ?? 0));
-		if (strict && (cues.length < 5 || !ordered || first > 5)) return null;
+		// "Lunch   12:30" is a line of a timetable: only a time with words counts, and a name only when it speaks twice.
+		const names = cues.map((c) => c.speaker);
+		const spoken = cues.filter((c) => c.text && (!c.speaker || names.indexOf(c.speaker) !== names.lastIndexOf(c.speaker)));
+		if (strict && (spoken.length < 5 || !ordered || first > 5)) return null;
 	}
 	cues = namedSpeakers(withoutRollingLines(cues)).filter((c) => c.text && !SOUND.test(c.text));
 	if (cues.length === 0) return null;

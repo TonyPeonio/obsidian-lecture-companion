@@ -1143,7 +1143,7 @@ export class LectureSession {
 		const section = async (heading: string): Promise<string> => cleanTranscript((await this.plugin.vault.readSection(target, heading)) ?? "", false).trim();
 		let summary = await section(SECTION_SUMMARY);
 		if (!summary) {
-			summary = await this.summarize(target);
+			summary = await this.summarize(target, undefined, false);
 			if (!summary) return 0;
 			// With the setting on, the summary has just made them.
 			const made = flashcardsOfNote(`## ${SECTION_FLASHCARDS}\n${await section(SECTION_FLASHCARDS)}`).length;
@@ -1193,7 +1193,8 @@ export class LectureSession {
 	}
 
 	/** Summarizes the current session's transcript (or the target note's sections) into the Summary section. */
-	async summarize(target: NoteTarget | undefined = this.target, meta?: { course: string; date: string }): Promise<string> {
+	// `offer` false: not where something else follows at once. The offer's button would be refused, and the offer comes only once.
+	async summarize(target: NoteTarget | undefined = this.target, meta?: { course: string; date: string }, offer = true): Promise<string> {
 		if (!target) throw new Error("No lecture note to summarize");
 		if (this.disposed) throw new Error("Lecture Companion was unloaded; no summary is started.");
 		// `stop()` calls this while "finishing"; only an active capture must be stopped first.
@@ -1233,7 +1234,7 @@ export class LectureSession {
 			if (leaving.aborted && !out.tooShort && this.plugin.settings.flashcards) await this.leaveSummary(target, meta, true);
 			this.status = "done";
 			this.emit();
-			if (out.text && !leaving.aborted) this.plugin.offerFlashcards(target, out.text);
+			if (offer && out.text && !leaving.aborted) this.plugin.offerFlashcards(target, out.text);
 			return out.text;
 		} catch (err) {
 			const aborted = err instanceof Error && err.name === "AbortError";
@@ -1417,7 +1418,7 @@ export class LectureSession {
 		const owedBefore = this.deadlinesOwed.get(owedKey);
 		if (deadlines && owedBefore !== undefined) summaryBefore = owedBefore;
 		await allowWrite();
-		if (background) await this.keepWordsUnderPlaceholder(target);
+		await this.keepWordsUnderPlaceholder(target);
 		const replaced = (await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "";
 		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text, "replace");
 		// From here until the deadlines are in the course note, this summary's bullets are owed: the
@@ -1470,10 +1471,10 @@ export class LectureSession {
 		return { text, tooShort: null };
 	}
 
-	/** What the student wrote below "The summary will be written …" while the lecture waited goes to My notes before the summary takes its place. */
+	/** What the student wrote beside "No summary yet" or "The summary will be written …" goes to My notes before the first summary takes its place. */
 	private async keepWordsUnderPlaceholder(target: NoteTarget): Promise<void> {
 		const lines = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").split("\n");
-		const own = lines.filter((l) => !isSummaryPlaceholder(l));
+		const own = lines.filter((l) => !isSummaryPlaceholder(l) && l.trim() !== "_No summary yet._");
 		const words = own.join("\n").trim();
 		if (own.length < lines.length && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
 	}

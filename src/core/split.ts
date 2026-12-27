@@ -1,7 +1,7 @@
 // Splits a running class note ("Lecture 1 - 8.24.26 … Lecture 2 - 8.26.26 … Meeting with
 // Caleb - 8.28.26 …") into one entry per header so each day becomes its own lecture note.
 
-import { detectDate, stripFrontmatter } from "./notes";
+import { dayComesFirst, detectDate, stripFrontmatter } from "./notes";
 
 export interface NoteEntry {
 	/** The header line, without markdown heading marks. */
@@ -55,8 +55,10 @@ export function dateOfNote(markdown: string, now: Date = new Date(), dayFirst = 
 	return null;
 }
 
-export function splitEntries(markdown: string, now: Date = new Date()): NoteEntry[] {
+export function splitEntries(markdown: string, now: Date = new Date(), dayFirst = false): NoteEntry[] {
 	const lines = markdown.replace(/^---\n[\s\S]*?\n---\n?/, "").split("\n");
+	// "05.10.2026" above "19.10.2026" is 5 October.
+	const dayIsFirst = dayComesFirst(lines.filter(isEntryHeader), dayFirst, now);
 	const entries: NoteEntry[] = [];
 	let current: NoteEntry | null = null;
 	let buffer: string[] = [];
@@ -77,7 +79,7 @@ export function splitEntries(markdown: string, now: Date = new Date()): NoteEntr
 		if (!inFence && isEntryHeader(line)) {
 			flush(i - 1);
 			const title = line.trim().replace(/^#{1,6}\s+/, "").replace(/[*_`]+/g, "").trim();
-			const own = detectDate(title, now);
+			const own = detectDate(title, now, dayIsFirst);
 			current = { title, date: own ?? lastDate, text: "", startLine: i, endLine: i, preamble: false, inherited: own === null && lastDate !== null };
 			if (own) lastDate = own;
 			continue;
