@@ -88,6 +88,29 @@ something a stand-in does not have, add it there in the way the real one behaves
 - A fixed bug gets a test that failed before the fix.
 - The tests in `e2e/` open windows of a real Obsidian; GitHub runs them for every push to `main`.
 
+### On GitHub
+
+Every push to `main` is checked there. Before a release all of these are green for the commit that is tagged
+(`gh run list --limit 10`):
+
+| Workflow | What a failure means |
+| --- | --- |
+| `ci.yml` | A unit test, a type or a rule of Obsidian's review is broken. The release would fail too |
+| `e2e.yml` | A real Obsidian (the newest, on Linux) does not do what a click should do |
+| `versions.yml` | The same with the oldest Obsidian the plugin supports, an old installation, Windows or macOS |
+| `review.yml` | The newest version of Obsidian's rules finds something. After a release it stands on the plugin's community page |
+
+These use real programs and run when something they depend on changes, or by hand (`gh workflow run real.yml`):
+
+| Workflow | What it does |
+| --- | --- |
+| `real.yml` | Records a lecture in Obsidian with whisper.cpp, summarizes and plays it; closes, reloads and kills Obsidian during a recording; turns PowerPoint slides into PDF with LibreOffice |
+| `setup.yml`, `summary.yml` | Installs whisper.cpp and Ollama on clean computers the way the setup does |
+| `accuracy.yml`, `language.yml`, `speech-language.yml`, `speed.yml` | Measurements, by hand only |
+
+No computer of GitHub has a microphone, PowerPoint or LM Studio. A recording from a real microphone, slides from
+a real PowerPoint and summaries from LM Studio have to be tried by a person.
+
 ## Beta versions (BRAT)
 
 Betas are GitHub pre-releases tagged like `0.3.1-beta.1`, built by the same workflow as releases.
