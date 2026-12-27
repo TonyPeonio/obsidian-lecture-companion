@@ -31,6 +31,8 @@ export interface WaitingEntry {
 	attempts: number;
 	/** When the lecture was put on the list (the clock); the oldest is done first. */
 	addedAt: number;
+	/** Its recording ended because Obsidian was closed or the plugin switched off, and the user was not told yet. */
+	cutOff?: boolean;
 }
 
 /** Where the list is kept. */
@@ -84,6 +86,7 @@ export function parseWaitingList(raw: unknown): WaitingEntry[] {
 			owed,
 			attempts: typeof r.attempts === "number" && Number.isFinite(r.attempts) && r.attempts > 0 ? Math.floor(r.attempts) : 0,
 			addedAt: typeof r.addedAt === "number" && Number.isFinite(r.addedAt) ? r.addedAt : 0,
+			...(r.cutOff === true ? { cutOff: true } : {}),
 		};
 		// The same lecture twice (two writers, or a file edited by hand) is one lecture.
 		const at = out.findIndex((e) => sameLecture(e, entry));
@@ -101,6 +104,7 @@ function mergeEntries(old: WaitingEntry, added: WaitingEntry): WaitingEntry {
 		owed: { transcript: old.owed.transcript || added.owed.transcript, slides: old.owed.slides || added.owed.slides, summary: old.owed.summary || added.owed.summary },
 		attempts: Math.min(old.attempts, added.attempts),
 		addedAt: Math.min(old.addedAt, added.addedAt),
+		...(old.cutOff || added.cutOff ? { cutOff: true } : {}),
 	};
 }
 

@@ -431,6 +431,14 @@ export class WaitingRunner {
 		else this.summaryInNote.delete(keyOf(entry));
 	}
 
+	/** The lectures whose recording ended with an unload. Once: the next start tells the user. */
+	takeCutOff(): WaitingEntry[] {
+		const list = this.list();
+		const cut = list.filter((e) => e.cutOff);
+		if (cut.length > 0) this.save(list.map((e) => (e.cutOff ? { ...e, cutOff: undefined } : e)));
+		return cut;
+	}
+
 	/**
 	 * No summary of this lecture is to be written by the list (it was on it only in case the session's
 	 * own was cut off). What else the lecture owes stays.

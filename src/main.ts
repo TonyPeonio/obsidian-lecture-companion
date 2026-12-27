@@ -2381,8 +2381,10 @@ export default class LectureCompanionPlugin extends Plugin {
 				this.waiting?.add({ path: e.notePath, ...(e.parentHeading ? { parentHeading: e.parentHeading } : {}), course: e.course, date: e.date, owed: { transcript: true, slides: true, summary: this.settings.summarizeOnStop } });
 			}
 			const battery = batteryRulesApply(batteryPolicy(this.settings), this.battery?.reading() ?? null);
-			const lecture = result ? lectureLabel({ path: result.entry.notePath, course: result.entry.course, date: result.entry.date }) : "";
-			const message = later ? t(battery ? "notice.recoveredBattery" : "notice.recovered", { lecture }) : result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, battery) : "";
+			const cutOff = (entry: { path: string; course: string; date: string }): string => t(battery ? "notice.recoveredBattery" : "notice.recovered", { lecture: lectureLabel(entry) });
+			// On Windows the window that closes is often still there long enough to save the recording itself.
+			if (!result && !force) for (const e of this.waiting?.takeCutOff() ?? []) if (e.owed.transcript) new Notice(cutOff(e), 20_000);
+			const message = result && later ? cutOff({ path: result.entry.notePath, course: result.entry.course, date: result.entry.date }) : result ? recoveryNotice(result, t("cmd.retranscribeMissing"), later, battery) : "";
 			if (message) new Notice(message, 20_000);
 		} catch (err) {
 			logError(`Looking for a recording that was cut off failed: ${(err as Error).message}`);

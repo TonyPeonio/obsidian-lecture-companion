@@ -750,7 +750,7 @@ describe("LectureSession: a note typed while recording", () => {
 		expect(session.marks).toEqual([{ at: 12, kind: "note", text: "this proof is on the exam" }]);
 		// Written for the note itself: nobody waits for the minute to pass.
 		await until(() => world.transcript().includes("✏"), "the typed note in the note");
-		expect(world.transcript()).toBe(`![[${world.audioName()}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** Part 2.\n\n**[0:12]** ✏ this proof is on the exam`);
+		expect(world.transcript()).toBe(`![[${world.audioName()}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** Part 2.\n\n**[0:12]** ✏ this proof is on the exam\n\n_Recording… (written up to 0:10)_`);
 		// And in the journal, in case the write of the note had not come through.
 		expect(world.journal.read()?.typed).toEqual([{ at: 12, text: "this proof is on the exam" }]);
 
@@ -872,7 +872,7 @@ describe("LectureSession: a note typed while recording", () => {
 		expect(session.note("this proof is on the exam")).toEqual({ at: 12, kind: "note", text: "this proof is on the exam" });
 		await until(() => world.transcript().includes("✏"), "the typed note in the note");
 		// In the note at once, between the lines for what is still to be transcribed.
-		expect(world.transcript().split("\n\n")).toEqual([`![[${world.audioName()}]]`, "**[0:00]** ⚠ Not transcribed (0:00–0:10)", "**[0:12]** ✏ this proof is on the exam"]);
+		expect(world.transcript().split("\n\n")).toEqual([`![[${world.audioName()}]]`, "**[0:00]** ⚠ Not transcribed (0:00–0:10)", "**[0:12]** ✏ this proof is on the exam", "_Recording… (written up to 0:10)_"]);
 		recorder.speak(18);
 		await idle(session);
 		expect(session.note("and this one too", 27)?.at).toBe(27);

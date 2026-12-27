@@ -665,7 +665,7 @@ describe("LectureSession: a recording survives", () => {
 		session = null;
 		const name = world.audioName();
 		expect(world.audio()).toEqual([1, 2, 3, 4, 5, 6]);
-		expect(world.transcript()).toBe(`![[${name}]]\n\n**[0:00]** Part 1.`);
+		expect(world.transcript()).toBe(`![[${name}]]\n\n**[0:00]** Part 1.\n\n_Recording… (written up to 0:05)_`);
 
 		// Obsidian starts again.
 		const result = await recoverInterrupted(world.journal, world.recoveryIO);
@@ -686,6 +686,51 @@ describe("LectureSession: a recording survives", () => {
 			transcribe: async () => ({ text: "Part 2.", segments: [{ start: 0, end: 2, text: "Part 2." }] }),
 		});
 		expect(applyGapFills(world.transcript(), fills.fills)).toBe(`![[${name}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** Part 2.`);
+	});
+
+	it("a journal that is older than the note: nothing that is in the note is transcribed a second time", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(world.plugin(), recorder);
+		await session.start("Bio", "2026-11-18");
+		// Chromium writes local storage up to a minute later than the plugin asks for it: this is what the crash leaves of it.
+		const onDisk = world.journal.read();
+		recorder.slice(1, 2, 3);
+		recorder.speak(5);
+		await idle(session);
+		recorder.speak(5);
+		await idle(session);
+		minutePasses();
+		await until(() => world.transcript().includes("Part 2."), "the minute's write");
+		const crashed = new World();
+		crashed.files = world.files;
+		crashed.notes = world.notes;
+		crashed.journal.write(onDisk);
+		expect(onDisk?.transcribedSec).toBe(0);
+		const name = world.audioName();
+		expect(await recoverInterrupted(crashed.journal, crashed.recoveryIO)).toMatchObject({ audioKept: true, hasTranscript: true, gapAdded: true });
+		expect(crashed.transcript()).toBe(`![[${name}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** Part 2.\n\n**[0:10]** ⚠ Not transcribed (0:10–end)`);
+	});
+
+	it("a window that closed after its last write of the note and before that of the journal: the note is whole", async () => {
+		const world = new World();
+		const recorder = new FakeRecorder();
+		const session = new LectureSession(world.plugin(), recorder);
+		const ok = world.whisper;
+		world.whisper = (n) => (n === 1 ? ok(n) : new Promise(() => undefined));
+		await session.start("Bio", "2026-11-18");
+		const onDisk = world.journal.read();
+		recorder.slice(1, 2, 3);
+		recorder.speak(5);
+		await idle(session);
+		recorder.speak(8);
+		await until(() => world.httpCalls.length === 2, "the second request");
+		await session.dispose();
+		const whole = `![[${world.audioName()}]]\n\n**[0:00]** Part 1.\n\n**[0:05]** ⚠ Not transcribed (0:05–0:13)`;
+		expect(world.transcript()).toBe(whole);
+		world.journal.write(onDisk);
+		expect(await recoverInterrupted(world.journal, world.recoveryIO)).toMatchObject({ audioKept: true, noteFound: true, gapAdded: false });
+		expect(world.transcript()).toBe(whole);
 	});
 
 	it("after a crash in the first minute the embed is put back if the note lost it", async () => {

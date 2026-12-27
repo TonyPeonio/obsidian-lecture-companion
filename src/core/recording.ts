@@ -4,7 +4,7 @@
 // that was cut off. Pure: the file, the journal and the note are injected.
 
 import { formatTimestamp, SECTION_TRANSCRIPT } from "./notes";
-import { cleanTypedNote, gapLine, gapOfLine, markLine, parseTranscript, typedNoteOfLine, type TypedNote } from "./transcript";
+import { cleanTypedNote, gapLine, gapOfLine, markLine, parseTimestamp, parseTranscript, typedNoteOfLine, type TypedNote } from "./transcript";
 
 /** The audio file on disk: bytes can only be added at its end. */
 export interface AudioSink {
@@ -148,6 +148,8 @@ export interface OpenRecording {
 	 * not be started): after a crash the lecture goes on the waiting list and is finished by itself.
 	 */
 	heldForLater?: boolean;
+	/** The note itself says up to where it is written while it is recorded (`untilLine`; from 0.14.2 on). */
+	saysUntil?: boolean;
 	/**
 	 * The notes the student typed during this recording, in the order they were typed. Their words
 	 * are on no recording, so each is written here the moment it is typed, before the note is: after
@@ -183,6 +185,7 @@ export function parseOpenRecording(raw: unknown): OpenRecording | null {
 		transcribedSec: typeof r.transcribedSec === "number" && Number.isFinite(r.transcribedSec) && r.transcribedSec > 0 ? r.transcribedSec : 0,
 		...(typeof r.closingAt === "number" && Number.isFinite(r.closingAt) ? { closingAt: r.closingAt } : {}),
 		...(r.heldForLater === true ? { heldForLater: true } : {}),
+		...(r.saysUntil === true ? { saysUntil: true } : {}),
 		...(typed.length > 0 ? { typed } : {}),
 	};
 }
@@ -238,6 +241,24 @@ export interface RecoveryResult {
 }
 
 const RECORDING_PLACEHOLDER = /^_(?:Recording|Transcribing)[^_]*_$/;
+
+/**
+ * The last line of a transcript that is still being written. The note is on the disk at once, but local storage, where
+ * the journal is, up to a minute later: after a crash or a quick end of Obsidian the journal can be older than the note,
+ * and what was written since would be transcribed, and stand in the note, a second time.
+ */
+export function untilLine(sec: number, live: boolean): string {
+	return `_${live ? "Recording" : "Transcribing"}… (written up to ${formatTimestamp(sec)})_`;
+}
+
+/** Up to where the note says it is written; null when no line says it. */
+function saidUntil(lines: readonly string[]): number | null {
+	for (const line of [...lines].reverse()) {
+		const time = /^_(?:Recording|Transcribing)… \(written up to ([\d:]+)\)_$/.exec(line.trim())?.[1];
+		if (time) return parseTimestamp(time);
+	}
+	return null;
+}
 
 /**
  * Finishes a recording that was cut off (Obsidian quit or crashed, the power went): the audio file
@@ -310,8 +331,11 @@ export async function recoverInterrupted(journal: RecordingJournal, io: Recovery
 			const at = embedAt < 0 ? lines.length : embedAt;
 			const tail = lines.slice(at);
 			const openGap = tail.some((l) => gapOfLine(l)?.end === Infinity);
-			if (!openGap) {
-				lines.push("", gapLine({ start: entry.transcribedSec, end: Infinity }));
+			const until = saidUntil(section.split("\n"));
+			// Without that line the end was written too: Obsidian closed between the note and the journal.
+			const whole = entry.saysUntil === true && until === null && parseTranscript(tail.join("\n")).some((p) => p.mark === undefined);
+			if (!openGap && !whole) {
+				lines.push("", gapLine({ start: Math.max(entry.transcribedSec, until ?? 0), end: Infinity }));
 				result.gapAdded = true;
 			}
 		} else if (embedAt >= 0) {

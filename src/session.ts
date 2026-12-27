@@ -9,7 +9,7 @@ import { extractReviewQuestions, generateFlashcards, SECTION_FLASHCARDS, withOwn
 import { extractTodos, headingsBelow, safeFileName, sectionBody, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
 import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
-import { AudioCopyWriter } from "./core/recording";
+import { AudioCopyWriter, untilLine } from "./core/recording";
 import { abortError } from "./core/abort";
 import { batteryPercent, batteryPolicy, batteryRulesApply, couldHoldTranscription, isSummaryPlaceholder, maySummarize, nextHold, summaryPlaceholder, type BatteryPolicy, type BatteryReading } from "./core/battery";
 import { lectureLabel, owesAnything, type Owed } from "./core/waiting";
@@ -1041,11 +1041,11 @@ export class LectureSession {
 		await this.plugin.vault.writeSection(this.target, SECTION_SUMMARY, summaryPlaceholder(policy, afterTranscript, batteryWaits), "replace");
 	}
 
-	/** The lecture goes on the list of lectures that are finished later. Synchronous: also called on unload. */
-	private putOnWaitingList(owed: Owed, announce: boolean): void {
+	/** The lecture goes on the list of lectures that are finished later. Synchronous: also called on unload (`cutOff`: the next start says so). */
+	private putOnWaitingList(owed: Owed, announce: boolean, cutOff = false): void {
 		const waiting = this.plugin.waiting;
 		if (!this.target || !waiting || !owesAnything(owed)) return;
-		waiting.add({ path: this.target.path, ...(this.target.parentHeading ? { parentHeading: this.target.parentHeading } : {}), course: this.course, date: this.date, owed });
+		waiting.add({ path: this.target.path, ...(this.target.parentHeading ? { parentHeading: this.target.parentHeading } : {}), course: this.course, date: this.date, owed, ...(cutOff ? { cutOff } : {}) });
 		if (announce) new Notice(this.waitingMessage(owed, batteryPolicy(this.plugin.settings)), 12_000);
 	}
 
@@ -1691,7 +1691,8 @@ export class LectureSession {
 		// was on hold from its first second and had not finished a chunk yet is known by the hold.
 		const owedOnUnload = (afterSaving = false): void => {
 			const held = this.heldAny || (afterSaving && this.pipeline?.held === true && this.gaps.length > 0);
-			if (recording && this.live && held) this.putOnWaitingList({ transcript: true, slides: true, summary: this.plugin.settings.summarizeOnStop }, false);
+			// Also with a complete transcript: the slides are not matched yet, and there is no summary.
+			if (recording && this.live && (held || (afterSaving && this.segments.length > 0))) this.putOnWaitingList({ transcript: held, slides: true, summary: this.plugin.settings.summarizeOnStop }, false, true);
 		};
 		owedOnUnload();
 		if (this.status === "recording" || this.status === "paused") {
@@ -1810,6 +1811,7 @@ export class LectureSession {
 			course: this.course,
 			date: this.date,
 			transcribedSec: this.pipeline?.progress.transcribedSec ?? 0,
+			saysUntil: true,
 			...(this.pipeline?.held ? { heldForLater: true } : {}),
 		});
 		this.journalOpen = true;
@@ -1830,6 +1832,7 @@ export class LectureSession {
 		if (this.audioPath) lines.push(`![[${this.audioPath.split("/").pop() ?? this.audioPath}]]`, "");
 		if (this.segments.length > 0 || this.marks.length > 0 || this.gaps.length > 0) {
 			lines.push(renderTranscript(this.segments, { marks: this.marks, gaps: this.gaps, markQuestions: this.plugin.settings.detectQuestions }));
+			if ((live || this.status === "transcribing") && this.journalOpen) lines.push("", untilLine(transcribedSec, live));
 		} else if (live && this.audioPath) lines.push("_Recording…_");
 		else if (this.status === "transcribing") lines.push("_Transcribing…_");
 		else if (!this.priorTranscript) lines.push("_Nothing was transcribed._");

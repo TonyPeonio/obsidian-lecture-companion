@@ -164,6 +164,9 @@ async function openAgain(): Promise<void> {
 	await browser.waitUntil(() => browser.executeObsidian(({ app }) => (app as unknown as WithPlugins).plugins.plugins["lecture-companion"] !== undefined), { timeout: 30_000 });
 }
 
+/** How many lectures are on the waiting list. */
+const waiting = (): Promise<number> => browser.executeObsidian(({ app }) => ((app.loadLocalStorage("lecture-companion-waiting-lectures") as unknown[] | null) ?? []).length);
+
 /** What the plugin knows of the recording after a start: the journal, the waiting list, the notices, and how long the window is there. */
 const known = async (): Promise<string> => {
 	const stored = await browser.executeObsidian(({ app }) => ({
@@ -174,10 +177,25 @@ const known = async (): Promise<string> => {
 	return `${JSON.stringify({ ...stored, session: await session(), notices: await said() })}\n${JSON.stringify(await notes())}`;
 };
 
+const inSeconds = (time: string): number => time.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+
+/** A stretch that is still to be written from the audio begins where the note ends: else it would stand there twice. */
+function nothingTwice(note: string): void {
+	const open = /\*\*\[[\d:]+\]\*\* ⚠ Not transcribed \(([\d:]+)–end\)/.exec(note);
+	if (!open) return;
+	const before = note.slice(0, open.index);
+	const written = [...before.matchAll(/^\*\*\[([\d:]+)\]\*\*/gm), ...before.matchAll(/–([\d:]+)\)/g)].map((m) => inSeconds(m[1] ?? "0"));
+	const said = [...before.matchAll(/^\*\*\[[\d:]+\]\*\* [^⚠✏⭐❓]/gm)].length;
+	if (Math.max(0, ...written) > inSeconds(open[1] ?? "0") || (said > 0 && open[1] === "0:00")) throw new Error(`a stretch would be written twice:\n${note}`);
+}
+
 /** The transcript of a recording that was cut off is written from its audio, by itself. */
 async function finishedFromAudio(what: string): Promise<void> {
 	await browser
-		.waitUntil(async () => /\*\*\[0:\d\d\]\*\* .*sort/i.test((await lectureNote().catch(() => ({ text: "" }))).text), { timeout: 240_000, interval: 2000, timeoutMsg: `the lecture was not finished after the ${what}` })
+		.waitUntil(async () => {
+			const { text } = await lectureNote().catch(() => ({ text: "" }));
+			return /\*\*\[0:\d\d\]\*\* .*sort/i.test(text) && !text.includes("⚠ Not transcribed") && (await waiting()) === 0;
+		}, { timeout: 240_000, interval: 2000, timeoutMsg: `the lecture was not finished after the ${what}` })
 		.catch(async (err: Error) => {
 			throw new Error(`${err.message}: ${await known()}`);
 		});
@@ -293,11 +311,13 @@ describe("a real lecture", function () {
 		expect(await gone(pid, 30)).toBe(true);
 		await openAgain();
 		console.debug(`at the next start: ${await known()}`);
+		nothingTwice((await lectureNote()).text);
 		await browser.waitUntil(async () => (await lectureNote()).text.length > 0 && (await said()).length > 0, { timeout: 60_000, timeoutMsg: "nothing was said of the recording" }).catch(async (err: Error) => {
 			throw new Error(`${err.message}: ${await known()}`);
 		});
 		console.debug(`after closing: ${await said()}\n${(await lectureNote()).text}`);
 		expect((await lectureNote()).text).toMatch(/!\[\[[^\]]+\.(?:webm|ogg)/);
+		await finishedFromAudio("end");
 	});
 
 	it("leaves no Whisper behind when the window is reloaded", async function () {
@@ -321,6 +341,7 @@ describe("a real lecture", function () {
 		expect(await gone(main, 10)).toBe(true);
 		console.debug(`Whisper after the crash: ${runs(pid) ? "still there" : "gone"}`);
 		await openAgain();
+		nothingTwice((await lectureNote()).text);
 		expect(await gone(pid, 60)).toBe(true);
 		await finishedFromAudio("crash");
 	});
