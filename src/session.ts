@@ -79,6 +79,8 @@ export interface MovedRecording {
 const AUDIO_CLOSE_TRIES = 10;
 /** Every summary has one of the two (see `writeSummary`). */
 const HEADING_OR_TIME = /^#{1,6} |\[\d{1,2}:\d{2}(?::\d{2})?\]/m;
+/** A line of a summary, whether or not its action item is ticked and its list is counted anew by now. */
+const asWritten = (line: string): string => line.trim().replace(/\[[xX]\]/, "[ ]").replace(/^\d+/, "1");
 const AUDIO_CLOSE_PAUSE_MS = 250;
 
 /** A file the user picked. `again`: the note has this recording already, at `path`; its transcript is written anew. */
@@ -193,7 +195,7 @@ export class LectureSession {
 	 */
 	readonly cardsMade = new Set<string>();
 	saveCardsMade = (): void => undefined;
-	/** The last line of each lecture's summary as the plugin wrote it (a key and a line end before it): what stands below it is the student's. Kept over a restart by main.ts. */
+	/** The last line of each lecture's summary as the plugin wrote it (before it a key, and which of the lines that begin like it is meant): what stands below it is the student's. Kept over a restart by main.ts. */
 	readonly summaryEnds = new Set<string>();
 	saveSummaryEnds = (): void => undefined;
 	/** The writes of the note that typed notes asked for, one after the other; never rejects. */
@@ -386,14 +388,14 @@ export class LectureSession {
 			moved.set(`${movedTo(path)}${rest}`, before);
 		}
 		this.deadlinesOwed = moved;
-		for (const keys of [this.noSummaryYet, this.cardsMade, this.summaryEnds]) {
-			const now = [...keys].map((key) => key.replace(/^[^\n]*/, (path) => movedTo(path)));
+		for (const [keys, save] of [[this.noSummaryYet, this.saveNoSummaryYet], [this.cardsMade, this.saveCardsMade], [this.summaryEnds, this.saveSummaryEnds]] as const) {
+			const before = [...keys];
+			// Said for every file in a folder that is renamed, and most are no lecture.
+			if (!before.some((key) => key.startsWith(oldPath))) continue;
 			keys.clear();
-			for (const key of now) keys.add(key);
+			for (const key of before) keys.add(key.replace(/^[^\n]*/, (path) => movedTo(path)));
+			save();
 		}
-		this.saveNoSummaryYet();
-		this.saveCardsMade();
-		this.saveSummaryEnds();
 	}
 
 	/**
@@ -1495,10 +1497,10 @@ export class LectureSession {
 		const owedBefore = this.deadlinesOwed.get(owedKey);
 		if (deadlines && owedBefore !== undefined) summaryBefore = owedBefore;
 		await allowWrite();
-		await this.keepWordsUnderPlaceholder(target);
-		const replaced = (await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "";
+		const replaced = await this.keepWordsUnderPlaceholder(target);
 		// The cards in the note answer the summary that goes now. (0.13.6 and earlier wrote its questions beside "Summary" in a date section.)
-		this.rememberCards(target, extractReviewQuestions(replaced || `### Questions to review\n${(await this.plugin.vault.readSection(target, "Questions to review")) ?? ""}`));
+		const before = replaced || !target.parentHeading ? replaced : `### Questions to review\n${(await this.plugin.vault.readSection(target, "### Questions to review")) ?? ""}`;
+		this.rememberCards(target, extractReviewQuestions(before));
 		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text, "replace");
 		this.setNoSummary(target, false);
 		this.rememberEnd(target, text);
@@ -1573,7 +1575,10 @@ export class LectureSession {
 	private rememberEnd(target: NoteTarget, summary: string): void {
 		const key = `${target.path}\n${target.parentHeading ?? ""}\n`;
 		for (const known of [...this.summaryEnds]) if (known.startsWith(key)) this.summaryEnds.delete(known);
-		this.summaryEnds.add(key + (summary.trim().split("\n").pop() ?? "").trim());
+		const lines = summary.trim().split("\n").map(asWritten);
+		const last = lines[lines.length - 1] ?? "";
+		// With the number of lines above it that begin alike ("```", "- None.").
+		this.summaryEnds.add(`${key}${lines.filter((l) => l.startsWith(last)).length - 1}\n${last}`);
 		for (const oldest of [...this.summaryEnds].slice(0, -400)) this.summaryEnds.delete(oldest);
 		this.saveSummaryEnds();
 	}
@@ -1581,18 +1586,20 @@ export class LectureSession {
 	/**
 	 * What the student wrote beside "No summary yet" or "The summary will be written …", or in its place, goes to My
 	 * notes before the first summary takes it, and so does what they wrote below a summary before the next one does.
+	 * Answers the plugin's own summary, without the student's words.
 	 */
-	private async keepWordsUnderPlaceholder(target: NoteTarget): Promise<void> {
+	private async keepWordsUnderPlaceholder(target: NoteTarget): Promise<string> {
 		const lines = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").split("\n");
 		const key = `${target.path}\n${target.parentHeading ?? ""}\n`;
-		const end = [...this.summaryEnds].find((known) => known.startsWith(key))?.slice(key.length);
-		// An action item may be ticked by now.
-		const open = (line: string): string => line.trim().replace(/\[[xX]\]/, "[ ]");
-		const at = end ? lines.map(open).lastIndexOf(open(end)) : -1;
+		const [above, last] = [...this.summaryEnds].find((known) => known.startsWith(key))?.slice(key.length).split("\n") ?? [];
+		// The line can be longer by now (an answer behind the question, "✅ 2026-03-05"), and a copy of it can stand below.
+		const alike = last ? lines.flatMap((l, i) => (asWritten(l).startsWith(last) ? [i] : [])) : [];
+		const at = alike[Number(above)] ?? alike[alike.length - 1] ?? -1;
 		if (at >= 0) {
 			const below = lines.slice(at + 1).join("\n").trim();
-			if (below) await this.plugin.vault.writeSection(target, "My notes", below, "append");
-			return;
+			// With its marks: words of the student's below the summary can have a heading "### My notes" of their own.
+			if (below) await this.plugin.vault.writeSection(target, "## My notes", below, "append");
+			return lines.slice(0, at + 1).join("\n");
 		}
 		const own = lines.filter((l) => !isSummaryPlaceholder(l) && !/^_(?:No summary yet|The model returned an empty summary)\._$/.test(l.trim()));
 		const words = own.join("\n").trim();
@@ -1600,7 +1607,8 @@ export class LectureSession {
 		// With this heading it is the plugin's own, written on another computer and brought here by a sync.
 		const none = this.noSummaryYet.has(`${target.path}\n${target.parentHeading ?? ""}`) && !/^#{3,6} In one sentence\s*$/im.test(words);
 		const typed = own.length < lines.length || none || !HEADING_OR_TIME.test(words);
-		if (typed && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
+		if (typed && words) await this.plugin.vault.writeSection(target, "## My notes", words, "append");
+		return typed ? "" : words;
 	}
 
 	/** Whether a file is being transcribed that can be stopped. */

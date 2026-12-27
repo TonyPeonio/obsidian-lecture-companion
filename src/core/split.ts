@@ -58,7 +58,8 @@ export function dateOfNote(markdown: string, now: Date = new Date(), dayFirst = 
 	return null;
 }
 
-export function splitEntries(markdown: string, now: Date = new Date(), dayFirst = false): NoteEntry[] {
+/** `plan`: a day without a year is read next to the one above it, so that the coming lectures of the semester are of this semester. */
+export function splitEntries(markdown: string, now: Date = new Date(), dayFirst = false, plan = true): NoteEntry[] {
 	const lines = markdown.replace(/^---\n[\s\S]*?\n---\n?/, "").split("\n");
 	// "05.10.2026" above "19.10.2026" is 5 October.
 	const dayIsFirst = dayComesFirst(lines.filter((line) => isEntryHeader(line, dayFirst)), dayFirst, now);
@@ -67,6 +68,7 @@ export function splitEntries(markdown: string, now: Date = new Date(), dayFirst 
 	let buffer: string[] = [];
 	let inFence = false;
 	let lastDate: string | null = null;
+	let near = "";
 	const flush = (endLine: number): void => {
 		const text = buffer.join("\n").trim();
 		if (current) {
@@ -82,15 +84,19 @@ export function splitEntries(markdown: string, now: Date = new Date(), dayFirst 
 		if (!inFence && isEntryHeader(line, dayFirst)) {
 			flush(i - 1);
 			const title = line.trim().replace(/^#{1,6}\s+/, "").replace(/[*_`]+/g, "").trim();
-			const own = detectDate(title, now, dayIsFirst, lastDate ?? "");
+			const own = detectDate(title, now, dayIsFirst, plan ? near : "");
 			current = { title, date: own ?? lastDate, text: "", startLine: i, endLine: i, preamble: false, inherited: own === null && lastDate !== null };
 			if (own) lastDate = own;
+			// Not the day of last year's exam: the lectures below it are of this semester.
+			if (own && Math.abs(new Date(`${own}T00:00`).getTime() - now.getTime()) < 183 * 86_400_000) near = own;
 			continue;
 		}
 		if (!current) current = { title: "(before the first entry)", date: null, text: "", startLine: 0, endLine: 0, preamble: true, inherited: false };
 		buffer.push(line);
 	}
 	flush(lines.length - 1);
+	// Nobody has notes on next year's lectures: in September, "Jan 12" below last year's "Dec 8" is of last January.
+	if (plan && entries.some((e) => e.text.length > 200 && (e.date ?? "") > `${now.getFullYear() + 1}`)) return splitEntries(markdown, now, dayFirst, false);
 	return entries;
 }
 

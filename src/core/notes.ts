@@ -118,9 +118,10 @@ export function detectDate(text: string, now: Date = new Date(), dayFirst = fals
 	const iso = /(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)/.exec(text);
 	if (iso && valid(+iso[1], +iso[2], +iso[3])) return `${iso[1]}-${iso[2]}-${iso[3]}`;
 	// "2026-9-5", "2026.9.9"; "Unity 2022.3.10f1" is a version
-	const [, isoYear = "", , isoMonth = "", isoDate = ""] = /(?<!\d)(\d{4})([-_./])(\d{1,2})\2(\d{1,2})(?!\d|[abfp]\d)/.exec(text) ?? [];
-	// Not "MATH 2040-1-3", "Room 1010-2-3".
-	if (Math.abs(+isoYear - now.getFullYear()) <= 12 && valid(+isoYear, +isoMonth, +isoDate)) return isoDay(+isoYear, +isoMonth, +isoDate);
+	const [, isoYear = "", mark, isoMonth = "", isoDate = ""] = /(?<!\d)(\d{4})([-_./])(\d{1,2})\2(\d{1,2})(?!\d|[abfp]\d)/.exec(text) ?? [];
+	// Not "MATH 2030-1-3", "Room 1010-2-3"; and "IntelliJ 2024.1.2" is a version.
+	const age = now.getFullYear() - +isoYear;
+	if (age >= -1 && age <= (mark === "." ? 1 : 5) && valid(+isoYear, +isoMonth, +isoDate)) return isoDay(+isoYear, +isoMonth, +isoDate);
 	const num = NUMERIC_DATE.exec(text);
 	// "Theorem 13.2.10": neither end can be the year, so it is no date.
 	if (num && !(+num[1] > 12 && num[3].length === 2 && !recentYear(num[1], now) && !recentYear(num[3], now))) {
@@ -176,7 +177,8 @@ function yearOf(month: number, day: number, now: Date, near: string): number {
 	const away = (year: number): number => Math.abs(on(year) - new Date(`${near}T00:00`).getTime());
 	const thisYear = now.getFullYear();
 	const year = on(thisYear) > addDays(now, 30).getTime() ? thisYear - 1 : thisYear;
-	return near && away(year + 1) < away(year) ? year + 1 : year;
+	// Not over a pause of half a year: "Mar 26" below "Oct 2" is of last spring.
+	return near && away(year + 1) < Math.min(away(year), 125 * 86_400_000) ? year + 1 : year;
 }
 
 /** "Nov 5 2026", "5 November 2026", "5. Oktober", "5 de octubre de 2026", "5-Nov-2026". */
@@ -534,7 +536,7 @@ const listMark = (line: string): string => (/^\s*(?:\d+[.)]|[-*+](?:\s+\[[ xX]\]
 
 /**
  * A date section without such a summary: from "In one sentence" right behind "Summary" to the first heading that is no part of it.
- * The day ended there, so what was typed below its last list (another kind of line, or anything after an empty line) goes to My notes.
+ * The day ended there, so what was typed below its last list (another kind of line, one without a time, or anything after an empty line) goes to My notes.
  */
 function withoutOldSummary(section: string): string {
 	const lines = section.split("\n");
@@ -544,9 +546,10 @@ function withoutOldSummary(section: string): string {
 	if (to === from) return section;
 	const first = lines.findIndex((l, i) => i > last && l.trim());
 	const mark = listMark(lines[first] ?? "");
+	const timed = (l: string): boolean => /\[\d{1,2}:\d{2}(?::\d{2})?\]/.test(l);
 	// A model that leaves a line empty between its points does so from the first one on.
 	const loose = mark && !lines[first + 1]?.trim();
-	const own = lines.findIndex((l, i) => i > first && i < to && l.trim() && ((mark && listMark(l) !== mark) || (!loose && !lines[i - 1]?.trim())));
+	const own = lines.findIndex((l, i) => i > first && i < to && l.trim() && ((mark && (listMark(l) !== mark || (timed(lines[first] ?? "") && !timed(l)))) || (!loose && !lines[i - 1]?.trim())));
 	const rest = [...lines.slice(0, from), ...lines.slice(to)].join("\n");
 	return own < 0 ? rest : upsertSection(rest, `### ${SECTION_MY_NOTES}`, lines.slice(own, to).join("\n"), "append");
 }

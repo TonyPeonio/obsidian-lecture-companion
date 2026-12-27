@@ -54,7 +54,9 @@ export function cardText(text: string): string {
 		.replace(/\*\*|__|`/g, "")
 		.replace(/:{2,}/g, ":")
 		.replace(/\s+/g, " ")
-		.trim();
+		.trim()
+		// "Explain this term:" would make "…:::…", which is another separator.
+		.replace(/\s*:$/, "");
 }
 
 function systemPrompt(): string {

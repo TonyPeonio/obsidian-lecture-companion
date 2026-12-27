@@ -64,4 +64,9 @@ describe("words typed below the old summary", () => {
 	it("nothing typed: no My notes", async () => {
 		for (const [, last] of LASTS) expect(await run(old(last).trimEnd(), "")).not.toMatch(/My notes|OLD/);
 	});
+	it.each([["bullets", "- OLD a [1:10]?\n- OLD b [2:31]?", "- MY QUESTION?\n"], ["numbers", "1. OLD a [1:10]?\n2. OLD b [2:31]?", "3. MY QUESTION?\n"], ["tasks", "- [ ] OLD a [1:10]\n- [ ] OLD b [2:31]", "- [ ] MY QUESTION\n"]])("a point of one's own that goes on with the last list, and has no time: %s", async (_kind, points, typed) => {
+		const md = await run(old(`### Questions to review\n${points}`), typed);
+		expect(md.split("MY QUESTION")).toHaveLength(2);
+		expect(md).not.toContain("OLD");
+	});
 });

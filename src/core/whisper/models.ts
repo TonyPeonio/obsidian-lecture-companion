@@ -66,6 +66,8 @@ export interface DownloadDeps {
 	wait(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
+/** The disk is full, or takes no more from this account (a quota has no name in Node: "Unknown system error -122 …, write"; the network says "write ECONNRESET"). */
+const NO_ROOM = /ENOSPC|, write$/;
 /** Pauses between the attempts of a download that was cut off; after one that got further they begin again. */
 const RETRY_AFTER_MS = [1000, 3000, 10_000, 20_000, 30_000];
 
@@ -134,7 +136,7 @@ async function resumeModel(modelsDir: string, entry: ModelEntry, dest: string, d
 		return dest;
 	} catch (err) {
 		// The disk is full, and the other download takes the room that is needed here.
-		if (/ENOSPC/.test(String(err)) && !signal?.aborted && (await clearOthers())) return fetchModel(entry, part, dest, deps, onProgress, signal);
+		if (NO_ROOM.test(String(err)) && !signal?.aborted && (await clearOthers())) return fetchModel(entry, part, dest, deps, onProgress, signal);
 		// The end of what a crash left can be damaged: once more, from the beginning.
 		if (begun > 0 && begun <= entry.bytes && err instanceof ModelDownloadError && !signal?.aborted) return fetchModel(entry, part, dest, deps, onProgress, signal);
 		throw err;
@@ -154,7 +156,7 @@ async function fetchModel(entry: ModelEntry, part: string, dest: string, deps: D
 				if (got > before) failed = 0;
 				const pause = RETRY_AFTER_MS[failed];
 				// Nothing came at all: no network, or a server that refuses. A full disk does not get better either.
-				const noRoom = /ENOSPC|EACCES|EPERM/.test(String(err));
+				const noRoom = NO_ROOM.test(String(err)) || /EACCES|EPERM/.test(String(err));
 				lost = !noRoom && !signal?.aborted;
 				if (got === 0 || pause === undefined || signal?.aborted || noRoom) throw err;
 				await deps.wait(pause, signal);
