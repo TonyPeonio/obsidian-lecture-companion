@@ -3,9 +3,9 @@
 Thank you for helping. Three things help most:
 
 - **Tell what went wrong.** [Open an issue](https://github.com/TonyPeonio/obsidian-lecture-companion/issues)
-  with what you did, what happened and what you expected. The command **Report a problem** writes the versions
-  and the last errors into the form for you, without keys, course names or anything from your notes. You see all
-  of it before it is sent.
+  with what you did, what happened and what you expected. The command **Report a problem** writes the versions,
+  the settings and the last log lines into the form for you, without your keys and folder paths. A log line can
+  name a course or a note, so read it before you send it.
 - **Correct a translation.** The texts are in `src/i18n-de.ts`, `i18n-es.ts`, `i18n-fr.ts`, `i18n-pt-br.ts` and
   `i18n-zh.ts`, one line each. If you would rather not use Git, write the better wording into an issue.
 - **Say how it works on your computer.** Real microphones, PowerPoint and LM Studio cannot be tested
