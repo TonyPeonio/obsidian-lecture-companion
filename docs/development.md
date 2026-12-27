@@ -59,6 +59,7 @@ comes back. The others start the whole plugin and do what a person does:
 | `contracts.test.ts` | What must not change for those who have the plugin: the form of a note, names and defaults of settings, stored lists, styles |
 | `old-versions.test.ts` | An update from 0.1.19 up to 0.13.5: `fixtures/old-versions` holds what each of them wrote |
 | `student-weeks.test.ts` | Weeks of a student at random, from fixed seeds: no spoken sentence and no typed word is lost or doubled |
+| `random-students.test.ts` | Students at random who type below summaries, tick, rename, restart and make cards; `VAULTS=1500 FROM=70000` tries more of them, `ONLY=70141` shows one |
 | `odd-text.test.ts`, `odd-notes.test.ts`, `windows-lines.test.ts`, `split-year.test.ts`, `years-of-days.test.ts` | Notes, names, dates and stored data nobody thought of |
 | `words-below-summary.test.ts`, `own-words-in-summary.test.ts`, `headings-in-my-notes.test.ts`, `cards-again.test.ts`, `end-of-summary.test.ts` | What the student wrote where the plugin writes too |
 | `node-contract.test.ts` | Programs, files and downloads for real, and that the stand-ins have the same functions |
