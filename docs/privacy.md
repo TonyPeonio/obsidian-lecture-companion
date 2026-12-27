@@ -25,7 +25,8 @@ This plugin makes network requests only to:
   you configure, sending recorded audio for transcription.
 
 It opens pages in your browser only when you click (a guide, a key page, the pages of Ollama and Homebrew during the setup, a GitHub issue, the video of
-a lecture). It never contacts any other host and collects no telemetry. Audio is captured only while you
+a lecture). It never contacts any other host by itself (the Windows installer script below is run by you) and
+collects no telemetry. Audio is captured only while you
 record and is stored only in your vault (if *Keep the audio* is on). Canvas and Moodle tokens and API keys are saved
 in this plugin's `data.json` inside your vault's configuration folder, like other plugin
 settings; do not sync that folder to places you do not trust.

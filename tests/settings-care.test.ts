@@ -5,6 +5,7 @@ import { startPlugin, tick } from "./plugin-app";
 import { haveWhisper, machine } from "./fake-machine";
 import { environment } from "./obsidian-mock";
 import { parseWeeklySchedule } from "../src/core/schedule";
+import { DEFAULT_SETTINGS, migrateSettings } from "../src/settings";
 import { t } from "../src/i18n";
 
 const quiet = { summarizeOnStop: false, batterySaver: false };
@@ -111,5 +112,17 @@ describe("a model download and the settings", () => {
 		button().click();
 		await tick(50);
 		expect([aborted, button().textContent]).toEqual([true, t("set.download")]);
+	});
+});
+
+describe("settings somebody or a sync has damaged", () => {
+	it("a value that a setting cannot have is its default, the others stay", () => {
+		const saved = JSON.parse('{"meetings": null, "manualCourses": ["Bio"], "courseFolder": null, "chunkSeconds": "20", "keepAudio": null, "ollamaModel": "gemma3:12b", "numCtx": 8192, "lms": "canvas", "showAdvanced": false, "somethingNewer": null}');
+		expect(migrateSettings(saved)).toEqual({ ...DEFAULT_SETTINGS, ollamaModel: "gemma3:12b", numCtx: 8192, lms: "canvas", somethingNewer: null });
+	});
+	it("the plugin starts with them, and the panel opens", async () => {
+		const app = await startPlugin({ settings: { meetings: null, manualCourses: null, courseFolder: null, classSchedule: null, formerCourseNames: null, pastCourses: null } as never });
+		const panel = await app.panel();
+		expect(() => app.button(t("panel.record"), panel.el)).not.toThrow();
 	});
 });

@@ -2,7 +2,7 @@
 // by the transcript of that stretch of the saved recording. Pure: decoding the audio file and the
 // request to Whisper are injected; the chunker and the pipeline are the ones a live recording uses.
 
-import { Chunker, type AudioChunk, type ChunkerOptions } from "./audio/chunker";
+import { Chunker, inPlace, type AudioChunk, type ChunkerOptions } from "./audio/chunker";
 import { TranscriptionPipeline, type TranscribeFn, type TranscriptSegment } from "./audio/pipeline";
 import { findGaps, renderTranscript, type TranscriptGap } from "./transcript";
 import { abortError } from "./abort";
@@ -197,7 +197,7 @@ async function fillEach(section: string, deps: GapFillDeps): Promise<GapFillResu
 			if (withHistory) chunker.prime(pcm.subarray(Math.max(0, from - HISTORY_SEC * rate), from));
 			const enqueue = (chunk: AudioChunk): void => {
 				if (!chunk.silent) sent++;
-				pipeline.enqueue(chunk);
+				pipeline.enqueue(inPlace(chunk, pcm, rate, from));
 			};
 			// 100 ms frames, so chunks end at pauses exactly as they do for the microphone.
 			const frame = Math.max(1, Math.round(rate / 10));

@@ -104,8 +104,8 @@ to set it up, [Installing](install.md).
   questions from the transcript. The answers are written to a `## Flashcards` section as
   `Question::Answer` lines under a `#flashcards` tag, the single-line format of the
   [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) plugin, so the
-  note reviews itself. Re-summarizing replaces the section; questions the transcript does not
-  answer get no card. What the call reads after a lecture too long for one call is under
+  note reviews itself. Re-summarizing replaces those cards, not the ones you write there yourself;
+  questions the transcript does not answer get no card. What the call reads after a lecture too long for one call is under
   [Long lectures](#long-lectures).
 - **Course vocabulary for Whisper.** Before each chunk, Whisper is told the words of the course:
   the course name and code, its teachers (from Canvas), distinctive terms from this lecture's
@@ -328,8 +328,8 @@ transcript*, select it all and copy it.
 - Lines that automatic captions repeat from cue to cue are written once. Sounds such as `[Music]` are
   left out. When the file names the speakers, a name is written where the speaker changes.
 - A caption file can also be chosen under *Audio or video file*, and a pasted transcript under *Notes
-  you paste* is recognized when it has at least five times in order. The transcripts Teams, Word and
-  Otter show (a name with the time, the words below it) can be copied and pasted as they are.
+  you paste* is recognized when it has at least five times in order. The transcripts Teams, Zoom, Word and
+  Otter show (a name with the time beside or below it, then the words) can be copied and pasted as they are.
 
 ## Recordings from a phone
 
@@ -436,7 +436,8 @@ note's folder: one course, dates from the file names (`2026-11-05`, `11-05-2026`
 `5. Oktober 2026`, `5 de mayo`, `2026年11月5日` all work; a number over 12 is the day, or in a short date such as `25-09-15` the year, and with Obsidian in a
 language that writes the day first `05.10.2026` is the 5th of October; otherwise the date the note gives itself in its `date` property, its first
 line, a heading at its top or a line there such as `Created: October 5, 2026`, or the day the file was created or last changed, whichever is earlier; the
-dialog says when several notes without a date get the same day; notes of one day become one lecture), slide matching set to automatic. Notes that are
+dialog says when several notes without a date get the same day; a day without a year, such as `Oct 14`, is the last one there was, so in January
+it is that of last autumn; notes of one day become one lecture), slide matching set to automatic. Notes that are
 already lectures are skipped, so it is safe to run twice.
 
 ## Meetings (work, clubs, 1:1s)
@@ -783,7 +784,8 @@ the cut transcript still holds every topic, both make 5 of 5 cards in one call
 ## Flashcards and Anki
 
 **Make flashcards from this lecture note** answers the review questions of the note's summary from
-its transcript, with one or two calls to the chat model, and writes them under *Flashcards*. A note
+its transcript, with one or two calls to the chat model, and writes them under *Flashcards*. Run again, it
+replaces the cards of the summary's questions; cards of your own in that section stay. A note
 without a summary gets one first. To have them after every lecture, turn on **Flashcards after each
 lecture** under Settings → Summaries.
 

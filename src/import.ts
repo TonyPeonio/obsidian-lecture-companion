@@ -5,7 +5,7 @@ import { parseSlideMatching, type SlideMatching } from "./settings";
 import { type App, Modal, TFile, TFolder } from "obsidian";
 import { LcNotice as Notice } from "./report-modal";
 import { serviceNotReady } from "./core/service-errors";
-import { dayComesFirst, detectDate, extractTodos, isLectureNote, renderLectureNote, SECTION_MY_NOTES, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, stripFrontmatter, toISODate } from "./core/notes";
+import { dayComesFirst, detectDate, extractTodos, headingsBelow, isLectureNote, renderLectureNote, SECTION_MY_NOTES, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, stripFrontmatter, toISODate } from "./core/notes";
 import { isAbortError } from "./core/abort";
 import type LectureCompanionPlugin from "./main";
 import { dateOfNote } from "./core/split";
@@ -51,7 +51,9 @@ export async function importNotesAsLecture(plugin: LectureCompanionPlugin, opts:
 }
 
 /** Adds the text under My notes. False: it stands in the note already (the same notes imported a second time). */
-async function addNotes(plugin: LectureCompanionPlugin, target: NoteTarget, notes: string): Promise<boolean> {
+async function addNotes(plugin: LectureCompanionPlugin, target: NoteTarget, text: string): Promise<boolean> {
+	// In a date section their headings go below My notes: one of a higher level would end it, and even the date's section.
+	const notes = target.parentHeading ? headingsBelow(text, (/^#+/.exec(target.parentHeading)?.[0].length ?? 2) + 1, true) : text;
 	// The whole note for a lecture of its own: headings in the notes end the section "My notes" early.
 	const there = target.parentHeading ? ((await plugin.vault.readSection(target, SECTION_MY_NOTES)) ?? "") : await plugin.vault.read(target.path);
 	if (`\n\n${there.trim()}\n\n`.includes(`\n\n${notes}\n\n`)) return false;
@@ -164,7 +166,7 @@ export async function listImportableNotes(plugin: LectureCompanionPlugin, folder
 		if (!(child instanceof TFile) || child.extension !== "md") continue;
 		// The course note lives in the course folder too (`<course>/<course>.md`); it is not a lecture.
 		if (child.basename === folder.name) continue;
-		const md = await plugin.app.vault.cachedRead(child);
+		const md = await plugin.vault.cached(child);
 		if (isLectureNote(md)) continue;
 		if (!stripFrontmatter(md).trim()) continue;
 		const date = detectDate(child.basename, undefined, dayIsFirst) ?? dateOfNote(md, undefined, dayIsFirst);

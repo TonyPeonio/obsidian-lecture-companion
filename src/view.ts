@@ -90,6 +90,8 @@ export class LectureView extends ItemView {
 	private queueDirty = true;
 	private transcriptEl!: HTMLElement;
 	private summaryEl!: HTMLElement;
+	private transcriptToEnd!: (again?: boolean) => void;
+	private summaryToEnd!: (again?: boolean) => void;
 	private unsubscribe: (() => void)[] = [];
 	private renderedSegments = 0;
 	private summaryStreaming = "";
@@ -201,7 +203,8 @@ export class LectureView extends ItemView {
 		this.levelMeter = meterRow.createEl("progress", { cls: "lc-level", attr: { max: "1", value: "0", "aria-label": t("panel.audioLevel") } });
 		const progressRow = root.createDiv({ cls: "lc-progress-row" });
 		this.progressBar = progressRow.createEl("progress", { cls: "lc-progress", attr: { max: "1", value: "0", "aria-label": t("panel.progress") } });
-		this.progressText = progressRow.createSpan({ cls: "lc-progress-text", attr: { "aria-live": "polite" } });
+		// Not a live region: while recording it changes twice a second.
+		this.progressText = progressRow.createSpan({ cls: "lc-progress-text" });
 		// The battery saver's line while recording: audio only, and why. Plain information, so it is
 		// not the error line and not an alert.
 		this.batteryEl = root.createDiv({ cls: "lc-battery-note is-hidden", attr: { "aria-live": "polite" } });
@@ -252,6 +255,8 @@ export class LectureView extends ItemView {
 		this.transcriptEl = body.createDiv({ cls: "lc-transcript", attr: { role: "log", "aria-label": t("panel.transcript"), tabindex: "0" } });
 		body.createEl("h5", { text: t("panel.summary"), cls: "lc-heading" });
 		this.summaryEl = body.createDiv({ cls: "lc-summary markdown-rendered", attr: { "aria-label": t("panel.summary"), tabindex: "0" } });
+		this.transcriptToEnd = followEnd(this.transcriptEl);
+		this.summaryToEnd = followEnd(this.summaryEl);
 
 		const session = this.plugin.session;
 		this.unsubscribe.push(
@@ -1012,6 +1017,7 @@ export class LectureView extends ItemView {
 		this.renderedSegments = 0;
 		this.renderedMarks = 0;
 		this.appendSegments(this.plugin.session.segments);
+		this.transcriptToEnd(true);
 		this.appendMarks();
 		this.summaryEl.empty();
 		this.summaryStreaming = "";
@@ -1030,7 +1036,7 @@ export class LectureView extends ItemView {
 		} else {
 			this.transcriptEl.querySelector(".lc-placeholder")?.remove();
 		}
-		this.transcriptEl.scrollTop = this.transcriptEl.scrollHeight;
+		this.transcriptToEnd();
 	}
 
 	/** Shows marks set since the last render as lines in the live transcript. */
@@ -1042,7 +1048,7 @@ export class LectureView extends ItemView {
 			p.createSpan({ cls: "lc-ts", text: formatTimestamp(m.at) });
 			p.appendText(` ${MARK_LABELS[m.kind]}${m.text ? ` ${m.text}` : ""}`);
 			this.transcriptEl.querySelector(".lc-placeholder")?.remove();
-			this.transcriptEl.scrollTop = this.transcriptEl.scrollHeight;
+			this.transcriptToEnd();
 		}
 		this.renderedMarks = marks.length;
 	}
@@ -1059,9 +1065,10 @@ export class LectureView extends ItemView {
 	}
 
 	private appendSummary(delta: string): void {
+		const first = this.summaryStreaming === "";
 		this.summaryStreaming += delta;
 		this.summaryEl.setText(this.summaryStreaming);
-		this.summaryEl.scrollTop = this.summaryEl.scrollHeight;
+		this.summaryToEnd(first);
 	}
 
 	private async renderSummary(markdown: string): Promise<void> {
@@ -1070,6 +1077,20 @@ export class LectureView extends ItemView {
 		// Into a box of its own: the next summary, or an emptied panel, can come before this one is done.
 		await MarkdownRenderer.render(this.app, markdown, this.summaryEl.createDiv(), this.plugin.session.summarized?.path ?? "", this);
 	}
+}
+
+/**
+ * Keeps a box at its end while text is added to it. Whoever scrolls up in it to read stays there until they
+ * are back at the end, or until something new begins in the box (`again`). What counts is that they scrolled,
+ * not where the box stands: it is also away from its end after it became smaller or was behind another tab.
+ */
+function followEnd(box: HTMLElement): (again?: boolean) => void {
+	let following = true;
+	box.addEventListener("scroll", () => (following = box.scrollHeight - box.scrollTop - box.clientHeight < 40));
+	return (again = false) => {
+		following ||= again;
+		if (following) box.scrollTop = box.scrollHeight;
+	};
 }
 
 /** Sets the text only when it differs, so the page (and a screen reader's live region) is not touched for nothing. */

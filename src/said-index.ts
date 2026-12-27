@@ -4,7 +4,7 @@
 
 import { TFile, type App, type Plugin } from "obsidian";
 import type { LectureInfo } from "./api";
-import { sectionBody, SECTION_TRANSCRIPT } from "./core/notes";
+import { sectionBody, SECTION_TRANSCRIPT, plainLines } from "./core/notes";
 import { clampLimit, parseSaidQuery, saidParagraphs, searchNotes, type SaidHit, type SaidNote, type SaidParagraph } from "./core/said";
 
 /** Notes read before the search lets Obsidian do something else. */
@@ -74,7 +74,7 @@ export class TranscriptSearch {
 		// transcript every minute) must not keep what was read under its new time.
 		const mtime = file.stat.mtime;
 		try {
-			const md = await this.app.vault.cachedRead(file);
+			const md = plainLines(await this.app.vault.cachedRead(file));
 			const paragraphs = saidParagraphs(sectionBody(md, SECTION_TRANSCRIPT) ?? "");
 			if (file.stat.mtime === mtime) this.cache.set(path, { mtime, paragraphs });
 			return paragraphs;

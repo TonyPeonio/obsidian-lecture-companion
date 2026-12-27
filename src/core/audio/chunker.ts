@@ -18,6 +18,14 @@ export interface AudioChunk {
 	cut?: "pause" | "limit" | "end";
 }
 
+/**
+ * The same piece of a recording that is in memory whole (`pcm`, cut from the sample `from` on), as a part of
+ * it and not as a copy: all pieces of a file wait at once, and the recording would be held twice.
+ */
+export function inPlace(chunk: AudioChunk, pcm: Float32Array, sampleRate: number, from = 0): AudioChunk {
+	return { ...chunk, pcm: pcm.subarray(from + Math.round(chunk.startSec * sampleRate), from + Math.round(chunk.endSec * sampleRate)) };
+}
+
 /** How much of the recording the level of quiet speech is judged from. */
 const QUIET_WINDOW_SEC = 20;
 /** Nothing is judged from less than this. */

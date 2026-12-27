@@ -574,6 +574,23 @@ describe("Lecture Companion in Obsidian", function () {
 		expect(note).toContain("## My notes");
 	});
 
+	// What a plugin is handed for a note from Notepad, or from Git on Windows, only a real Obsidian shows.
+	it("finds the tasks of a note with Windows line ends, and leaves it with them", async function () {
+		const path = "Courses/Windows/2026-11-05.md";
+		const lines = ["---", "course: Windows", "date: 2026-11-05", "tags:", "  - lecture", "---", "", "## Summary", "", "### Overview", "Sorting.", "", "## Transcript", "", "**[0:00]** Welcome.", "", "## My notes", "", "Before.", "", "- [ ] Read chapter 4", "", "After.", ""];
+		const handed = await browser.executeObsidian(async ({ app, obsidian }, [p, text]) => {
+			await app.vault.createFolder("Courses/Windows");
+			const note = await app.vault.create(p ?? "", text ?? "");
+			if (note instanceof obsidian.TFile) await app.workspace.getLeaf(true).openFile(note);
+			return app.vault.read(note);
+		}, [path, lines.join("\r\n")]);
+		expect(handed).toContain("## My notes\r\n");
+		await browser.executeObsidianCommand("lecture-companion:move-todos");
+		await browser.waitUntil(async () => (await exists("Courses/Windows/Windows.md")) && (await read("Courses/Windows/Windows.md")).includes("- [ ] Read chapter 4"), { timeout: 15_000, timeoutMsg: "the task is not in the course's list" });
+		const note = await read(path);
+		expect(note.split("\r\n")).toEqual(lines.filter((_, i) => i !== 20 && i !== 21));
+	});
+
 	// Obsidian's own PDF reader and link index are at work here: the unit tests have stand-ins for both.
 	it("reads a deck the student put into the Slides section, and links the transcript to its pages", async function () {
 		const deck = samplePdf([

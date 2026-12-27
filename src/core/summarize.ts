@@ -6,7 +6,7 @@ import { tfidfSimilarities } from "./match";
 import type { ChatClient, ChatMessage } from "./ollama";
 import { closeFence, formatTimestamp, headingsBelow, sectionBody } from "./notes";
 import { betterNotes, contextBudgetChars, judgeNotes, leftOutNote, mergePartNotes, MIN_PART_CHARS, normalizeCitations, notesLackCitations, partTargetChars, rangeLabel, SLIDE_BUDGET_SHARE, splitTranscript, stripOuterFence, trimNotesToBudget, withListMarks, withThousands, type TranscriptPart } from "./sectioned";
-import { hasButtonMarks, hasQuestions, hasTypedNotes, typedNoteOfLine } from "./transcript";
+import { hasButtonMarks, hasQuestions, hasTypedNotes, markOfLine } from "./transcript";
 
 /**
  * A transcript with less speech than this is not summarized: with 20 seconds of speech and
@@ -168,28 +168,33 @@ Things left unresolved or to follow up on. Omit the section if there are none.`;
 /**
  * How much speech a markdown transcript holds: characters of spoken text (markers and audio
  * embeds removed) and an estimate of seconds, the last paragraph's start plus its length at
- * `CHARS_PER_SECOND` (paragraph markers give start times only).
+ * `CHARS_PER_SECOND` (paragraph markers give start times only). The times of a second recording in
+ * the same note begin at 0:00 again: the lengths of all recordings are added up.
  */
 export function transcriptLength(transcript: string): { seconds: number; chars: number } {
 	let chars = 0;
+	let before = 0;
 	let lastStart = 0;
 	let lastChars = 0;
 	for (const raw of transcript.split("\n")) {
 		const line = raw.trim();
 		if (!line || /^!\[\[[^\]]*\]\]$/.test(line) || /^_[^_]*_$/.test(line)) continue;
-		// A note the student typed is not speech: neither its words nor its time say how much was said.
-		if (typedNoteOfLine(line)) continue;
+		// What the student typed or marked is not speech: neither its words nor its time say how much was said.
+		if (markOfLine(line)) continue;
 		const m = /^(?:\*\*)?\[(\d{1,2}):(\d{2})(?::(\d{2}))?\](?:\*\*)?\s*(.*)$/.exec(line);
 		const text = m ? (m[4] ?? "") : line;
 		if (m) {
 			const [a, b, c] = [Number(m[1]), Number(m[2]), m[3] === undefined ? null : Number(m[3])];
-			lastStart = c === null ? a * 60 + b : a * 3600 + b * 60 + c;
+			const start = c === null ? a * 60 + b : a * 3600 + b * 60 + c;
+			// The next recording begins.
+			if (start === 0 || start < lastStart) before += lastStart + lastChars / CHARS_PER_SECOND;
+			lastStart = start;
 			lastChars = 0;
 		}
 		chars += text.length;
 		lastChars += text.length;
 	}
-	return { seconds: lastStart + lastChars / CHARS_PER_SECOND, chars };
+	return { seconds: before + lastStart + lastChars / CHARS_PER_SECOND, chars };
 }
 
 /** Why a transcript is too short to summarize (see MIN_TRANSCRIPT_SEC), or null when it is long enough. */

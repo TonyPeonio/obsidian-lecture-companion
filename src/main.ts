@@ -19,7 +19,7 @@ import { RecordingInbox } from "./inbox";
 import type { MarkKind } from "./core/transcript";
 import type { TranscriptSegment } from "./core/audio/pipeline";
 import { recordingTimeInsert } from "./core/typed-note";
-import { addLectureLink, addTodos, courseNotePath, planCourseLinkRepairs, formatTimestamp, renamedAttachment, sectionBody, ensureTodoSection, retargetLinks, extractTodos, replaceAttachmentRefs, renameAttachmentRefs, refersToAttachment, SECTION_MY_NOTES, dateHeading, detectDate, lectureNotePath, migrateCourseIndex, oneLineSummary, renderLectureNote, safeFileName, SECTION_SLIDES, SECTION_SUMMARY, setLectureLinkSummary, SECTION_TRANSCRIPT, stripFrontmatter, toISODate, type NoteKind } from "./core/notes";
+import { addLectureLink, addTodos, courseNotePath, courseProperty, planCourseLinkRepairs, formatTimestamp, renamedAttachment, sectionBody, ensureTodoSection, retargetLinks, extractTodos, takeOwnTodos, replaceAttachmentRefs, renameAttachmentRefs, refersToAttachment, SECTION_MY_NOTES, dateHeading, detectDate, lectureNotePath, migrateCourseIndex, oneLineSummary, renderLectureNote, safeFileName, SECTION_SLIDES, SECTION_SUMMARY, setLectureLinkSummary, SECTION_TRANSCRIPT, stripFrontmatter, toISODate, type NoteKind } from "./core/notes";
 import { ImportModal, importNotesAsLecture, listImportableNotes, type ImportResult } from "./import";
 import { dateOfNote, groupEntriesByDate, splitEntries } from "./core/split";
 import { SplitModal, type SplitChoice } from "./split-modal";
@@ -77,6 +77,9 @@ import { registerRecordingStatus } from "./status-bar";
 function dayOfFile(file: TFile): string {
 	return toISODate(new Date(Math.min(file.stat.ctime, file.stat.mtime)));
 }
+
+/** The lectures that had no summary when they were recorded (`LectureSession.noSummaryYet`); local to this device and vault. */
+const NO_SUMMARY_KEY = "lecture-companion-no-summary-yet";
 
 export default class LectureCompanionPlugin extends Plugin {
 	settings: LectureCompanionSettings = { ...DEFAULT_SETTINGS };
@@ -225,6 +228,10 @@ export default class LectureCompanionPlugin extends Plugin {
 		setReporter((summary) => new ReportModal(this.app, this, summary).open());
 		this.setUpBatterySaver();
 		this.session = new LectureSession(this);
+		const { noSummaryYet } = this.session;
+		const kept = this.app.loadLocalStorage(NO_SUMMARY_KEY) as unknown;
+		for (const key of Array.isArray(kept) ? (kept as unknown[]) : []) if (typeof key === "string") noSummaryYet.add(key);
+		this.session.saveNoSummaryYet = () => this.app.saveLocalStorage(NO_SUMMARY_KEY, noSummaryYet.size > 0 ? [...noSummaryYet] : null);
 		const awake = new KeepAwake();
 		const finishing = ["transcribing", "finishing", "matching", "summarizing"];
 		this.register(this.session.subscribe(() => awake.set(finishing.includes(this.session.status))));
@@ -933,7 +940,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		});
 		let changed = false;
 		try {
-			await this.app.vault.process(file, (md) => {
+			await this.vault.process(file, (md) => {
 				const res = upsertConventions(md, block);
 				changed = res.changed;
 				return res.text;
@@ -1153,9 +1160,7 @@ export default class LectureCompanionPlugin extends Plugin {
 
 	/** The course or meeting series a note belongs to: frontmatter `course:`, else its folder (or its own name for a series note at the top). */
 	async seriesOfNote(path: string): Promise<string> {
-		const md = await this.vault.read(path).catch(() => "");
-		const fm = /^---\n([\s\S]*?)\n---/.exec(md)?.[1] ?? "";
-		const fromFm = /^course:\s*"?(.*?)"?\s*$/m.exec(fm)?.[1]?.trim();
+		const fromFm = courseProperty(await this.vault.read(path).catch(() => ""));
 		if (fromFm) return fromFm;
 		const parts = path.split("/");
 		const parent = parts.length >= 2 ? (parts[parts.length - 2] ?? "") : "";
@@ -1270,7 +1275,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		});
 		const out: string[] = [];
 		for (const file of this.app.vault.getMarkdownFiles()) {
-			const md = await this.app.vault.cachedRead(file);
+			const md = await this.vault.cached(file);
 			if (needles.some((n) => md.includes(n))) out.push(file.path);
 		}
 		return out;
@@ -1299,7 +1304,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		for (const source of linkers) {
 			const file = this.vault.file(moved.get(source) ?? source);
 			if (!file) continue;
-			await this.app.vault.process(file, (md) => renames.reduce((text, r) => retargetLinks(text, r.from.replace(/\.md$/, ""), r.to.replace(/\.md$/, "")), md));
+			await this.vault.process(file, (md) => renames.reduce((text, r) => retargetLinks(text, r.from.replace(/\.md$/, ""), r.to.replace(/\.md$/, "")), md));
 		}
 	}
 
@@ -1351,7 +1356,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			for (const child of [...folder.children]) {
 				if (!(child instanceof TFile) || child.extension !== "md") continue;
 				const sibling = folder.children.some((c) => c instanceof TFolder && c.name === child.basename);
-				const ours = sibling || /^##\s+(Lectures|Meetings)\s*$/m.test(await this.app.vault.cachedRead(child));
+				const ours = sibling || /^##\s+(Lectures|Meetings)\s*$/m.test(await this.vault.cached(child));
 				if (!ours) continue;
 				const dest = `${folder.path}/${child.basename}/${child.basename}.md`;
 				if (this.vault.file(dest)) continue;
@@ -1382,7 +1387,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		for (const plan of plans) {
 			const file = this.vault.file(plan.path);
 			if (!file) continue;
-			await this.app.vault.process(file, (md) => plan.swaps.reduce((text, [from, to]) => retargetLinks(text, from, to), md));
+			await this.vault.process(file, (md) => plan.swaps.reduce((text, [from, to]) => retargetLinks(text, from, to), md));
 			links += plan.swaps.length;
 		}
 		return { links, notes: plans.length };
@@ -1470,7 +1475,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		for (const path of [...this.notesIn(oldDir), ...parseCourseNotes(this.settings.courseNotes).map((line) => line.path)]) {
 			const file = this.vault.file(path);
 			// (The days of a note that cannot be read count as lectures.)
-			if (file) days.set(path, contentOfDays(file.basename, await this.app.vault.cachedRead(file).catch(() => ""), this.settings.dateHeading));
+			if (file) days.set(path, contentOfDays(file.basename, await this.vault.cached(file).catch(() => ""), this.settings.dateHeading));
 		}
 		// Settings first, so isMeeting/folderFor/vault names follow the new name from here on.
 		const vaultName = (c: CanvasCourse) => vaultCourseName(this.settings, c);
@@ -1722,7 +1727,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				// to another file of that name, and stays.
 				const stillResolves = indexed.has(path) ? undefined : (linkpath: string) => this.app.metadataCache.getFirstLinkpathDest(linkpath, path) !== null;
 				try {
-					await this.app.vault.process(file, (md) => renameAttachmentRefs(md, renamed, stillResolves));
+					await this.vault.process(file, (md) => renameAttachmentRefs(md, renamed, stillResolves));
 				} catch {
 					skipped.push(path);
 				}
@@ -1774,7 +1779,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (names.length === 0) return { paths, unreadable };
 		for (const file of this.app.vault.getMarkdownFiles()) {
 			try {
-				if (refersToAttachment(await this.app.vault.cachedRead(file), names)) paths.push(file.path);
+				if (refersToAttachment(await this.vault.cached(file), names)) paths.push(file.path);
 			} catch {
 				unreadable.push(file.path);
 			}
@@ -1830,7 +1835,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		const f = this.vault.file(coursePath) ?? (await this.vault.write(coursePath, ""));
 		// After a rename Obsidian writes the link in its shortest form ("[[2026-03-02 Enzymes|2026-03-02 lecture]]"): that line is the lecture's, too.
 		const isLecture = (to: string): boolean => this.app.metadataCache.getFirstLinkpathDest(to, coursePath)?.path === normalizePath(lecturePath);
-		await this.app.vault.process(f, (md) => {
+		await this.vault.process(f, (md) => {
 			const there = md.includes(link) ? link : ([...md.matchAll(/^\s*[-*+]\s+(\[\[([^\]|#]+)(?:\|[^\]]*)?\]\])/gm)].find((m) => isLecture(m[2] ?? ""))?.[1] ?? link);
 			const out = ensureTodoSection(addLectureLink(md, date, there, meeting ? "## Meetings" : "## Lectures"));
 			return sentence ? setLectureLinkSummary(out, there, sentence, oneLineSummary(before)) : out;
@@ -1843,7 +1848,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		const coursePath = courseNotePath(this.folderFor(course), course);
 		const f = this.vault.file(coursePath) ?? (await this.vault.write(coursePath, ""));
 		let added = 0;
-		await this.app.vault.process(f, (md) => {
+		await this.vault.process(f, (md) => {
 			const out = addTodos(md, todos, again);
 			added = (out.match(/^- \[[ xX]\]/gm)?.length ?? 0) - (md.match(/^- \[[ xX]\]/gm)?.length ?? 0);
 			return out;
@@ -1872,7 +1877,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		const source: DeadlineSource = { ...summary, lecture, offered: record.offered(lecture) };
 		const f = this.vault.file(coursePath) ?? (await this.vault.write(coursePath, ""));
 		let added = 0;
-		await this.app.vault.process(f, (md) => {
+		await this.vault.process(f, (md) => {
 			const out = addDeadlines(md, source);
 			added = out.added;
 			return out.markdown;
@@ -1889,13 +1894,24 @@ export default class LectureCompanionPlugin extends Plugin {
 			return;
 		}
 		const target: NoteTarget = { path };
-		const notes = (await this.vault.readSection(target, SECTION_MY_NOTES)) ?? "";
-		const { remaining, todos } = extractTodos(notes);
+		let todos: string[] = [];
+		const lecture = this.dayOf(path) ? this.vault.file(path) : null;
+		if (lecture) {
+			await this.vault.process(lecture, (md) => {
+				const taken = takeOwnTodos(md);
+				todos = taken.todos;
+				return taken.markdown;
+			});
+		} else {
+			// Only up to the next heading: in a course note the other days and the TODO list itself come after it.
+			const found = extractTodos((await this.vault.readSection(target, SECTION_MY_NOTES)) ?? "");
+			todos = found.todos;
+			if (todos.length > 0) await this.vault.writeSection(target, SECTION_MY_NOTES, found.remaining, "replace");
+		}
 		if (todos.length === 0) {
 			new Notice("No task lines found under My notes.");
 			return;
 		}
-		await this.vault.writeSection(target, SECTION_MY_NOTES, remaining, "replace");
 		const added = await this.addCourseTodos(course, todos, true);
 		new Notice(`${todos.length} task${todos.length === 1 ? "" : "s"} moved to ${courseNotePath(this.folderFor(course), course)} (${added} new).`);
 	}
@@ -1904,7 +1920,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	async rebuildCourseIndex(course: string): Promise<number> {
 		const coursePath = courseNotePath(this.folderFor(course), course);
 		const existing = this.vault.file(coursePath);
-		if (existing && !this.isMeeting(course)) await this.app.vault.process(existing, (md) => migrateCourseIndex(md));
+		if (existing && !this.isMeeting(course)) await this.vault.process(existing, (md) => migrateCourseIndex(md));
 		const paths = this.vault.lectureNotePaths(this.folderFor(course), course).filter((p) => this.dayOf(p)).sort();
 		for (const p of paths) {
 			const date = this.dayOf(p);
@@ -2212,7 +2228,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		for (const path of paths) {
 			const file = this.vault.file(path);
 			if (!file) continue;
-			const cards = flashcardsOfNote(await this.app.vault.cachedRead(file));
+			const cards = flashcardsOfNote(await this.vault.cached(file));
 			if (cards.length > 0) lectures++;
 			notes.push(...cards.map((c) => ({ ...c, date: this.dayOf(path) || (/(\d{4}-\d{2}-\d{2})/.exec(file.name)?.[1] ?? "") })));
 		}
@@ -2480,7 +2496,8 @@ export default class LectureCompanionPlugin extends Plugin {
 					// The note went away while it was being written: not written, and not an error.
 					if (this.vault.file(target.path)) throw err;
 				}
-				if (!written) unwritten++;
+				if (written) this.session.partFilled(target, fill);
+				else unwritten++;
 			},
 		});
 		// What was transcribed but not written is not done: the lines are still in the note.
@@ -2568,7 +2585,7 @@ export default class LectureCompanionPlugin extends Plugin {
 				await this.vault.createBinary(pdfPath, pdf);
 				const pdfName = pdfPath.split("/").pop() ?? pdfPath;
 				const target = this.vault.file(path);
-				if (target) await this.app.vault.process(target, (text) => replaceAttachmentRefs(text, file.name, pdfName));
+				if (target) await this.vault.process(target, (text) => replaceAttachmentRefs(text, file.name, pdfName));
 				if (!this.settings.keepPptx) await this.app.fileManager.trashFile(file);
 				converted++;
 			} catch (err) {
@@ -2687,7 +2704,7 @@ export default class LectureCompanionPlugin extends Plugin {
 	async importActiveNote(selection?: string, forceSplit = false): Promise<void> {
 		const file = this.app.workspace.getActiveFile();
 		if (!file) return;
-		const md = await this.app.vault.cachedRead(file);
+		const md = await this.vault.cached(file);
 		const text = selection?.trim() || stripFrontmatter(md);
 		const parts = file.path.split("/");
 		const folderName = parts.length >= 2 ? (parts[parts.length - 2] ?? "") : "";
@@ -2795,7 +2812,7 @@ export default class LectureCompanionPlugin extends Plugin {
 			const date = n.date ?? dayOfFile(n.file);
 			notice.setMessage(`Importing ${n.file.basename} (${done + 1}/${notes.length})…`);
 			try {
-				const md = await this.app.vault.cachedRead(n.file);
+				const md = await this.vault.cached(n.file);
 				const result = await importNotesAsLecture(this, { ...choice, date, text: stripFrontmatter(md), sourcePath: n.file.path });
 				if (result.noSummary) unsummarized = result;
 				done++;
@@ -2816,7 +2833,7 @@ export default class LectureCompanionPlugin extends Plugin {
 		}
 		const md = await this.vault.read(path);
 		const fm = /^---\n([\s\S]*?)\n---/.exec(md)?.[1] ?? "";
-		const courseFromFm = /^course:\s*"?(.*?)"?\s*$/m.exec(fm)?.[1]?.trim();
+		const courseFromFm = courseProperty(md);
 		const parts = path.split("/");
 		const course = courseFromFm || (parts.length >= 2 ? (parts[parts.length - 2] ?? "") : "");
 		const date = /^date:\s*(\d{4}-\d{2}-\d{2})/m.exec(fm)?.[1] ?? /(\d{4}-\d{2}-\d{2})\.md$/.exec(path)?.[1] ?? toISODate();

@@ -30,6 +30,8 @@ export interface FlashcardInput {
 	/** Markdown transcript (or the student's notes) to ground the answers in. */
 	transcript: string;
 	slideText?: string;
+	/** The summary that this one has just replaced: its cards give way (see `withOwnCards`). */
+	replaced?: string;
 	/** The request the summary was just made with and the model's answer to it (`SummaryResult.conversation`). */
 	conversation?: ChatMessage[];
 }
@@ -238,6 +240,23 @@ export function pairFlashcards(questions: string[], answers: Map<number, string>
 		cards.push({ question: cardText(question), answer: cardText(answer) });
 	});
 	return cards;
+}
+
+/**
+ * The Flashcards section with these cards in place of the plugin's earlier ones, which answer the review questions
+ * of its summaries (this one, and the one it replaced). Everything else in the section is the student's and stays below.
+ */
+export function withOwnCards(cards: Flashcard[], section: string, summaries: readonly string[]): string {
+	const asked = new Set(summaries.flatMap(extractReviewQuestions));
+	let ours = false;
+	const own = section.split("\n").filter((line) => {
+		// Under a card, the schedule that Spaced Repetition wrote for it.
+		if (ours && /^\s*<!--SR:.*-->\s*$/.test(line)) return false;
+		const at = line.indexOf("::");
+		ours = line.trim() === FLASHCARDS_TAG || (at > 0 && asked.has(cardText(line.slice(0, at))));
+		return !ours;
+	});
+	return [renderFlashcards(cards), own.join("\n").trim()].filter(Boolean).join("\n\n");
 }
 
 /** The `## Flashcards` body: the tag line, then one `Question::Answer` per line. */

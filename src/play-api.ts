@@ -3,7 +3,7 @@
 // shows a notice or throws: the caller (Local Vault Agent) says what it wants when play fails.
 
 import { normalizePath, TFile, type App } from "obsidian";
-import { sectionBody, SECTION_TRANSCRIPT } from "./core/notes";
+import { sectionBody, SECTION_TRANSCRIPT, plainLines } from "./core/notes";
 import { audioLinkOfFrontmatter, choosePart, recordingParts } from "./core/play-target";
 
 const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|m4v|mov|mkv|3gp)$/i;
@@ -64,7 +64,7 @@ export function recordingOf(app: App, player: AudioPlayer, path: string): TFile 
 export async function playTarget(app: App, player: AudioPlayer, path: string, seconds: number, part?: number): Promise<TFile | null> {
 	const file = noteFile(app, path);
 	if (!file) return null;
-	const md = await app.vault.cachedRead(file);
+	const md = plainLines(await app.vault.cachedRead(file));
 	const section = sectionBody(md, SECTION_TRANSCRIPT) ?? "";
 	const fm = audioLinkOfFrontmatter(app.metadataCache.getFileCache(file)?.frontmatter?.audio);
 	const embedded = recordingParts(section).some((p) => p.audio !== null);

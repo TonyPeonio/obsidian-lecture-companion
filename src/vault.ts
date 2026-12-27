@@ -1,6 +1,6 @@
 import { type App, FileSystemAdapter, normalizePath, TFile, TFolder } from "obsidian";
 import { DeadlineRecord } from "./core/deadlines";
-import { courseNotePath, legacyCourseNotePath, nestedSectionBody, ownNotes, safeFileName, SECTION_MY_NOTES, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
+import { courseNotePath, legacyCourseNotePath, nestedSectionBody, ownNotes, plainLines, safeFileName, sectionBody, upsertNestedSection, upsertSection } from "./core/notes";
 import { parseOpenRecording, type AudioSink, type RecordingJournal } from "./core/recording";
 import { parseWaitingList, type WaitingStore } from "./core/waiting";
 import { parseRunningServer, type RunningServerStore } from "./core/whisper/server";
@@ -54,7 +54,22 @@ export class VaultIO {
 	async read(path: string): Promise<string> {
 		const f = this.file(path);
 		if (!f) throw new Error(`Note not found: ${path}`);
-		return this.app.vault.read(f);
+		return plainLines(await this.app.vault.read(f));
+	}
+
+	/** The note as Obsidian has it in memory (`Vault.cachedRead`): for looking at it, not for changing it. */
+	async cached(file: TFile): Promise<string> {
+		return plainLines(await this.app.vault.cachedRead(file));
+	}
+
+	/** `Vault.process`, with plain line ends for `change`. The note keeps the line ends it has, and is as it was when nothing changes. */
+	async process(file: TFile, change: (md: string) => string): Promise<string> {
+		return this.app.vault.process(file, (raw) => {
+			const md = plainLines(raw);
+			const changed = change(md);
+			if (changed === md) return raw;
+			return raw.includes("\r\n") ? plainLines(changed).replace(/\n/g, "\r\n") : changed;
+		});
 	}
 
 	/** Creates the note (and folders) or replaces its content. */
@@ -194,7 +209,7 @@ export class VaultIO {
 		const p = normalizePath(target.path);
 		let f = this.file(p);
 		if (!f) f = await this.write(p, skeleton);
-		await this.app.vault.process(f, (md) =>
+		await this.process(f, (md) =>
 			target.parentHeading
 				? upsertNestedSection(md, target.parentHeading, heading, body, mode)
 				: upsertSection(md, heading, body, mode),
@@ -216,7 +231,7 @@ export class VaultIO {
 		const f = this.file(target.path);
 		if (!f) return false;
 		const parent = target.parentHeading;
-		await this.app.vault.process(f, (md) => {
+		await this.process(f, (md) => {
 			const body = change((h) => (parent ? nestedSectionBody(md, parent, h) : sectionBody(md, h)));
 			if (body === null) return md;
 			return parent ? upsertNestedSection(md, parent, heading, body, "replace") : upsertSection(md, heading, body, "replace");
@@ -227,15 +242,17 @@ export class VaultIO {
 	async readSection(target: NoteTarget, heading: string): Promise<string | null> {
 		const f = this.file(target.path);
 		if (!f) return null;
-		const md = await this.app.vault.read(f);
+		const md = plainLines(await this.app.vault.read(f));
 		return target.parentHeading ? nestedSectionBody(md, target.parentHeading, heading) : sectionBody(md, heading);
 	}
 
-	/** What the student wrote under My notes, with their own headings (in a date section up to the next heading of its level). */
+	/** What the student wrote under My notes, with their own headings (in a date section those below the date's level). */
 	async readOwnNotes(target: NoteTarget): Promise<string | null> {
 		const f = this.file(target.path);
-		if (!f || target.parentHeading) return this.readSection(target, SECTION_MY_NOTES);
-		return ownNotes(await this.app.vault.read(f));
+		if (!f) return null;
+		const md = plainLines(await this.app.vault.read(f));
+		if (!target.parentHeading) return ownNotes(md);
+		return ownNotes(sectionBody(md, target.parentHeading) ?? "", (/^#+/.exec(target.parentHeading)?.[0].length ?? 2) + 1);
 	}
 
 	async open(path: string): Promise<void> {

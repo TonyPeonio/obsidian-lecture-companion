@@ -66,11 +66,14 @@ export function formatTimestamp(sec: number): string {
 
 /** Characters that are illegal or awkward in vault file names. */
 export function safeFileName(name: string): string {
-	return name
+	const clean = name
 		.replace(/[\\/:*?"<>|#^[\]]/g, "-")
 		.replace(/\s+/g, " ")
-		.replace(/^[\s.-]+|[\s.-]+$/g, "")
-		.slice(0, 120) || "untitled";
+		.replace(/^[\s.-]+|[\s.-]+$/g, "");
+	if (clean.length <= 120) return clean || "untitled";
+	// A deck keeps its file type: without it Obsidian cannot open the file.
+	const type = /\.[A-Za-z0-9]{1,5}$/.exec(clean)?.[0] ?? "";
+	return clean.slice(0, 120 - type.length) + type;
 }
 
 /** True when a note already has the lecture layout (frontmatter tag or the four sections). */
@@ -102,10 +105,21 @@ export function dayComesFirst(names: readonly string[], otherwise: boolean, now:
 
 const NUMERIC_DATE = /(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)/;
 
+/**
+ * A note's text with plain line ends. Obsidian hands over what is in the file, and a note from Notepad, another
+ * Windows program or Git can end its lines with "\r\n": its headings, lists and properties would not be found.
+ */
+export function plainLines(text: string): string {
+	return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+}
+
 /** First date in a file name or text: 2026-11-05, 2026_11_05, 20261105, 11-05-2026, 11/5/26, "Nov 5 2026", "5 November 2026", "5. Oktober 2026", "2026年11月5日". `dayFirst`: 5/11/26 is 5 November. */
 export function detectDate(text: string, now: Date = new Date(), dayFirst = false): string | null {
 	const iso = /(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)/.exec(text);
 	if (iso && valid(+iso[1], +iso[2], +iso[3])) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+	// "2026-9-5", "2026.9.9"
+	const [, isoYear = "", , isoMonth = "", isoDate = ""] = /(?<!\d)(\d{4})([-_./])(\d{1,2})\2(\d{1,2})(?!\d)/.exec(text) ?? [];
+	if (valid(+isoYear, +isoMonth, +isoDate)) return isoDay(+isoYear, +isoMonth, +isoDate);
 	const num = NUMERIC_DATE.exec(text);
 	// "Theorem 13.2.10": neither end can be the year, so it is no date.
 	if (num && !(+num[1] > 12 && num[3].length === 2 && !recentYear(num[1], now) && !recentYear(num[3], now))) {
@@ -115,7 +129,7 @@ export function detectDate(text: string, now: Date = new Date(), dayFirst = fals
 	}
 	// "2026年10月5日", "10月5日"
 	const [, cjkYear, cjkMonth = "", cjkDay = ""] = /(?:(\d{4})\s*[年년]\s*)?(\d{1,2})\s*[月월]\s*(\d{1,2})\s*[日号號일]/.exec(text) ?? [];
-	const cjk = [cjkYear ? +cjkYear : now.getFullYear(), +cjkMonth, +cjkDay] as const;
+	const cjk = [cjkYear ? +cjkYear : yearOf(+cjkMonth, +cjkDay, now), +cjkMonth, +cjkDay] as const;
 	if (valid(...cjk)) return isoDay(...cjk);
 	return namedDate(text.normalize("NFC"), now, dayFirst);
 }
@@ -152,19 +166,26 @@ const NAMED_DATE = new RegExp(
 /** What a number belongs to in "Lecture 4 Nov 5" and "Week 10 Oct 12". */
 const COUNTED = /(?<!\p{L})(?:lecture|lect?|class|session|week|wk|day|seminar|lab|recitation|discussion|tutorial|workshop|chapter|ch|part|unit|module|topic|nr|no|vorlesung|vl|woche|kapitel|cours|séance|semaine|clase|semana|aula|tema)[\s#.:]*$/iu;
 
-/** "Nov 5 2026", "5 November 2026", "5. Oktober", "5 de octubre de 2026", "5-Nov-2026". Without a year it is this one. */
+/** The year of a day that is written without one. Notes are of days gone by: in January, "Oct 14" was last autumn. */
+function yearOf(month: number, day: number, now: Date): number {
+	const year = now.getFullYear();
+	return new Date(year, month - 1, day) > addDays(now, 30) ? year - 1 : year;
+}
+
+/** "Nov 5 2026", "5 November 2026", "5. Oktober", "5 de octubre de 2026", "5-Nov-2026". */
 function namedDate(text: string, now: Date, dayFirst: boolean): string | null {
 	for (const found of text.matchAll(NAMED_DATE)) {
 		const [before, mark] = [found[1], found[2]];
 		const month = MONTHS.findIndex((_, i) => found[3 + i] !== undefined) + 1;
 		const [after, year] = [found[15], found[16]];
 		let day = before ?? after ?? "";
-		let y = year ? +year : now.getFullYear();
+		let y = year ? +year : 0;
 		if (before && after) {
 			// "Lecture 4 Nov 5", "4 Nov 5 2026", "3. Nov 5": the first number counts something. "5 Nov 25" ends with its year.
 			if (year || mark === "." || COUNTED.test(text.slice(0, found.index))) day = after;
 			else if (recentYear(after, now)) y = 2000 + +after;
 		} else if (mark === "." && !year && !dayFirst) continue; // "3. March on Washington" is a numbered heading
+		if (!y) y = yearOf(month, +day, now);
 		if (valid(y, month, +day)) return isoDay(y, month, +day);
 	}
 	return null;
@@ -180,6 +201,16 @@ function valid(y: number, m: number, d: number): boolean {
 
 function pad(n: number): string {
 	return String(n).padStart(2, "0");
+}
+
+/** The `course` property of a note as YAML means it (`"a \"b\""`, `'a "b"'`, `a`); "" when there is none or it is empty. */
+export function courseProperty(markdown: string): string {
+	const properties = /^---\r?\n([\s\S]*?)\r?\n---/.exec(markdown)?.[1] ?? "";
+	const raw = /^course:[ \t]*(.*?)[ \t]*$/m.exec(properties)?.[1] ?? "";
+	const [, double, single] = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(?:\s+#.*)?$/.exec(raw) ?? [];
+	if (double !== undefined) return double.replace(/\\(["\\])/g, "$1").trim();
+	if (single !== undefined) return single.replace(/''/g, "'").trim();
+	return raw.replace(/(?:^|\s+)#.*$/, "").replace(/^"(.*)"$/, "$1").trim();
 }
 
 /** Body of a note without its frontmatter. */
@@ -427,7 +458,8 @@ export function findSection(lines: string[], heading: string): SectionRange | nu
 
 /**
  * Appends to or replaces the body of a section. When the heading is missing it is appended at
- * the end of the note. Placeholder bodies (`_No … yet._`) are replaced even in append mode.
+ * the end of the note. The plugin's placeholders (`_No … yet._`) are replaced even in append mode; any other
+ * line in italics is the student's. The rest of the note stays as it is, blank lines and all.
  */
 export function upsertSection(markdown: string, heading: string, body: string, mode: "append" | "replace" = "append"): string {
 	const lines = markdown.split("\n");
@@ -439,16 +471,11 @@ export function upsertSection(markdown: string, heading: string, body: string, m
 		return `${trimmed ? `${trimmed}\n\n` : ""}${headingLine}\n\n${newBody}\n`;
 	}
 	const existing = lines.slice(range.bodyStart, range.bodyEnd).join("\n").replace(/^\s+|\s+$/g, "");
-	const placeholder = /^_[^_\n]*_$/.test(existing);
-	let bodyLines: string[];
-	if (mode === "replace" || !existing || placeholder) {
-		bodyLines = ["", ...newBody.split("\n"), ""];
-	} else {
-		bodyLines = ["", ...existing.split("\n"), "", ...newBody.split("\n"), ""];
-	}
+	const placeholder = /^_(?:No (?:slides|summary|transcript) yet\.|Only tasks; see the course TODO list\.)_$/.test(existing);
+	const parts = [mode === "replace" || placeholder ? "" : existing, newBody.replace(/^\n+/, "").replace(/\n{3,}/g, "\n\n")].filter(Boolean);
 	const before = lines.slice(0, range.bodyStart);
 	const after = lines.slice(range.bodyEnd);
-	return [...before, ...bodyLines, ...after].join("\n").replace(/\n{3,}/g, "\n\n");
+	return [...before, "", ...parts.flatMap((p) => [p, ""]), ...after].join("\n");
 }
 
 /** Body text of a section (without the heading), or null. */
@@ -460,30 +487,48 @@ export function sectionBody(markdown: string, heading: string): string | null {
 }
 
 /** A section of the plugin's own in a lecture note, as it can stand below My notes (flashcards, a translated transcript). */
-const OWN_SECTION = new RegExp(`^##\\s+(?:${SECTION_SLIDES}|${SECTION_SUMMARY}|${SECTION_TRANSCRIPT}(?: \\([^)]*\\))?|Flashcards)\\s*$`, "i");
+const OWN_SECTION = new RegExp(`^(#+)\\s+(?:${SECTION_SLIDES}|${SECTION_SUMMARY}|${SECTION_TRANSCRIPT}(?: \\([^)]*\\))?|Flashcards)\\s*$`, "i");
 
-/** What the student wrote under My notes of a lecture note: with all of their own headings, up to the plugin's next section. */
-export function ownNotes(markdown: string): string | null {
-	const lines = markdown.split("\n");
+/** The lines of what the student wrote under My notes: with all of their own headings, up to the plugin's next section (its headings are of this level). */
+function ownLines(lines: string[], level: number): [start: number, end: number] | null {
 	const range = findSection(lines, SECTION_MY_NOTES);
 	if (!range) return null;
-	const end = lines.findIndex((l, i) => i >= range.bodyStart && OWN_SECTION.test(l));
-	return lines.slice(range.bodyStart, end < 0 ? lines.length : end).join("\n").trim();
+	const end = lines.findIndex((l, i) => i >= range.bodyStart && OWN_SECTION.exec(l)?.[1]?.length === level);
+	return [range.bodyStart, end < 0 ? lines.length : end];
 }
 
-/** A summary's headings, moved down to stand under a heading of `level` (never up); a title line above them is dropped. */
-export function headingsBelow(markdown: string, level: number): string {
+/** What the student wrote under My notes of a lecture note, or of a day's section in a course note (`level` 3). */
+export function ownNotes(markdown: string, level = 2): string | null {
+	const lines = markdown.split("\n");
+	const own = ownLines(lines, level);
+	return own && lines.slice(...own).join("\n").trim();
+}
+
+/** A text's headings, moved down to stand under a heading of `level` (never up); a title line above them is dropped (a summary's; the student's is kept). */
+export function headingsBelow(markdown: string, level: number, keepTitle = false): string {
 	const lines = markdown.split("\n");
 	const { code } = fences(lines);
 	let at = lines.flatMap((l, i) => (code[i] ? [] : (headingText(l)?.level ?? 0) > 0 ? [{ i, level: headingText(l)?.level ?? 0 }] : []));
 	const title = at[0];
-	if (title?.level === 1 && at.length > 1 && at.slice(1).every((h) => h.level > 1)) {
+	if (!keepTitle && title?.level === 1 && at.length > 1 && at.slice(1).every((h) => h.level > 1)) {
 		lines[title.i] = "";
 		at = at.slice(1);
 	}
 	const by = level + 1 - Math.min(...at.map((h) => h.level));
 	if (by > 0) for (const h of at) lines[h.i] = `${"#".repeat(Math.min(6, h.level + by))}${(lines[h.i] ?? "").slice(h.level)}`;
 	return lines.join("\n").trim();
+}
+
+/** The parts of a summary, as versions up to 0.13.6 wrote them into a date section: beside "### Summary", not under it. */
+const OLD_PART = /^### (?:In one sentence|Overview|Key points|Discussion|Decisions|Action items|Open questions|Terms and definitions|Worked examples and formulas|Announcements and deadlines|Questions from class|Questions to review|Left out of this summary)\s*$/i;
+
+/** A date section without such a summary: from "In one sentence" right behind "Summary" to the first heading that is no part of it. */
+function withoutOldSummary(section: string): string {
+	const lines = section.split("\n");
+	const from = findSection(lines, `### ${SECTION_SUMMARY}`)?.bodyEnd ?? lines.length;
+	let to = from;
+	if (/^### In one sentence\s*$/i.test(lines[from] ?? "")) while (OLD_PART.test(lines[to] ?? "")) to += findSection(lines.slice(to), lines[to] ?? "")?.bodyEnd ?? 1;
+	return [...lines.slice(0, from), ...lines.slice(to)].join("\n");
 }
 
 /**
@@ -509,11 +554,13 @@ export function upsertNestedSection(
 	const childLevel = Math.min(6, parent.level + 1);
 	const childLine = `${"#".repeat(childLevel)} ${childHeading.replace(/^#+\s*/, "").trim()}`;
 	const inner = lines.slice(parent.bodyStart, parent.bodyEnd).join("\n");
-	const updated = upsertSection(inner, childLine, body, mode);
+	// A new summary takes the place of the whole old one; the line that says it is still to come does not.
+	const newSummary = mode === "replace" && childLine === `### ${SECTION_SUMMARY}` && !/^_[^_\n]*_$/.test(body.trim());
+	const updated = upsertSection(newSummary ? withoutOldSummary(inner) : inner, childLine, body, mode);
 	const before = lines.slice(0, parent.bodyStart);
 	const after = lines.slice(parent.bodyEnd);
 	// Blank line after the parent heading, then the (updated) body, then a blank line before what follows.
-	return [...before, "", ...updated.replace(/^\s+|\s+$/g, "").split("\n"), "", ...after].join("\n").replace(/\n{3,}/g, "\n\n");
+	return [...before, "", ...updated.replace(/^\s+|\s+$/g, "").split("\n"), "", ...after].join("\n");
 }
 
 export function nestedSectionBody(markdown: string, parentHeading: string, childHeading: string): string | null {
@@ -800,6 +847,15 @@ export function extractTodos(markdown: string): { remaining: string; todos: stri
 		todos.push(`- [${done ? "x" : " "}] ${body}`);
 	}
 	return { remaining: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), todos };
+}
+
+/** Takes the tasks out of what the student wrote under My notes of a lecture note, also those under headings of their own. */
+export function takeOwnTodos(markdown: string): { markdown: string; todos: string[] } {
+	const lines = markdown.split("\n");
+	const own = ownLines(lines, 2);
+	const { remaining, todos } = extractTodos(own ? lines.slice(...own).join("\n") : "");
+	if (!own || todos.length === 0) return { markdown, todos };
+	return { markdown: [...lines.slice(0, own[0]), "", ...(remaining ? [remaining, ""] : []), ...lines.slice(own[1])].join("\n"), todos };
 }
 
 /**

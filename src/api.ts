@@ -104,8 +104,8 @@ export class LectureIndex {
 		const known = this.sentences.get(f.path);
 		if ((known && known.mtime === f.stat.mtime) || this.pending.has(f.path)) return;
 		this.pending.add(f.path);
-		void this.plugin.app.vault
-			.cachedRead(f)
+		void this.plugin.vault
+			.cached(f)
 			.then((md) => {
 				const summary = sectionBody(md, SECTION_SUMMARY) ?? "";
 				this.sentences.set(f.path, { mtime: f.stat.mtime, sentence: oneLineSummary(summary) });
@@ -156,7 +156,7 @@ export function createApi(plugin: LectureCompanionPlugin, index: LectureIndex, p
 		async transcript(path: string) {
 			const file = plugin.app.vault.getAbstractFileByPath(normalizePath(path));
 			if (!(file instanceof TFile)) throw new Error(`Note not found: ${path}`);
-			const md = await plugin.app.vault.cachedRead(file);
+			const md = await plugin.vault.cached(file);
 			return parseTranscript(sectionBody(md, SECTION_TRANSCRIPT) ?? "")
 				.filter((p) => !p.mark && !p.gap && p.text.trim())
 				.map((p) => ({ start: p.start, text: p.text }));

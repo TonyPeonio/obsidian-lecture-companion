@@ -145,6 +145,38 @@ describe("a transcript copied from Teams, Word or Otter", () => {
 		expect(parseCaptions("Meet at the library  3:15\nBring the book\n", true)).toBeNull();
 		expect(parseCaptions("We meet at 3:15\nand leave at 4:10")).toBeNull();
 	});
+	// The web pages of Teams and Zoom put the name above the time.
+	const above = "Ada Lovelace\n0:03\nGood morning, today we sort.\nWe begin with lists.\n\nSam Lee\n0:10\nIs it stable?\n\nAda Lovelace\n0:14\nYes it is.\n\nSam Lee\n0:20\nThank you.\n\nAda Lovelace\n0:25\nThen we go on.\n";
+	const same = {
+		speakers: ["Ada Lovelace", "Sam Lee"],
+		segments: [
+			{ start: 3, text: "Ada Lovelace: Good morning, today we sort. We begin with lists." },
+			{ start: 10, text: "Sam Lee: Is it stable?" },
+			{ start: 14, text: "Ada Lovelace: Yes it is." },
+			{ start: 20, text: "Sam Lee: Thank you." },
+			{ start: 25, text: "Ada Lovelace: Then we go on." },
+		],
+	};
+	it("has the name above the time", () => {
+		expect(parseCaptions(above)).toMatchObject(same);
+		expect(parseCaptions(above, true)).toMatchObject(same);
+		const once = above.split("\n").slice(0, 9).join("\n");
+		// Each of the two speaks once: a name cannot be told from words.
+		expect(parseCaptions(once)?.speakers).toEqual([]);
+	});
+	it("has the time in words beside it, for screen readers", () => {
+		const spoken = above.replace(/^(.+)\n0:(\d+)$/gm, (_all, name: string, sec: string) => `${name}\n0 minutes ${Number(sec)} seconds\n0:${sec}\n${name} 0 minutes ${Number(sec)} seconds`);
+		expect(spoken).toContain("Sam Lee 0 minutes 10 seconds");
+		expect(parseCaptions(spoken)).toMatchObject(same);
+	});
+	it("one person who speaks throughout is not named in the text", () => {
+		const alone = "Ada Lovelace\n0:03\nGood morning.\nAda Lovelace\n0:09\nWe sort lists today.\nAda Lovelace\n1:04\nBubble sort is slow.";
+		expect(parseCaptions(alone)).toMatchObject({ speakers: ["Ada Lovelace"], segments: [{ text: "Good morning." }, { text: "We sort lists today." }, { text: "Bubble sort is slow." }] });
+	});
+	it("a video's words between the times are no names", () => {
+		const video = "0:00\nwelcome back everyone\ntoday we sort\n0:05\nokay\nso bubble sort\n0:11\nokay\ntoday we sort\n0:16\nis slow";
+		expect(parseCaptions(video)?.segments.map((s) => s.text)).toEqual(["welcome back everyone today we sort", "okay so bubble sort", "okay today we sort", "is slow"]);
+	});
 });
 
 describe("Whisper over the noise of a break", () => {

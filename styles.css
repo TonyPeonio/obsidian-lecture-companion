@@ -458,7 +458,8 @@
 }
 
 .lc-import-form.is-hidden,
-.lc-import-form > .is-hidden {
+.lc-import-form > .is-hidden,
+.lc-hosted-key > .is-hidden {
 	display: none;
 }
 

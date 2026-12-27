@@ -105,7 +105,7 @@ describe("the same recording again", () => {
 		await panel.press(t("panel.stop"));
 		await settled(app);
 		const audio = app.paths().find((p) => p.endsWith(".webm")) ?? "";
-		answerSpeech((n) => `Richtige Worte Nummer ${n} auf Deutsch, wie sie gesagt wurden.`);
+		answerSpeech((n) => `Richtige Worte Nummer ${n} auf Deutsch, wie sie heute in der Vorlesung gesagt wurden.`);
 		machine.audio = 100;
 		const bytes = app.app.vault.adapter.files.get(audio)?.data as unknown as BlobPart;
 		await choose(panel, audio.split("/").pop(), bytes);

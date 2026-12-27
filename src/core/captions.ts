@@ -84,12 +84,30 @@ const longestSaid = (text: string): number => 5 + text.split(/\s+/).filter(Boole
 /** "Ada Lovelace   0:03", with the words below it: how Teams, Word and Otter write a transcript. */
 const NAMED_TIME = /^(\p{L}[^\t]{0,60}?)(?:[ \u00a0]{2,}|\s*\t\s*)((?:\d{1,2}:)?\d{1,3}:\d{2})$/u;
 
+/**
+ * "Ada Lovelace", below it "0:03", below that the words: how the web pages of Teams and Zoom copy a transcript.
+ * Gives the lines that are such names, by their place; empty when it is another kind. Every time then has a line
+ * above it that is no sentence, there are words and the next name between two times, and names come again.
+ */
+function namesAbove(said: string[]): Set<number> {
+	const times = said.flatMap((line, i) => (/^(?:\d{1,2}:)?\d{1,3}:\d{2}$/.test(line) ? [i] : []));
+	const names = times.map((at) => said[at - 1] ?? "");
+	const apart = times.every((at, i) => i === 0 || at - (times[i - 1] ?? 0) >= 3);
+	if (times.length < 3 || !apart || !names.every((n) => /^\p{L}[^\t]{0,60}[^\s.!?,;:…]$/u.test(n)) || new Set(names).size * 2 > names.length) return new Set();
+	return new Set(times.map((at) => at - 1));
+}
+
 /** Lines that begin with, or consist of, a time: `0:00` then the words, or `0:00 the words`. */
 function pastedLines(lines: string[]): Cue[] {
 	const cues: Cue[] = [];
 	const TIMED = /^[[(]?((?:\d{1,2}:)?\d{1,3}:\d{2})[\])]?(?:\s*[-–—:]?\s+(.*))?$/;
 	const said = lines.map((l) => l.trim()).filter((l) => l && !SPOKEN_TIME.test(l));
+	const names = namesAbove(said);
 	for (const [i, line] of said.entries()) {
+		if (names.has(i)) continue;
+		// Below the time, once more for screen readers: "Ada Lovelace 0 minutes 3 seconds".
+		const name = names.has(i - 2) ? (said[i - 2] ?? "") : "";
+		if (name && line.startsWith(name) && SPOKEN_TIME.test(line.slice(name.length).trim())) continue;
 		const by = NAMED_TIME.exec(line);
 		const since = by ? parseTimestamp(by[2] ?? "") : null;
 		if (by && since !== null) {
@@ -99,7 +117,8 @@ function pastedLines(lines: string[]): Cue[] {
 		const m = TIMED.exec(line);
 		const at = m ? parseTimestamp(m[1] ?? "") : null;
 		if (m && at !== null) {
-			cues.push({ start: at, end: at, text: cleanCue((m[2] ?? "").replace(/^(?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+/i, "")) });
+			const speaker = names.has(i - 1) ? said[i - 1] : undefined;
+			cues.push({ start: at, end: at, text: cleanCue((m[2] ?? "").replace(/^(?:\d+\s*(?:hours?|minutes?|seconds?)[,\s]*)+/i, "")), ...(speaker ? { speaker } : {}) });
 			continue;
 		}
 		const last = cues[cues.length - 1];

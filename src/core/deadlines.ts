@@ -69,6 +69,9 @@ export function deadlineKey(line: string): string {
 		.trim();
 }
 
+/** The key of a bullet that has lost its list mark already: "5. Oktober: …" begins with a day, not with a second mark. */
+const bulletKey = (bullet: string): string => deadlineKey(`- ${bullet}`);
+
 function saysNothing(key: string): boolean {
 	return key === "" || NOTHING.test(key) || NOTHING_SAID.test(key) || NOTHING_ELSEWHERE.has(key);
 }
@@ -154,12 +157,12 @@ export function newDeadlines(courseNote: string, source: DeadlineSource): string
 	for (const key of source.offered?.keys ?? []) seenWords.add(key);
 	for (const s of source.offered?.times ?? []) seenTimes.add(s);
 	for (const bullet of deadlineBullets(source.previous ?? "")) {
-		seenWords.add(deadlineKey(bullet));
+		seenWords.add(bulletKey(bullet));
 		for (const s of stamps(bullet)) seenTimes.add(s);
 	}
 	const out: string[] = [];
 	for (const bullet of bullets) {
-		const key = deadlineKey(bullet);
+		const key = bulletKey(bullet);
 		if (seenWords.has(key) || stamps(bullet).some((s) => seenTimes.has(s))) continue;
 		// Two announcements in one paragraph share a timestamp, so within one summary only the words are compared.
 		seenWords.add(key);
@@ -207,7 +210,7 @@ export function withOffered(list: OfferedDeadlines[], lecture: string, summary: 
 	const keys = new Set(before?.keys ?? []);
 	const times = new Set(before?.times ?? []);
 	for (const bullet of bullets) {
-		keys.add(deadlineKey(bullet));
+		keys.add(bulletKey(bullet));
 		for (const s of stamps(bullet)) times.add(s);
 	}
 	const entry: OfferedDeadlines = { lecture, keys: [...keys].slice(-MAX_OFFERED_PER_LECTURE), times: [...times].slice(-MAX_OFFERED_PER_LECTURE) };

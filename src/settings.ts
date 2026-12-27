@@ -244,13 +244,19 @@ export const DEFAULT_SETTINGS: LectureCompanionSettings = {
 /** The summary threshold of 0.5.0 to 0.8.1, kept by everyone who had the plugin then. */
 export const SUMMARY_THRESHOLD_BEFORE_0_9 = 80;
 
+/** The saved values without those a setting cannot have (null, a list): left by a hand or a sync in data.json, one of them would keep the plugin from starting. */
+function usable(saved: Partial<LectureCompanionSettings>): Partial<LectureCompanionSettings> {
+	const kinds = new Map(Object.entries(DEFAULT_SETTINGS).map(([key, value]) => [key, typeof value]));
+	return Object.fromEntries(Object.entries(saved).filter(([key, value]) => !kinds.has(key) || typeof value === kinds.get(key)));
+}
+
 /**
  * Settings saved by an earlier version, with defaults filled in. Before 0.3.0 Canvas was the only
  * course site, so a saved Canvas URL and token mean "Canvas"; and an existing install has seen
  * the plugin already, so it skips the first-run checklist.
  */
 export function migrateSettings(saved: Partial<LectureCompanionSettings> | null | undefined): LectureCompanionSettings {
-	const out: LectureCompanionSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+	const out: LectureCompanionSettings = { ...DEFAULT_SETTINGS, ...usable(saved ?? {}) };
 	// A new install has no notes from before 0.1.19 to move: a note beside a course's folder is the
 	// student's own. (undefined: the settings could not be read, and nothing is known.)
 	if (saved === null) {

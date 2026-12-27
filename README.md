@@ -98,6 +98,9 @@ The [guide](docs/guide.md) describes all of it, with every command and setting.
 - With an API key, the audio is sent to the service you chose while you record, and the transcript,
   slide text and your notes on that lecture when a summary is written. The setup says so before you
   switch it on. It is off unless you do.
+- Outside your vault, the plugin runs the programs you installed: `whisper-server`, and PowerPoint or
+  LibreOffice to turn slides into PDFs, through a temporary folder. On Windows, the setup can open an
+  installer script, after you confirm, that downloads whisper.cpp from github.com into your user profile.
 - Recordings and notes are ordinary files in your vault. Keys and tokens are stored in the plugin's
   `data.json` there.
 

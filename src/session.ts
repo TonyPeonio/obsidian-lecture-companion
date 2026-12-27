@@ -2,10 +2,10 @@
 // Owned by the plugin so the sidebar view can close and reopen without losing the session.
 
 import { LcNotice as Notice, logError, noteWritten } from "./report-modal";
-import { Chunker } from "./core/audio/chunker";
+import { Chunker, inPlace } from "./core/audio/chunker";
 import { TranscriptionPipeline, type PipelineProgress, type TranscriptSegment } from "./core/audio/pipeline";
 import { flashcardsOfNote } from "./core/anki";
-import { generateFlashcards, renderFlashcards, SECTION_FLASHCARDS, type FlashcardInput } from "./core/flashcards";
+import { generateFlashcards, SECTION_FLASHCARDS, withOwnCards, type FlashcardInput } from "./core/flashcards";
 import { extractTodos, headingsBelow, safeFileName, sectionBody, SECTION_SLIDES, SECTION_SUMMARY, SECTION_TRANSCRIPT, toISODate, transcriptToMarkdown } from "./core/notes";
 import { buildCatchUpMessages } from "./core/catchup";
 import { deadlineBullets, SECTION_DEADLINES } from "./core/deadlines";
@@ -17,6 +17,7 @@ import { waitingNotice } from "./core/waiting-runner";
 import { cleanTypedNote, gapOfLine, hasGaps, recentText, renderTranscript, SLIDE_LINK_TAIL, type MarkKind, type TranscriptGap, type TranscriptMark } from "./core/transcript";
 import { requestPrompt } from "./core/vocab";
 import { withoutRecording } from "./core/play-target";
+import { applyGapFills, type GapFill } from "./core/retranscribe";
 import { progressLabel, summarizeLectureDetailed, tidyAnswer, tooShortToSummarize } from "./core/summarize";
 import { serviceNotReady } from "./core/service-errors";
 import { chunkLengths, sendWav, speechUrl } from "./speech";
@@ -76,6 +77,8 @@ export interface MovedRecording {
  * long enough for a sync client or a virus scanner to let go of it, short enough not to be felt.
  */
 const AUDIO_CLOSE_TRIES = 10;
+/** Every summary has one of the two (see `writeSummary`). */
+const HEADING_OR_TIME = /^#{1,6} |\[\d{1,2}:\d{2}(?::\d{2})?\]/m;
 const AUDIO_CLOSE_PAUSE_MS = 250;
 
 /** A file the user picked. `again`: the note has this recording already, at `path`; its transcript is written anew. */
@@ -178,6 +181,12 @@ export class LectureSession {
 	 * and follows a note that is renamed (`notesRenamed`).
 	 */
 	private deadlinesOwed = new Map<string, string>();
+	/**
+	 * Lectures (keys as in `deadlinesOwed`) that had no summary when they were recorded: what stands under Summary before
+	 * the first one is the student's own, whatever it looks like. Kept over a restart by main.ts.
+	 */
+	readonly noSummaryYet = new Set<string>();
+	saveNoSummaryYet = (): void => undefined;
 	/** The writes of the note that typed notes asked for, one after the other; never rejects. */
 	private typedSaved: Promise<void> = Promise.resolve();
 	/** Resolved unless a session is starting and its note is not known yet (see `targetSettled`). */
@@ -368,6 +377,20 @@ export class LectureSession {
 			moved.set(`${movedTo(path)}${rest}`, before);
 		}
 		this.deadlinesOwed = moved;
+		const none = [...this.noSummaryYet].map((key) => key.replace(/^[^\n]*/, (path) => movedTo(path)));
+		this.noSummaryYet.clear();
+		for (const key of none) this.noSummaryYet.add(key);
+		this.saveNoSummaryYet();
+	}
+
+	/**
+	 * A missing part of an earlier recording was written into this note ("Transcribe the missing parts",
+	 * begun before this recording): the copy of the earlier transcript, which every write of this
+	 * recording puts back, gets it too.
+	 */
+	partFilled(target: NoteTarget, fill: GapFill): void {
+		if (!this.isLive || this.target?.path !== target.path || this.target.parentHeading !== target.parentHeading) return;
+		this.priorTranscript = applyGapFills(this.priorTranscript, [fill]);
 	}
 
 	private awaitTarget(): void {
@@ -476,6 +499,7 @@ export class LectureSession {
 			// entry of another recording is still in the journal and is about to be dealt with).
 			this.plugin.waiting?.interrupt();
 			await this.plugin.recoverInterruptedRecording(true);
+			if (!cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_SUMMARY)) ?? "", false)) this.setNoSummary(this.target, true);
 			// A second recording of the same lecture appends instead of wiping the first.
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
 			const settings = this.plugin.settings;
@@ -803,7 +827,16 @@ export class LectureSession {
 	/** Writes the transcript, matches slides and (optionally) summarizes; ends in "done". */
 	private async finish(): Promise<void> {
 		const leaving = this.leaving.signal;
-		await this.writeTranscript();
+		// Another program may hold the note for a moment, as it may the audio (see AUDIO_CLOSE_TRIES).
+		for (let tries = 1; ; tries++) {
+			try {
+				await this.writeTranscript();
+				break;
+			} catch (err) {
+				if (tries >= AUDIO_CLOSE_TRIES) throw err;
+				await new Promise((resolve) => window.setTimeout(resolve, AUDIO_CLOSE_PAUSE_MS));
+			}
+		}
 		// Audio closed, transcript written: the recording is no longer open.
 		this.closeJournal();
 		this.level = 0;
@@ -971,6 +1004,7 @@ export class LectureSession {
 		if (!this.target) return;
 		const now = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_SUMMARY)) ?? "", false);
 		if (now) return;
+		this.setNoSummary(this.target, true);
 		const policy = batteryPolicy(this.plugin.settings);
 		// The battery is named only when it is what the lecture waits for: not on a computer without
 		// one (or full on mains), and not when the transcript waits for a Whisper that did not start.
@@ -1063,10 +1097,10 @@ export class LectureSession {
 			// Feed in 100 ms frames so chunk boundaries fall at pauses, exactly like the mic path.
 			const frame = TARGET_RATE / 10;
 			for (let i = 0; i < pcm.length; i += frame) {
-				for (const chunk of this.chunker.push(pcm.subarray(i, Math.min(pcm.length, i + frame)))) this.pipeline.enqueue(chunk);
+				for (const chunk of this.chunker.push(pcm.subarray(i, Math.min(pcm.length, i + frame)))) this.pipeline.enqueue(inPlace(chunk, pcm, TARGET_RATE));
 			}
 			const last = this.chunker.flush();
-			if (last) this.pipeline.enqueue(last);
+			if (last) this.pipeline.enqueue(inPlace(last, pcm, TARGET_RATE));
 			this.pipeline.setRecorded(this.chunker.recordedSec);
 			// The file is queued: the list is told now, when it can see how much of Whisper this takes
 			// (its summaries go on beside it; its transcripts wait, and no waiting recording is decoded).
@@ -1134,7 +1168,10 @@ export class LectureSession {
 			this.target = await this.plugin.ensureLectureNote(name, date);
 			if (this.disposed) throw new Error("Lecture Companion was unloaded; nothing is imported.");
 			this.settle();
+			// A recording whose note could not be written at Stop is still in the journal (see `start`).
+			this.journalOpen = false;
 			this.plugin.waiting?.interrupt();
+			await this.plugin.recoverInterruptedRecording(true);
 			this.priorTranscript = cleanTranscript((await this.plugin.vault.readSection(this.target, SECTION_TRANSCRIPT)) ?? "", true);
 			this.status = "transcribing";
 			this.segments.push(...segments);
@@ -1169,7 +1206,7 @@ export class LectureSession {
 			if (!summary) return 0;
 			// With the setting on, the summary has just made them.
 			const made = flashcardsOfNote(`## ${SECTION_FLASHCARDS}\n${await section(SECTION_FLASHCARDS)}`).length;
-			if (made > 0) return made;
+			if (this.plugin.settings.flashcards && made > 0) return made;
 		}
 		const transcript = (await section(SECTION_TRANSCRIPT)) || cleanTranscript((await this.plugin.vault.readOwnNotes(target)) ?? "", false).trim();
 		const slideText = await section(SECTION_SLIDES);
@@ -1418,7 +1455,9 @@ export class LectureSession {
 			},
 		);
 		// Under the Summary heading ("##" in a lecture note, one below the date's in a date section), or the next summary would not replace them.
-		const text = headingsBelow(result.text, target.parentHeading ? (/^#+/.exec(target.parentHeading)?.[0].length ?? 2) + 1 : 2);
+		// With a heading in any case: by it (or a time) a summary is told from the student's own words (`keepWordsUnderPlaceholder`).
+		const answer = !result.text || HEADING_OR_TIME.test(result.text) ? result.text : `### Overview\n${result.text}`;
+		const text = headingsBelow(answer, target.parentHeading ? (/^#+/.exec(target.parentHeading)?.[0].length ?? 2) + 1 : 2);
 		// An empty answer is no summary: what is in the note stays, and the waiting list tries again.
 		if (!text) throw new Error(t("err.emptySummary"));
 		if (!background) {
@@ -1444,6 +1483,7 @@ export class LectureSession {
 		await this.keepWordsUnderPlaceholder(target);
 		const replaced = (await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "";
 		await this.plugin.vault.writeSection(target, SECTION_SUMMARY, text, "replace");
+		this.setNoSummary(target, false);
 		// From here until the deadlines are in the course note, this summary's bullets are owed: the
 		// list's work can be stopped at each of the questions below (the user records into this note,
 		// asks the chat model for something, the battery falls), and the summary written next would
@@ -1489,18 +1529,28 @@ export class LectureSession {
 		// Opt-in: answer the review questions from the transcript and write them as Spaced Repetition cards.
 		if (settings.flashcards && kind === "lecture" && text) {
 			await allowWrite();
-			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined, conversation: result.conversation }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
+			await this.writeFlashcards(target, { course: series, date, summary: text, transcript, slideText: slideText || undefined, replaced, conversation: result.conversation }, this.plugin.chatModel(), settings.numCtx, signal, client, allowWrite);
 		}
 		return { text, tooShort: null };
+	}
+
+	/** Whether the lecture still has no summary (see `noSummaryYet`). */
+	private setNoSummary(target: NoteTarget, none: boolean): void {
+		const key = `${target.path}\n${target.parentHeading ?? ""}`;
+		if (this.noSummaryYet.has(key) === none) return;
+		if (none) this.noSummaryYet.add(key);
+		else this.noSummaryYet.delete(key);
+		this.saveNoSummaryYet();
 	}
 
 	/** What the student wrote beside "No summary yet" or "The summary will be written …", or in its place, goes to My notes before the first summary takes it. */
 	private async keepWordsUnderPlaceholder(target: NoteTarget): Promise<void> {
 		const lines = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").split("\n");
-		const own = lines.filter((l) => !isSummaryPlaceholder(l) && l.trim() !== "_No summary yet._");
+		const own = lines.filter((l) => !isSummaryPlaceholder(l) && !/^_(?:No summary yet|The model returned an empty summary)\._$/.test(l.trim()));
 		const words = own.join("\n").trim();
 		// A summary has headings or times; words with neither are not one.
-		const typed = own.length < lines.length || !/^#{1,6} |\[\d{1,2}:\d{2}(?::\d{2})?\]/m.test(words);
+		const none = this.noSummaryYet.has(`${target.path}\n${target.parentHeading ?? ""}`);
+		const typed = own.length < lines.length || none || !HEADING_OR_TIME.test(words);
 		if (typed && words) await this.plugin.vault.writeSection(target, "My notes", words, "append");
 	}
 
@@ -1523,8 +1573,8 @@ export class LectureSession {
 	}
 
 	/**
-	 * Answers the summary's review questions from the transcript and replaces the `## Flashcards`
-	 * section (never duplicated on a re-run). A failure here is reported but does not fail the summary.
+	 * Answers the summary's review questions from the transcript and replaces the cards of the `## Flashcards`
+	 * section (never duplicated on a re-run; cards the student wrote there stay). A failure here is reported but does not fail the summary.
 	 */
 	private async writeFlashcards(target: NoteTarget, input: FlashcardInput, model: string, numCtx: number, signal: AbortSignal, client: ChatClient, allowWrite: () => Promise<void>): Promise<number> {
 		try {
@@ -1534,7 +1584,8 @@ export class LectureSession {
 				return 0;
 			}
 			await allowWrite();
-			await this.plugin.vault.writeSection(target, SECTION_FLASHCARDS, renderFlashcards(cards), "replace");
+			const there = (await this.plugin.vault.readSection(target, SECTION_FLASHCARDS)) ?? "";
+			await this.plugin.vault.writeSection(target, SECTION_FLASHCARDS, withOwnCards(cards, there, [input.summary, input.replaced ?? ""]), "replace");
 			new Notice(t(cards.length === 1 ? "notice.card" : "notice.cards", { count: cards.length }), 4000);
 			return cards.length;
 		} catch (err) {

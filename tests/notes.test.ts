@@ -342,7 +342,13 @@ describe("import helpers", () => {
 		expect(detectDate("Nov 5 2026")).toBe("2026-11-05");
 		expect(detectDate("November 5th, 2026")).toBe("2026-11-05");
 		expect(detectDate("5 Nov 2026")).toBe("2026-11-05");
-		expect(detectDate("Oct 14", new Date(2026, 0, 1))).toBe("2026-10-14");
+		expect(detectDate("Oct 14", new Date(2026, 9, 1))).toBe("2026-10-14");
+		// Notes are of days gone by: in January, last autumn's.
+		expect(detectDate("Oct 14", new Date(2026, 0, 1))).toBe("2025-10-14");
+		expect(detectDate("10月14日", new Date(2026, 0, 1))).toBe("2025-10-14");
+		expect(detectDate("Jan 14", new Date(2026, 0, 1))).toBe("2026-01-14");
+		expect(detectDate("2026-9-5 Intro")).toBe("2026-09-05");
+		expect(detectDate("2026.9.12")).toBe("2026-09-12");
 		expect(detectDate("Sorting algorithms")).toBeNull();
 		expect(detectDate("CSCI578 week 3")).toBeNull();
 	});

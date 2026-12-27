@@ -14,7 +14,7 @@ import { PLAY_WAIT_MS, playTarget, startOrPutAway } from "./play-api";
 const AUDIO_EXT = /^(?:webm|ogg|oga|opus|m4a|mp3|wav|flac|aac|mp4|m4v|mov|mkv|3gp)$/i;
 
 export class TimestampLinks {
-	private player?: { wrap: HTMLElement; audio: HTMLAudioElement; label: HTMLElement };
+	private player?: { wrap: HTMLElement; audio: HTMLAudioElement; label: HTMLElement; page: Document };
 	/** Counts the takeovers of the floating player: a `playFile` that gives up touches it only while no newer one took it. */
 	private claims = 0;
 
@@ -196,6 +196,12 @@ export class TimestampLinks {
 	/** The floating player, shown with `file` in it; each call takes it over (`claims`). */
 	private floatingPlayer(file: TFile, src: string): HTMLAudioElement {
 		this.claims++;
+		// Made in another window, which may be closed by now (a note in a window of its own): made again in this one.
+		if (this.player && this.player.page !== activeDocument) {
+			this.player.audio.pause();
+			this.player.wrap.remove();
+			this.player = undefined;
+		}
 		if (!this.player) {
 			const wrap = activeDocument.body.createDiv({ cls: "lc-player" });
 			const label = wrap.createDiv({ cls: "lc-player-label" });
@@ -205,7 +211,7 @@ export class TimestampLinks {
 				audio.pause();
 				wrap.addClass("is-hidden");
 			});
-			this.player = { wrap, audio, label };
+			this.player = { wrap, audio, label, page: activeDocument };
 		}
 		const p = this.player;
 		p.wrap.removeClass("is-hidden");
