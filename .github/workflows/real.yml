@@ -55,6 +55,9 @@ jobs:
           export OBSIDIAN_SWITCHES="--use-fake-ui-for-media-stream
           --use-fake-device-for-media-stream
           --use-file-for-fake-audio-capture=$wav"
+          # On macOS the browser's audio process may not read the file, and the microphone never answers.
+          if [ "$RUNNER_OS" = macOS ]; then export OBSIDIAN_SWITCHES="$OBSIDIAN_SWITCHES
+          --no-sandbox"; fi
           run=(npx wdio run ./wdio.conf.mts --spec ./e2e/real/real-lecture.e2e.ts --mochaOpts.timeout 420000)
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" "${run[@]}"; else "${run[@]}"; fi
 

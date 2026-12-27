@@ -196,7 +196,7 @@ export function nodeServerDeps(): ServerDeps {
 					let page = "";
 					res.on("data", (d: Buffer) => (page += page.length < 4000 ? d.toString() : ""));
 					res.on("error", () => resolve(false));
-					res.on("end", () => resolve(/whisper/i.test(`${res.headers.server ?? ""} ${page}`)));
+					res.on("end", () => resolve(/whisper/i.test(`${String(res.headers.server ?? "")} ${page}`)));
 				});
 				req.on("timeout", () => {
 					req.destroy();

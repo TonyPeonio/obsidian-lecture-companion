@@ -206,9 +206,11 @@ describe("a real lecture", function () {
 		console.debug(`asked: ${asked.join(", ")}\n${note.text}`);
 
 		// The recording: on disk, as long as the lecture, and it plays from a clicked time.
-		const audio = /!\[\[([^\]|]+\.(?:webm|ogg))/.exec(note.text)?.[1] ?? "";
-		const file = path.join(await vaultPath(), ...audio.split("/"));
-		expect(statSync(file).size).toBeGreaterThan(20_000);
+		const embed = /!\[\[([^\]|]+\.(?:webm|ogg))/.exec(note.text)?.[1] ?? "";
+		// The link is as short as Obsidian makes it, so Obsidian says which file it is.
+		const audio = await browser.executeObsidian(({ app }, link, from) => app.metadataCache.getFirstLinkpathDest(link, from)?.path ?? "", embed, note.path);
+		expect(audio).not.toBe("");
+		expect(statSync(path.join(await vaultPath(), ...audio.split("/"))).size).toBeGreaterThan(20_000);
 		await browser.executeObsidian(async ({ app, obsidian }, p) => {
 			const f = app.vault.getAbstractFileByPath(p);
 			if (f instanceof obsidian.TFile) await app.workspace.getLeaf(true).openFile(f, { state: { mode: "preview" } });

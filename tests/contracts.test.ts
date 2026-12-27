@@ -116,7 +116,7 @@ describe("the settings in data.json", () => {
 describe("what is kept on this device", () => {
 	it("is kept under these names", () => {
 		const keys = [...code.matchAll(/_KEY = "([^"]+)"/g)].map((m) => m[1]).sort();
-		expect(keys).toEqual(["lecture-companion-deadlines-offered", "lecture-companion-inbox-not-now", "lecture-companion-inbox-run", "lecture-companion-open-recording", "lecture-companion-waiting-lectures", "lecture-companion-whisper-speeds"]);
+		expect(keys).toEqual(["lecture-companion-deadlines-offered", "lecture-companion-inbox-not-now", "lecture-companion-inbox-run", "lecture-companion-open-recording", "lecture-companion-waiting-lectures", "lecture-companion-whisper-running", "lecture-companion-whisper-speeds"]);
 	});
 
 	// A recording that was cut off by an update of the plugin is read by the next version.
