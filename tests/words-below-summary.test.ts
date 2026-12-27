@@ -54,6 +54,15 @@ describe("words typed below a summary", () => {
 		expect(section(await summarize(app), "My notes")).toBe("");
 	});
 
+	it("below action items, of which the last is ticked", async () => {
+		model("### Action items\n- [ ] Ada sends the slides [1:10]\n- [ ] Sam books a room [2:30]");
+		const app = await start();
+		await summarize(app);
+		await app.write(NOTE, app.read(NOTE).replace(/^- \[ \] (Sam books a room.*)$/m, "- [x] $1\n\nMY WORDS"));
+		expect(section(app.read(NOTE), "Summary")).toMatch(/- \[x\] Sam books a room.*\n\nMY WORDS$/);
+		expect(section(await summarize(app), "My notes")).toBe("MY WORDS");
+	});
+
 	it("after a restart and a new name of the note", async () => {
 		model();
 		const first = await start();

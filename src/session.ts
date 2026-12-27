@@ -1586,7 +1586,9 @@ export class LectureSession {
 		const lines = ((await this.plugin.vault.readSection(target, SECTION_SUMMARY)) ?? "").split("\n");
 		const key = `${target.path}\n${target.parentHeading ?? ""}\n`;
 		const end = [...this.summaryEnds].find((known) => known.startsWith(key))?.slice(key.length);
-		const at = end ? lines.map((l) => l.trim()).lastIndexOf(end) : -1;
+		// An action item may be ticked by now.
+		const open = (line: string): string => line.trim().replace(/\[[xX]\]/, "[ ]");
+		const at = end ? lines.map(open).lastIndexOf(open(end)) : -1;
 		if (at >= 0) {
 			const below = lines.slice(at + 1).join("\n").trim();
 			if (below) await this.plugin.vault.writeSection(target, "My notes", below, "append");
