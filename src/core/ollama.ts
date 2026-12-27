@@ -6,6 +6,7 @@
 // thinking capability answers 400 `... does not support thinking`.
 
 import { said } from "../i18n-en";
+import { untilAborted } from "./abort";
 
 export interface ChatMessage {
 	role: "system" | "user" | "assistant";
@@ -113,7 +114,7 @@ export class OllamaClient implements ChatClient {
 		} catch (err) {
 			if (req.signal?.aborted) throw err;
 			if (!this.fallback) throw this.unreachable(err);
-			const r = await this.reached(this.fallback(url, "POST", JSON.stringify({ ...body, stream: false })));
+			const r = await untilAborted(this.reached(this.fallback(url, "POST", JSON.stringify({ ...body, stream: false }))), req.signal);
 			if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
 			const json = parseJson(r.text);
 			if (typeof json.error === "string") throw new OllamaError(json.error);

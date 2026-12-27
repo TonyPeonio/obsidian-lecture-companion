@@ -8,6 +8,17 @@ export function abortError(message = "Cancelled"): Error {
 	return err;
 }
 
+/** `work` that cannot be stopped itself (Obsidian's `requestUrl`): it is not waited for any more once the signal is given. */
+export function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return work;
+	return new Promise<T>((resolve, reject) => {
+		const stop = (): void => reject(abortError());
+		if (signal.aborted) stop();
+		signal.addEventListener("abort", stop, { once: true });
+		void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+	});
+}
+
 export function isAbortError(err: unknown): boolean {
 	return typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError";
 }

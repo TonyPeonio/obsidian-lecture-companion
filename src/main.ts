@@ -133,6 +133,8 @@ export default class LectureCompanionPlugin extends Plugin {
 	 * user's own), and the notes named here are left alone entirely.
 	 */
 	private manualFillPaths: string[] = [];
+	/** The notes whose slides the student is being asked about right now. */
+	private slidesAsked = new Set<string>();
 	/** What the waiting list is told about the user's own work (see core/waiting-gates). */
 	private gates: WaitingGates = waitingGates({
 		session: () => this.session,
@@ -891,6 +893,10 @@ export default class LectureCompanionPlugin extends Plugin {
 		if (ctx.canWrite()) await this.readOwnDecks(target, () => ctx.canWrite());
 		await this.session.targetSettled();
 		if (this.settings.alignSlides && ctx.canWrite()) await this.alignSlidesInNote(target, false);
+		// Nobody was asked, and the student would look for the slides in vain.
+		if (mode !== "ask" || !this.lms().configured || this.isMeeting(course) || !this.canvasCourseFor(course) || this.slidesAsked.has(target.path) || !ctx.canWrite()) return;
+		if (cleanTranscript((await this.vault.readSection(target, SECTION_SLIDES)) ?? "", false)) return;
+		new Notice(t("wait.noSlides", { lecture: lectureLabel(entry), command: t("cmd.chooseSlides") }), 15_000);
 	}
 
 	/** Puts "no summary yet" back where the note still says a summary is coming and none will be written. */
@@ -2630,7 +2636,12 @@ export default class LectureCompanionPlugin extends Plugin {
 	/** Called by the session after the transcript is written and before the summary. `canWrite` false: nothing is attached any more. */
 	async matchSlidesForSession(course: string, date: string, target: NoteTarget, transcript: string, canWrite?: () => boolean): Promise<void> {
 		if (this.settings.slideMatching === "off") return;
-		await this.matchSlides(course, date, target, transcript, this.settings.slideMatching, canWrite);
+		this.slidesAsked.add(target.path);
+		try {
+			await this.matchSlides(course, date, target, transcript, this.settings.slideMatching, canWrite);
+		} finally {
+			this.slidesAsked.delete(target.path);
+		}
 	}
 
 	/**

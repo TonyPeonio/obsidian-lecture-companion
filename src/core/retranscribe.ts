@@ -76,6 +76,11 @@ export interface GapFillResult {
 	 * there is not known, so the line is not removed.
 	 */
 	unsent: number;
+	/**
+	 * Those of `noAudio` and `unsent` that run to the end of a recording that was cut off, where it
+	 * could be read and holds nothing more to transcribe: a later run would find the same. Left out: none.
+	 */
+	nothingMore?: number;
 	/** The work was stopped through `signal` before every line had its turn; lines not reached are in no count. */
 	aborted: boolean;
 	fills: GapFill[];
@@ -146,6 +151,7 @@ async function fillEach(section: string, deps: GapFillDeps): Promise<GapFillResu
 			// were never written, and then the lecture went on where the file stops: the line is the
 			// only thing that says so, and nothing was heard that could take its place. It stays.
 			result.noAudio++;
+			if (gap.end === Infinity) result.nothingMore = (result.nothingMore ?? 0) + 1;
 			continue;
 		}
 		// The recording ends inside the stretch (its last slices were never written): what it holds is
@@ -237,6 +243,7 @@ async function fillEach(section: string, deps: GapFillDeps): Promise<GapFillResu
 			// Still nothing to send. A line is only ever removed for text written in its place or for
 			// audio that was sent and came back empty, never for audio that was not sent: it stays.
 			result.unsent++;
+			if (gap.end === Infinity) result.nothingMore = (result.nothingMore ?? 0) + 1;
 			continue;
 		}
 		const fill: GapFill = { line: gap.text, audio: gap.audio, text: renderTranscript(run.segments, { gaps: rest ? [...run.failed, rest] : run.failed, markQuestions: deps.markQuestions }) };

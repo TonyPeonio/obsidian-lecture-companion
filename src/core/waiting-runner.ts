@@ -964,7 +964,7 @@ export class WaitingRunner {
 				if (!this.deps.noteExists(e.path)) return this.gone(e);
 				// Interrupted is not failed: the lecture waits on with the count it had.
 				if (signal.aborted || result?.aborted) return;
-				const left = result ? result.failedAgain + result.noAudio + result.shortAudio + result.unsent : 0;
+				const left = result ? result.failedAgain + result.noAudio + result.shortAudio + result.unsent - (result.nothingMore ?? 0) : 0;
 				if (left > 0) return this.failed(e, `${left} part${left === 1 ? "" : "s"} of the transcript could not be written from the recording`);
 				const stored = this.patch(e, (s) => ({ ...s, owed: { ...s.owed, transcript: false }, attempts: 0 }));
 				if (!stored) return;

@@ -559,6 +559,7 @@ export const EN = {
 	"wait.finishedTranscript": "{lecture} is finished: the transcript was written from the recording.",
 	"wait.finishedSummary": "{lecture} is finished: the summary was written.",
 	"wait.finishedBoth": "{lecture} is finished: the transcript was written from the recording and the summary was written.",
+	"wait.noSlides": "No slides were added to {lecture}: in the background you are not asked which ones. To choose them, open the note and run “{command}”.",
 	"wait.givenUp": "{lecture} was tried {times} times in the background and is still not finished, so it was taken off the waiting list. To try by hand, open {note} and run “{command}”.",
 	"wait.givenUpBoth": "{lecture} was tried {times} times in the background and is still not finished, so it was taken off the waiting list. To try by hand, open {note} and run “{first}” and then “{second}”.",
 	"wait.noteGone": "The note of {lecture} is no longer where the lecture was recorded (moved, renamed or deleted), so the lecture was taken off the list of lectures waiting to be finished. Nothing was written.",

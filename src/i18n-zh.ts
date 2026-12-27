@@ -547,6 +547,7 @@ export const ZH: Translation = {
 	"wait.finishedTranscript": "{lecture} 已完成：已根据录音写出转写。",
 	"wait.finishedSummary": "{lecture} 已完成：已写出摘要。",
 	"wait.finishedBoth": "{lecture} 已完成：已根据录音写出转写，并写出了摘要。",
+	"wait.noSlides": "{lecture} 没有附上课件：在后台完成时不会询问是哪一份。要选择课件，请打开笔记并运行“{command}”。",
 	"wait.givenUp": "{lecture} 在后台尝试了 {times} 次仍未完成，因此已移出等待列表。要手动尝试，请打开 {note} 并运行“{command}”。",
 	"wait.givenUpBoth": "{lecture} 在后台尝试了 {times} 次仍未完成，因此已移出等待列表。要手动尝试，请打开 {note}，先运行“{first}”，再运行“{second}”。",
 	"wait.noteGone": "{lecture} 的笔记已不在录制时的位置（被移动、重命名或删除），因此这节课已移出等待列表。没有写入任何内容。",

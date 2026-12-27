@@ -867,7 +867,7 @@ export class LectureView extends ItemView {
 			if (percent > above) return t("panel.audioOnlyBatteryRising", { percent, resumeAt: Math.min(100, above + HOLD_RELEASE_MARGIN) });
 			return t("panel.audioOnlyBattery", { percent, above });
 		}
-		if (capturing && session.lagSec > LAGGING_SEC && !speechUrl(this.plugin.settings)) return t("panel.tooSlow", { model: this.plugin.settings.whisperModel });
+		if (capturing && session.tooSlow && !speechUrl(this.plugin.settings)) return t("panel.tooSlow", { model: this.plugin.settings.whisperModel });
 		if (!capturing && session.autoStopNotice) return session.autoStopNotice;
 		// The lectures that wait have their own line (`renderQueue`), also during a recording.
 		return "";

@@ -548,6 +548,7 @@ export const FR: Translation = {
 	"wait.finishedTranscript": "{lecture} : terminé. La transcription a été écrite à partir de l’enregistrement.",
 	"wait.finishedSummary": "{lecture} : terminé. Le résumé a été écrit.",
 	"wait.finishedBoth": "{lecture} : terminé. La transcription a été écrite à partir de l’enregistrement, et le résumé aussi.",
+	"wait.noSlides": "{lecture} : aucune diapositive n’a été ajoutée, car en arrière-plan on ne vous demande pas lesquelles. Pour les choisir, ouvrez la note et exécutez « {command} ».",
 	"wait.givenUp": "{lecture} : après {times} essais en arrière-plan, ce cours n’est toujours pas terminé ; il a donc été retiré de la liste d’attente. Pour essayer à la main, ouvrez {note} et exécutez « {command} ».",
 	"wait.givenUpBoth": "{lecture} : après {times} essais en arrière-plan, ce cours n’est toujours pas terminé ; il a donc été retiré de la liste d’attente. Pour essayer à la main, ouvrez {note} et exécutez « {first} » puis « {second} ».",
 	"wait.noteGone": "La note de {lecture} n’est plus là où le cours a été enregistré (déplacée, renommée ou supprimée) ; le cours a donc été retiré de la liste d’attente. Rien n’a été écrit.",

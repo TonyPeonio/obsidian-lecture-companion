@@ -256,6 +256,11 @@ export class LectureSession {
 		return this.pipeline?.lagSec ?? 0;
 	}
 
+	/** Far behind the lecture, and not because the model is still being loaded: Whisper has answered. */
+	get tooSlow(): boolean {
+		return this.lagSec > LAGGING_SEC && this.requestSecs.length > 0;
+	}
+
 	get recordedSec(): number {
 		return this.chunker?.recordedSec ?? 0;
 	}
@@ -872,7 +877,13 @@ export class LectureSession {
 			// The student is asked which deck it was: that answer counts also when the next recording has begun.
 			// Otherwise the waiting list matches the slides then.
 			const asked = settings.slideMatching === "ask";
-			await this.plugin.matchSlidesForSession(this.course, this.date, target, transcriptToMarkdown(this.segments), () => asked || !leaving.aborted);
+			const { course, date } = this;
+			await this.plugin.matchSlidesForSession(course, date, target, transcriptToMarkdown(this.segments), () => asked || !leaving.aborted);
+			// Chosen beside the next recording: the list has written the summary without this deck, or is writing it.
+			if (asked && leaving.aborted && !this.disposed && cleanTranscript((await this.plugin.vault.readSection(target, SECTION_SLIDES)) ?? "", false)) {
+				this.plugin.waiting?.add({ path: target.path, ...(target.parentHeading ? { parentHeading: target.parentHeading } : {}), course, date, owed: { transcript: false, slides: true, summary: settings.summarizeOnStop } });
+				this.plugin.waiting?.nudge();
+			}
 		} catch (err) {
 			new Notice(t("notice.slidesFailed", { reason: reasonOf(err) }), 8000);
 		}

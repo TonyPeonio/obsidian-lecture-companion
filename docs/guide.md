@@ -674,7 +674,9 @@ another computer, costs this battery next to nothing, so what they do is never h
   inside Obsidian, and *Rename a course*, take the entry along.
 - **If it does not get done.** A stretch the recording does not hold, or that fails again, is
   tried in at most three runs, at least ten minutes apart; then the lecture is taken off the
-  list with one notice that names the note and the command to run by hand. A run in which
+  list with one notice that names the note and the command to run by hand. When a recording that was
+  cut off holds nothing more to transcribe after its last words, that is no failure: the summary is
+  written, and the line about the missing end stays. A run in which
   Obsidian dies while the recording is being read and decoded (a very long recording may need
   more memory than there is) is counted too, so the same recording is not decoded again at
   every start. Closing Obsidian while the transcript is being written is not counted.

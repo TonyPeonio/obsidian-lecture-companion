@@ -548,6 +548,7 @@ export const ES: Translation = {
 	"wait.finishedTranscript": "{lecture}: terminada. La transcripción se ha escrito a partir de la grabación.",
 	"wait.finishedSummary": "{lecture}: terminada. Se ha escrito el resumen.",
 	"wait.finishedBoth": "{lecture}: terminada. La transcripción se ha escrito a partir de la grabación, y también el resumen.",
+	"wait.noSlides": "{lecture}: no se han añadido diapositivas, porque en segundo plano no se te pregunta cuáles son. Para elegirlas, abre la nota y ejecuta «{command}».",
 	"wait.givenUp": "{lecture}: se ha intentado {times} veces en segundo plano y sigue sin terminar, así que se ha quitado de la lista de espera. Para intentarlo a mano, abre {note} y ejecuta «{command}».",
 	"wait.givenUpBoth": "{lecture}: se ha intentado {times} veces en segundo plano y sigue sin terminar, así que se ha quitado de la lista de espera. Para intentarlo a mano, abre {note} y ejecuta «{first}» y después «{second}».",
 	"wait.noteGone": "La nota de {lecture} ya no está donde se grabó la clase (se movió, cambió de nombre o se borró), así que la clase se ha quitado de la lista de espera. No se ha escrito nada.",

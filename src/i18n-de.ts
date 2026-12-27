@@ -547,6 +547,7 @@ export const DE: Translation = {
 	"wait.finishedTranscript": "{lecture} ist fertig: Das Transkript wurde aus der Aufnahme geschrieben.",
 	"wait.finishedSummary": "{lecture} ist fertig: Die Zusammenfassung wurde geschrieben.",
 	"wait.finishedBoth": "{lecture} ist fertig: Das Transkript wurde aus der Aufnahme geschrieben, und die Zusammenfassung wurde geschrieben.",
+	"wait.noSlides": "{lecture}: Es wurden keine Folien hinzugefügt, denn im Hintergrund wirst du nicht gefragt, welche es sind. Zum Auswählen öffne die Notiz und führe „{command}“ aus.",
 	"wait.givenUp": "{lecture} wurde {times}-mal im Hintergrund versucht, ist immer noch nicht fertig und wurde deshalb von der Warteliste genommen. Von Hand geht es so: Öffne {note} und führe „{command}“ aus.",
 	"wait.givenUpBoth": "{lecture} wurde {times}-mal im Hintergrund versucht, ist immer noch nicht fertig und wurde deshalb von der Warteliste genommen. Von Hand geht es so: Öffne {note} und führe „{first}“ und dann „{second}“ aus.",
 	"wait.noteGone": "Die Notiz von {lecture} ist nicht mehr dort, wo die Vorlesung aufgenommen wurde (verschoben, umbenannt oder gelöscht); die Vorlesung wurde deshalb von der Warteliste genommen. Geschrieben wurde nichts.",

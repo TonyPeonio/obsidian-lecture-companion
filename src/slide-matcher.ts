@@ -92,7 +92,7 @@ export class SlideMatcher {
 			chosen = ranked.slice(0, 1);
 		} else if (req.mode === "auto" && (hasTranscript ? isConfident(ranked) : true)) {
 			chosen = hasTranscript ? ranked.slice(0, 1) : ranked.filter((r) => r.selected);
-		} else if (req.noPicker) {
+		} else if (req.noPicker || (req.canWrite && !req.canWrite())) {
 			result.skipped = true;
 			return result;
 		} else {

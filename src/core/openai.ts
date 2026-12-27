@@ -4,6 +4,7 @@
 // when fetch cannot reach the server (CORS), the non-streaming fallback (requestUrl) is used.
 
 import { said } from "../i18n-en";
+import { untilAborted } from "./abort";
 import type { ChatClient, ChatRequest, FallbackRequest, ModelInfo } from "./ollama";
 
 export class OpenAiError extends Error {
@@ -94,7 +95,7 @@ export class OpenAiClient implements ChatClient {
 		} catch (err) {
 			if (req.signal?.aborted) throw err;
 			if (!this.fallback) throw this.unreachable(err);
-			const r = await this.reached(this.fallback(url, "POST", JSON.stringify({ ...body, stream: false }), this.headers()));
+			const r = await untilAborted(this.reached(this.fallback(url, "POST", JSON.stringify({ ...body, stream: false }), this.headers())), req.signal);
 			if (r.status >= 400) {
 				const retried = await again(r.status, r.text, null);
 				if (retried !== null) return retried;
